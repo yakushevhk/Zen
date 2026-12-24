@@ -366,6 +366,83 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_500_open_close_soak_has_deterministic_cleanup() {
+        let root = std::env::temp_dir().join(format!("zen-soak-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        for _ in 0..10 {
+            let tab = TabId::new();
+            engine
+                .create_tab(tab, "about:blank", PhysicalSize::new(32, 24), 1.0)
+                .expect("create warmup tab");
+            engine.spin();
+            assert!(engine.close_tab(tab));
+            engine.spin();
+        }
+        let initial_stats = engine.memory_stats();
+        let initial_fds = std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        let started = Instant::now();
+        for iteration in 0..500 {
+            let tab = TabId::new();
+            engine
+                .create_tab(tab, "about:blank", PhysicalSize::new(32, 24), 1.0)
+                .expect("create soak tab");
+            engine.spin();
+            assert!(engine.close_tab(tab), "close missing tab at {iteration}");
+            engine.spin();
+            if (iteration + 1) % 100 == 0 {
+                let stats = engine.memory_stats();
+                assert_eq!(stats.tabs, 0, "tabs leaked at {}", iteration + 1);
+                assert_eq!(stats.frames, 0, "frames leaked at {}", iteration + 1);
+                assert_eq!(stats.dirty_frames, 0, "dirty frames leaked");
+                assert_eq!(stats.frame_timestamp_entries, 0, "frame timestamps leaked");
+                assert_eq!(stats.permission_requests, 0, "permission requests leaked");
+                assert_eq!(stats.embedder_controls, 0, "embedder controls leaked");
+                assert_eq!(stats.backends, 0, "render backends leaked");
+            }
+        }
+        let final_stats = engine.memory_stats();
+        let final_fds = std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        let rss_kib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmRSS:"))
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        println!("soak-ms={}", started.elapsed().as_millis());
+        println!("soak-fds={initial_fds}->{final_fds}");
+        println!("soak-rss-kib={rss_kib}");
+        println!("soak-stats={initial_stats:?}->{final_stats:?}");
+        assert_eq!(final_stats, initial_stats);
+        let fd_targets = std::fs::read_dir("/proc/self/fd")
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| {
+                        std::fs::read_link(entry.path())
+                            .ok()
+                            .map(|target| target.display().to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        println!("soak-fd-targets={fd_targets:?}");
+        assert!(
+            final_fds <= initial_fds + 1,
+            "fd count grew {initial_fds}->{final_fds}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
     fn servo_persistent_storage_survives_restarts_and_clears() {
         let url = fixture_server();
         let url_other = fixture_server();

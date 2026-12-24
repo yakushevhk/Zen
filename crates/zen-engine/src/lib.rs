@@ -186,6 +186,20 @@ impl SharedEngineState {
         self.frames.borrow().get(&tab).cloned()
     }
 
+    pub fn drain_dirty_frames(&self) -> Vec<(TabId, RgbaImage)> {
+        let dirty: Vec<TabId> = self.dirty_frames.borrow_mut().drain().collect();
+        dirty
+            .into_iter()
+            .filter_map(|tab| {
+                self.frames
+                    .borrow()
+                    .get(&tab)
+                    .cloned()
+                    .map(|frame| (tab, frame))
+            })
+            .collect()
+    }
+
     pub fn take_frame_timestamps(&self, tab: TabId) -> Vec<Instant> {
         let mut timestamps = self.frame_timestamps.borrow_mut();
         std::mem::take(timestamps.entry(tab).or_default())
@@ -282,6 +296,14 @@ pub struct EngineTab {
     pub rendering_context: Rc<ZenRenderingContext>,
 }
 
+fn push_bounded<T>(items: &mut Vec<T>, item: T, capacity: usize) {
+    items.push(item);
+    if items.len() > capacity {
+        let excess = items.len() - capacity;
+        items.drain(..excess);
+    }
+}
+
 pub fn origin_string(url: &Url) -> Option<String> {
     let host = url.host_str()?;
     let host = if host.contains(':') && !host.starts_with('[') {
@@ -299,6 +321,19 @@ pub fn normalized_origin(url: &str) -> Option<String> {
 
 fn servo_config_dir(config: &EngineConfig) -> Option<PathBuf> {
     (!config.temporary_storage).then(|| config.config_dir.clone())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineMemoryStats {
+    pub tabs: usize,
+    pub frames: usize,
+    pub dirty_frames: usize,
+    pub frame_timestamp_entries: usize,
+    pub frame_timestamps: usize,
+    pub permission_requests: usize,
+    pub embedder_controls: usize,
+    pub backends: usize,
+    pub pending_new_views: usize,
 }
 
 pub struct EngineRuntime {
@@ -420,10 +455,36 @@ impl EngineRuntime {
     pub fn close_tab(&mut self, id: TabId) -> bool {
         self.shared.deny_permission_requests_for_tab(id);
         self.shared.frames.borrow_mut().remove(&id);
+        self.shared.dirty_frames.borrow_mut().remove(&id);
         self.shared.frame_timestamps.borrow_mut().remove(&id);
         self.shared.backends.borrow_mut().remove(&id);
         self.shared.embedder_controls.borrow_mut().remove(&id);
+        self.shared
+            .pending_new_views
+            .borrow_mut()
+            .retain(|(parent, _)| *parent != id);
+        self.shared.clear_glance_pending(id);
         self.tabs.remove(&id).is_some()
+    }
+
+    pub fn memory_stats(&self) -> EngineMemoryStats {
+        EngineMemoryStats {
+            tabs: self.tabs.len(),
+            frames: self.shared.frames.borrow().len(),
+            dirty_frames: self.shared.dirty_frames.borrow().len(),
+            frame_timestamp_entries: self.shared.frame_timestamps.borrow().len(),
+            frame_timestamps: self
+                .shared
+                .frame_timestamps
+                .borrow()
+                .values()
+                .map(Vec::len)
+                .sum(),
+            permission_requests: self.shared.permission_requests.borrow().len(),
+            embedder_controls: self.shared.embedder_controls.borrow().len(),
+            backends: self.shared.backends.borrow().len(),
+            pending_new_views: self.shared.pending_new_views.borrow().len(),
+        }
     }
 
     pub fn tab(&self, id: TabId) -> Option<&EngineTab> {
@@ -715,12 +776,9 @@ impl WebViewDelegate for ZenWebViewDelegate {
             self.shared.dirty_frames.borrow_mut().insert(self.tab);
         }
         webview.rendering_context().present();
-        self.shared
-            .frame_timestamps
-            .borrow_mut()
-            .entry(self.tab)
-            .or_default()
-            .push(Instant::now());
+        let mut timestamps = self.shared.frame_timestamps.borrow_mut();
+        let timestamps = timestamps.entry(self.tab).or_default();
+        push_bounded(timestamps, Instant::now(), 256);
         self.shared.push(EngineEvent::FrameReady { tab: self.tab });
     }
 
@@ -880,5 +938,16 @@ mod tests {
         assert_eq!(servo_config_dir(&config), Some(config.config_dir.clone()));
         config.temporary_storage = true;
         assert_eq!(servo_config_dir(&config), None);
+    }
+
+    #[test]
+    fn bounded_timestamp_ring_evicts_oldest_and_keeps_newest() {
+        let mut values = Vec::new();
+        for value in 0..300 {
+            push_bounded(&mut values, value, 256);
+        }
+        assert_eq!(values.len(), 256);
+        assert_eq!(values.first(), Some(&44));
+        assert_eq!(values.last(), Some(&299));
     }
 }

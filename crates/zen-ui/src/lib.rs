@@ -73,6 +73,42 @@ pub const SIDEBAR_DEFAULT_WIDTH: f32 = 244.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
+const MAX_PENDING_MOUSE_INPUTS: usize = 256;
+
+type PendingMouseInputs = std::collections::VecDeque<(TabId, servo::InputEvent)>;
+
+fn push_bounded_mouse_input(queue: &mut PendingMouseInputs, tab: TabId, event: servo::InputEvent) {
+    let is_move = matches!(event, servo::InputEvent::MouseMove(_));
+    if queue.len() >= MAX_PENDING_MOUSE_INPUTS {
+        let removal = queue
+            .iter()
+            .position(|(_, queued)| matches!(queued, servo::InputEvent::MouseMove(_)));
+        if let Some(index) = removal {
+            queue.remove(index);
+        } else if is_move {
+            return;
+        } else {
+            queue.pop_front();
+        }
+    }
+    queue.push_back((tab, event));
+}
+
+fn drain_coalesced_mouse_inputs(queue: &mut PendingMouseInputs) -> Vec<(TabId, servo::InputEvent)> {
+    let mut coalesced: Vec<(TabId, servo::InputEvent)> = Vec::new();
+    for (tab, event) in queue.drain(..) {
+        if matches!(event, servo::InputEvent::MouseMove(_))
+            && let Some((last_tab, last_event)) = coalesced.last_mut()
+            && *last_tab == tab
+            && matches!(last_event, servo::InputEvent::MouseMove(_))
+        {
+            *last_event = event;
+            continue;
+        }
+        coalesced.push((tab, event));
+    }
+    coalesced
+}
 
 #[derive(Clone, Debug)]
 struct Pane {
@@ -257,6 +293,8 @@ pub struct BrowserView {
     address_selection: usize,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
     pending_mouse_inputs: std::collections::VecDeque<(TabId, servo::InputEvent)>,
+    mouse_flush_scheduled: bool,
+    state_dirty: bool,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
     compact_hover: bool,
@@ -367,19 +405,11 @@ impl BrowserView {
         .detach();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                if this.update(cx, |view, cx| view.pump_engine(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
-                if this.update(cx, |view, _| view.save_session()).is_err() {
+                if this
+                    .update(cx, |view, _| view.save_session_if_dirty())
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -511,6 +541,8 @@ impl BrowserView {
             address_selection: 0,
             embedder_controls: HashMap::new(),
             pending_mouse_inputs: std::collections::VecDeque::new(),
+            mouse_flush_scheduled: false,
+            state_dirty: false,
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
             compact_hover: false,
@@ -568,8 +600,42 @@ impl BrowserView {
         }
     }
 
+    fn mark_state_dirty(&mut self) {
+        self.state_dirty = true;
+    }
+
+    fn save_session_if_dirty(&mut self) {
+        if !self.state_dirty {
+            return;
+        }
+        self.save_session();
+        self.state_dirty = false;
+    }
+
     fn queue_mouse_input(&mut self, tab: TabId, event: servo::InputEvent) {
-        self.pending_mouse_inputs.push_back((tab, event));
+        push_bounded_mouse_input(&mut self.pending_mouse_inputs, tab, event);
+    }
+
+    fn queue_mouse_input_and_flush(
+        &mut self,
+        tab: TabId,
+        event: servo::InputEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_mouse_input(tab, event);
+        if self.mouse_flush_scheduled {
+            return;
+        }
+        self.mouse_flush_scheduled = true;
+        cx.defer_in(window, |this, _, cx| {
+            this.mouse_flush_scheduled = false;
+            this.pump_engine(cx);
+        });
+    }
+
+    fn drain_coalesced_mouse_inputs(&mut self) -> Vec<(TabId, servo::InputEvent)> {
+        drain_coalesced_mouse_inputs(&mut self.pending_mouse_inputs)
     }
 
     fn pump_engine(&mut self, cx: &mut Context<Self>) {
@@ -626,27 +692,15 @@ impl BrowserView {
             self.find_matches = Some(matches);
             changed = true;
         }
-        for tab in &self.state.tabs {
-            if let Some(frame) = shared.take_frame(tab.id) {
-                let old = self.frame_cache.get(&tab.id).map(|image| image.id);
-                let render = render_image(frame);
-                if old != Some(render.id) {
-                    self.frame_cache.insert(tab.id, render);
-                    changed = true;
-                }
-            }
-        }
-        if let Some(glance) = self._glance
-            && let Some(frame) = shared.take_frame(glance)
-        {
-            let old = self.frame_cache.get(&glance).map(|image| image.id);
+        for (tab, frame) in shared.drain_dirty_frames() {
+            let old = self.frame_cache.get(&tab).map(|image| image.id);
             let render = render_image(frame);
             if old != Some(render.id) {
-                self.frame_cache.insert(glance, render);
+                self.frame_cache.insert(tab, render);
                 changed = true;
             }
         }
-        if let Some((tab, input)) = self.pending_mouse_inputs.pop_front() {
+        for (tab, input) in self.drain_coalesced_mouse_inputs() {
             let select_opening_click_release = matches!(
                 &input,
                 servo::InputEvent::MouseButton(event)
@@ -684,6 +738,7 @@ impl BrowserView {
                         .map_or(0, |time| time.as_secs() as i64);
                     self.state.add_history(url, "", now, private);
                 }
+                self.mark_state_dirty();
             }
             EngineEvent::TitleChanged { tab, title } => {
                 let mut history_update = None;
@@ -696,6 +751,7 @@ impl BrowserView {
                 if let Some((url, title)) = history_update {
                     self.state.update_history_title(&url, &title);
                 }
+                self.mark_state_dirty();
             }
             EngineEvent::LoadChanged { tab, status } => {
                 if let Some(item) = self.state.tab_mut(tab) {
@@ -708,12 +764,14 @@ impl BrowserView {
                         }
                     });
                 }
+                self.mark_state_dirty();
             }
             EngineEvent::Crashed { tab, reason } => {
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.load = Some(LoadState::Crashed(reason.clone()));
                 }
                 self.status = format!("Tab crashed: {reason}");
+                self.mark_state_dirty();
             }
             EngineEvent::Closed { tab } => {
                 self.close_tab(tab);
@@ -725,6 +783,7 @@ impl BrowserView {
                     last.id = tab;
                 }
                 self.state.active_tab = Some(tab);
+                self.mark_state_dirty();
             }
             EngineEvent::GlanceRequested { url, .. } => {
                 let glance = TabId::new();
@@ -829,6 +888,7 @@ impl BrowserView {
             if let Some(tab) = self.state.tab_mut(active) {
                 tab.url = url.clone();
                 tab.load = Some(LoadState::Loading);
+                self.mark_state_dirty();
             }
         }
         cx.notify();
@@ -836,6 +896,7 @@ impl BrowserView {
 
     fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) -> TabId {
         let id = self.state.new_tab(url, private || self.private);
+        self.mark_state_dirty();
         self.create_engine_tab(id, url);
         self.address.update(cx, |input, cx| input.set_text(url, cx));
         cx.notify();
@@ -851,6 +912,10 @@ impl BrowserView {
         self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
         self.split_selection.retain(|tab| *tab != id);
         self.workspace_tab_memory.retain(|_, tab| *tab != id);
+        if self._glance == Some(id) {
+            self._glance = None;
+            self.glance_url = None;
+        }
     }
 
     fn close_tab(&mut self, id: TabId) {
@@ -859,6 +924,7 @@ impl BrowserView {
         }
         self.cleanup_view_state(id);
         self.state.close_tab(id);
+        self.mark_state_dirty();
         if let Some(active) = self.state.active_tab {
             let url = self
                 .state
@@ -871,6 +937,7 @@ impl BrowserView {
 
     fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.state.reopen_closed_tab() {
+            self.mark_state_dirty();
             let url = self
                 .state
                 .tab(id)
@@ -886,6 +953,7 @@ impl BrowserView {
             self.workspace_tab_memory.insert(workspace, id);
         }
         if self.state.select_tab(id) {
+            self.mark_state_dirty();
             let url = self
                 .state
                 .tab(id)
@@ -1003,6 +1071,7 @@ impl BrowserView {
         } else {
             ThemeMode::Light
         };
+        self.mark_state_dirty();
         if let Some(engine) = &self.engine {
             engine
                 .theme(matches!(self.state.settings.theme, ThemeMode::System) && self.system_dark);
@@ -1027,6 +1096,7 @@ impl BrowserView {
             CompactMode::Off => CompactMode::HideBoth,
             _ => CompactMode::Off,
         };
+        self.mark_state_dirty();
         cx.notify();
     }
 
@@ -1040,6 +1110,7 @@ impl BrowserView {
             .clamp(0.3, 5.0);
             if let Some(tab) = self.state.tab_mut(active) {
                 tab.zoom = zoom;
+                self.mark_state_dirty();
             }
             self.active_engine_call(|engine, id| {
                 engine.zoom(id, zoom);
@@ -1171,6 +1242,7 @@ impl BrowserView {
         }
         if self.state.split_tabs(selected, layout).is_some() {
             self.split_selection.clear();
+            self.mark_state_dirty();
         }
         cx.notify();
     }
@@ -1189,6 +1261,7 @@ impl BrowserView {
             .copied()
             .filter(|tab| self.state.tab(*tab).is_some_and(|tab| tab.workspace == id));
         self.state.select_workspace(id);
+        self.mark_state_dirty();
         if let Some(remembered) = remembered {
             self.state.active_tab = Some(remembered);
         }
@@ -1203,6 +1276,7 @@ impl BrowserView {
             && let Some(group) = self.state.split_for_tab(active).cloned()
         {
             self.state.unsplit(&group.id);
+            self.mark_state_dirty();
             self.status.clear();
         }
         cx.notify();
@@ -1664,6 +1738,7 @@ impl BrowserView {
             .on_drop(cx.listener(move |this, drag: &BrowserTabDrag, _, cx| {
                 if drag.owner == owner && drag.tab != id {
                     this.state.move_tab_before(drag.tab, id);
+                    this.mark_state_dirty();
                     cx.notify();
                 }
             }))
@@ -1952,6 +2027,7 @@ impl BrowserView {
                         move |this, drag: &BrowserTabDrag, _, cx| {
                             if drag.owner == sidebar_owner {
                                 this.state.move_tab_to_workspace(drag.tab, workspace_id);
+                                this.mark_state_dirty();
                                 cx.notify();
                             }
                         }
@@ -2554,6 +2630,7 @@ impl BrowserView {
                                             .map(|group| group.id.clone())
                                         {
                                             this.state.unsplit(&group);
+                                            this.mark_state_dirty();
                                         }
                                         this.pane_layout_menu = None;
                                         cx.notify();
@@ -2851,78 +2928,80 @@ impl BrowserView {
                         if this.state.active_tab != Some(target) {
                             this.select_tab(target, cx);
                         }
-                        if let Some(engine) = &this.engine {
-                            engine.input(
-                                target,
-                                servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                                    servo::MouseButtonAction::Down,
-                                    servo::MouseButton::Primary,
-                                    point,
-                                )),
-                            );
-                        }
+                        this.queue_mouse_input_and_flush(
+                            target,
+                            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                servo::MouseButtonAction::Down,
+                                servo::MouseButton::Primary,
+                                point,
+                            )),
+                            window,
+                            cx,
+                        );
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     if let Some((target, point)) = this.web_target(event.position) {
-                        this.queue_mouse_input(
+                        this.queue_mouse_input_and_flush(
                             target,
                             servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
                                 servo::MouseButtonAction::Up,
                                 servo::MouseButton::Primary,
                                 point,
                             )),
+                            window,
+                            cx,
                         );
                     }
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if let Some((target, point)) = this.web_target(event.position) {
                         if this.state.active_tab != Some(target) {
                             this.select_tab(target, cx);
                         }
-                        if let Some(engine) = &this.engine {
-                            engine.input(
-                                target,
-                                servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                                    servo::MouseButtonAction::Down,
-                                    servo::MouseButton::Secondary,
-                                    point,
-                                )),
-                            );
-                        }
+                        this.queue_mouse_input_and_flush(
+                            target,
+                            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                servo::MouseButtonAction::Down,
+                                servo::MouseButton::Secondary,
+                                point,
+                            )),
+                            window,
+                            cx,
+                        );
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseUpEvent, _, _| {
-                    if let Some((target, point)) = this.web_target(event.position)
-                        && let Some(engine) = &this.engine
-                    {
-                        engine.input(
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if let Some((target, point)) = this.web_target(event.position) {
+                        this.queue_mouse_input_and_flush(
                             target,
                             servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
                                 servo::MouseButtonAction::Up,
                                 servo::MouseButton::Secondary,
                                 point,
                             )),
+                            window,
+                            cx,
                         );
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                if let Some((target, point)) = this.web_target(event.position)
-                    && let Some(engine) = &this.engine
-                {
-                    engine.input(
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if let Some((target, point)) = this.web_target(event.position) {
+                    this.queue_mouse_input_and_flush(
                         target,
                         servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point)),
+                        window,
+                        cx,
                     );
                 }
             }))
@@ -2997,6 +3076,7 @@ impl BrowserView {
                         80.0 / f32::from(extent).max(1.0),
                     );
                     if this.state.update_split_ratios(&drag.group, next) {
+                        this.mark_state_dirty();
                         cx.notify();
                     }
                 }),
@@ -3316,6 +3396,7 @@ impl BrowserView {
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
                             this.state.toggle_bookmark(active);
+                            this.mark_state_dirty();
                         }
                         cx.notify();
                     },
@@ -3332,6 +3413,7 @@ impl BrowserView {
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
                             this.state.toggle_pinned(active);
+                            this.mark_state_dirty();
                         }
                         cx.notify();
                     },
@@ -3348,6 +3430,7 @@ impl BrowserView {
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
                             this.state.toggle_essential(active);
+                            this.mark_state_dirty();
                         }
                         cx.notify();
                     },
@@ -3584,6 +3667,7 @@ impl BrowserView {
                 feature.as_str(),
                 "camera" | "microphone" | "geolocation" | "notifications"
             ) {
+                self.mark_state_dirty();
                 self.state.set_permission_decision(
                     &origin,
                     &feature,
@@ -3691,6 +3775,7 @@ impl BrowserView {
             }
             Err(error) => self.status = format!("Import failed; state unchanged: {error:#}"),
         }
+        self.mark_state_dirty();
         cx.notify();
     }
 
@@ -3774,6 +3859,7 @@ impl BrowserView {
                 };
             }
         }
+        self.mark_state_dirty();
         cx.notify();
     }
 
@@ -3789,6 +3875,7 @@ impl BrowserView {
             self.state.closed.clear();
             self.state.split_groups.clear();
             self.state.active_tab = None;
+            self.mark_state_dirty();
             self.frame_cache.clear();
             self.favicon_cache.clear();
             self.navigation_history.clear();
@@ -3804,6 +3891,7 @@ impl BrowserView {
             self.status = "Restored session after incomplete shutdown".into();
         }
         self.crash_recovery = false;
+        self.mark_state_dirty();
         cx.notify();
     }
 
@@ -4764,16 +4852,14 @@ impl BrowserView {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                    if let Some(id) = glance
-                                        && let Some(engine) = &this.engine
-                                    {
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    if let Some(id) = glance {
                                         let point =
                                             servo::WebViewPoint::Page(euclid::Point2D::new(
                                                 f32::from(event.position.x) - origin_x,
                                                 f32::from(event.position.y) - origin_y - 34.0,
                                             ));
-                                        engine.input(
+                                        this.queue_mouse_input_and_flush(
                                             id,
                                             servo::InputEvent::MouseButton(
                                                 servo::MouseButtonEvent::new(
@@ -4782,22 +4868,22 @@ impl BrowserView {
                                                     point,
                                                 ),
                                             ),
+                                            window,
+                                            cx,
                                         );
                                     }
                                 }),
                             )
                             .on_mouse_up(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
-                                    if let Some(id) = glance
-                                        && let Some(engine) = &this.engine
-                                    {
+                                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                    if let Some(id) = glance {
                                         let point =
                                             servo::WebViewPoint::Page(euclid::Point2D::new(
                                                 f32::from(event.position.x) - origin_x,
                                                 f32::from(event.position.y) - origin_y - 34.0,
                                             ));
-                                        engine.input(
+                                        this.queue_mouse_input_and_flush(
                                             id,
                                             servo::InputEvent::MouseButton(
                                                 servo::MouseButtonEvent::new(
@@ -4806,6 +4892,8 @@ impl BrowserView {
                                                     point,
                                                 ),
                                             ),
+                                            window,
+                                            cx,
                                         );
                                     }
                                 }),
@@ -5041,7 +5129,10 @@ impl BrowserView {
                         _ => "order",
                     };
                     if let Some(entity) = entity.upgrade() {
-                        entity.update(app, |this, cx| apply(this, value, cx));
+                        entity.update(app, |this, cx| {
+                            apply(this, value, cx);
+                            this.mark_state_dirty();
+                        });
                     }
                 }),
             )
@@ -5389,6 +5480,7 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
                 if let Some(active) = this.state.active_tab {
                     this.state.toggle_bookmark(active);
+                    this.mark_state_dirty();
                 }
                 cx.notify();
             }))
@@ -5451,6 +5543,7 @@ impl Render for BrowserView {
                         (drag.start_width + signed).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
                     if (this.state.settings.sidebar_width - width).abs() > 0.5 {
                         this.state.settings.sidebar_width = width;
+                        this.mark_state_dirty();
                         cx.notify();
                     }
                 }),
@@ -5668,9 +5761,11 @@ pub fn wake_channel() -> (
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionSecurity, connection_security, history_is_private, inherited_private,
-        shifted_split_ratios,
+        ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs, connection_security,
+        drain_coalesced_mouse_inputs, history_is_private, inherited_private,
+        push_bounded_mouse_input, shifted_split_ratios,
     };
+    use zen_engine::servo;
     use zen_state::BrowserState;
 
     #[test]
@@ -5712,5 +5807,61 @@ mod tests {
         let clamped = shifted_split_ratios(&[0.25, 0.25], 0, 1, 1.0, 0.1);
         assert!((clamped[0] - 0.4).abs() < 0.0001);
         assert!((clamped[1] - 0.1).abs() < 0.0001);
+    }
+
+    #[test]
+    fn mouse_input_queue_is_bounded_and_preserves_click_order() {
+        let tab = zen_state::TabId::new();
+        let point = servo::WebViewPoint::Page(euclid::Point2D::new(0.0, 0.0));
+        let click = || {
+            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                servo::MouseButtonAction::Down,
+                servo::MouseButton::Primary,
+                point,
+            ))
+        };
+        let movement = || servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point));
+        let mut queue = PendingMouseInputs::new();
+        queue.push_back((tab, click()));
+        for _ in 0..MAX_PENDING_MOUSE_INPUTS {
+            push_bounded_mouse_input(&mut queue, tab, movement());
+        }
+        assert_eq!(queue.len(), MAX_PENDING_MOUSE_INPUTS);
+        assert!(matches!(
+            queue.front().map(|(_, event)| event),
+            Some(servo::InputEvent::MouseButton(_))
+        ));
+        push_bounded_mouse_input(&mut queue, tab, click());
+        let clicks = queue
+            .iter()
+            .filter(|(_, event)| matches!(event, servo::InputEvent::MouseButton(_)))
+            .count();
+        assert_eq!(clicks, 2);
+    }
+
+    #[test]
+    fn consecutive_mouse_movement_coalesces_without_crossing_clicks() {
+        let tab = zen_state::TabId::new();
+        let point = servo::WebViewPoint::Page(euclid::Point2D::new(0.0, 0.0));
+        let movement = || servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point));
+        let click = || {
+            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                servo::MouseButtonAction::Down,
+                servo::MouseButton::Primary,
+                point,
+            ))
+        };
+        let mut queue = PendingMouseInputs::new();
+        queue.push_back((tab, movement()));
+        queue.push_back((tab, movement()));
+        queue.push_back((tab, click()));
+        queue.push_back((tab, movement()));
+        queue.push_back((tab, movement()));
+        let drained = drain_coalesced_mouse_inputs(&mut queue);
+        assert_eq!(drained.len(), 3);
+        assert!(matches!(&drained[0].1, servo::InputEvent::MouseMove(_)));
+        assert!(matches!(&drained[1].1, servo::InputEvent::MouseButton(_)));
+        assert!(matches!(&drained[2].1, servo::InputEvent::MouseMove(_)));
+        assert!(queue.is_empty());
     }
 }
