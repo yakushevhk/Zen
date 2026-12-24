@@ -219,16 +219,43 @@
       "id": "P0-E",
       "feature": "Destructive clear/import/export confirmation and truthful results",
       "area": "p0",
-      "status": "NOT-STARTED",
-      "current_result": "Owner audit reproduced/identified risk in baseline; remediation not started in this branch yet.",
-      "target": "",
-      "acceptance": "",
-      "code_paths": [],
-      "tests": [],
-      "evidence": [],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "implement in P0 order"
+      "status": "PARTIAL",
+      "current_result": "Destructive clear/reset actions no longer execute directly. Clear all data opens an explicit modal with history/bookmark/permission/site-data scope checkboxes and history time range; cancel is a verified no-op. Confirming with bookmarks unselected left the bookmark while clearing history and permission state in the real GUI synthetic profile. Export/import now use native GPUI xdg-desktop-portal file chooser requests rather than fixed/arbitrary paths, imports require a preview confirmation, settings are opt-in/sanitized, and duplicate/invalid/private entries remain filtered. Engine deletion is truthfully reported as requested because Servo exposes no completion callback.",
+      "target": "No destructive action without explicit confirmation/cancel; correct scopes/time ranges; bookmarks only when selected; truthful deletion results; native safe export destination; import preview/dedup/no silent settings overwrite.",
+      "acceptance": "GUI cancel no-op and scoped clear verified; import validation unit tests pass; native portal export/import must be evidenced on a host with xdg-desktop-portal/session bus before VERIFIED.",
+      "code_paths": [
+        "crates/zen-ui/src/lib.rs:165",
+        "crates/zen-ui/src/lib.rs:3608",
+        "crates/zen-ui/src/lib.rs:3635",
+        "crates/zen-ui/src/lib.rs:3671",
+        "crates/zen-ui/src/lib.rs:3697",
+        "crates/zen-ui/src/lib.rs:3926",
+        "crates/zen-ui/src/lib.rs:4125",
+        "crates/zen-ui/src/lib.rs:5251",
+        "crates/zen-state/src/lib.rs:498",
+        "crates/zen-engine/src/lib.rs:576",
+        "crates/zen-profiles/src/lib.rs:223",
+        "crates/zen-profiles/src/lib.rs:309"
+      ],
+      "tests": [
+        "zen-state::tests::scoped_history_clearing_preserves_unselected_range",
+        "zen-profiles::tests::import_sanitizes_entries_and_preserves_settings_by_default",
+        "zen-profiles::tests::explicit_settings_import_is_sanitized",
+        "zen-profiles::tests::import_preview_reports_valid_counts_without_mutating_state",
+        "GUI clear cancel/no-op and scoped confirm",
+        "GUI export portal failure/no arbitrary fallback"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0e-clear-confirmation.png",
+        "docs/evidence/ready-p0e-after-clear.png",
+        "docs/evidence/ready-p0e-export-portal-error.png",
+        "synthetic session after confirm: history=0 bookmarks=1 permission_overrides=0",
+        "cargo test --workspace --lib",
+        "cargo clippy --workspace --all-targets -- -D warnings"
+      ],
+      "verified_sha": "623407d",
+      "external_constraints": "Servo 0.9 clear_site_data/clear_cookies/cache paths do not expose a unified completion/result callback. This VM has no `/run/user/1000/bus` or xdg-desktop-portal service, so native file chooser completion cannot be end-to-end evidenced here; failure is shown instead of using a fallback path.",
+      "next_step": "P0-F. Re-test export/import chooser completion on a supported desktop session with xdg-desktop-portal; if Servo adds completion callbacks, replace requested-only status with verified deletion results."
     },
     {
       "id": "P0-F",
