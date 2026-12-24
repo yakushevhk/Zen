@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
 use zen_profiles::Profile;
 use zen_state::BrowserState;
@@ -85,6 +85,7 @@ fn main() -> Result<()> {
                 cx.quit();
                 return;
             }
+            zen_ui::install_theme(cx);
             bind_keys(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-q", Quit, None),
@@ -146,15 +147,10 @@ fn open_window(
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(if private {
-                    "Zen Rust Private (experimental)".into()
-                } else {
-                    "Zen Rust (experimental)".into()
-                }),
-                appears_transparent: true,
-                ..Default::default()
-            }),
+            titlebar: None,
+            app_id: Some("dev.zenrust.browser".into()),
+            window_background: WindowBackgroundAppearance::Opaque,
+            window_decorations: Some(WindowDecorations::Client),
             window_min_size: Some(size(px(760.0), px(500.0))),
             inactive_frame_interval: None,
             ..Default::default()

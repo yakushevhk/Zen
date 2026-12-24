@@ -4,7 +4,7 @@ A native desktop browser written in Rust. Browser chrome is rendered with GPUI/E
 
 ## Current status
 
-The Linux/X11 build is runnable and has been manually exercised against controlled local fixtures. Real navigation, JavaScript, forms, cookies in-memory, multiple live engine tabs, horizontal/vertical/grid split view for up to four pages, drag resizing, workspaces, multi-process windows, private mode, session restore and a set of browser controls work. Important engine and product limitations are documented in [docs/PARITY.md](docs/PARITY.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/TESTING.md](docs/TESTING.md). Treat this as an experimental browser, not a production browser.
+The Linux/X11 build is runnable and has been manually exercised against controlled local fixtures and neutral public HTTPS pages. Real navigation, JavaScript, forms, cookies in-memory, multiple live engine tabs, horizontal/vertical/grid split view for up to four pages, drag resizing, workspaces, multi-process windows, private mode, session restore and a set of browser controls work. The current chrome uses a Zen-inspired native GPUI design with client window controls, a compact resizable vertical sidebar, dark/light themes, centered address suggestions, split-pane controls and edge-reveal compact mode; see [docs/DESIGN.md](docs/DESIGN.md). Important engine and product limitations are documented in [docs/PARITY.md](docs/PARITY.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/TESTING.md](docs/TESTING.md). Treat this as an experimental browser, not a production browser.
 
 ## Build (Linux)
 
@@ -86,6 +86,7 @@ The artifact is a Linux x86_64 executable built/tested on the local Debian/Ubunt
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Design tokens, component coverage and design-review loops](docs/DESIGN.md)
 - [Feature and Zen parity matrix](docs/PARITY.md)
 - [Security model and limitations](docs/SECURITY.md)
 - [Manual/automated test evidence](docs/TESTING.md)

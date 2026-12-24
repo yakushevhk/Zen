@@ -1,29 +1,34 @@
 //! Native GPUI browser chrome.
 
+mod design;
+
+pub use design::install_theme;
+
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ely_core::buttons::{ButtonVariant, IconButton};
-use ely_core::forms::{Input, InputEvent, TextInput};
-use ely_core::primitives::{DragGhost, IconName};
-use ely_core::theme::{ActiveTheme, Mode, Theme};
+use ely_core::forms::{Choice, Input, InputEvent, Select, TextInput};
+use ely_core::motion::Spinner;
+use ely_core::primitives::{DragGhost, FocusScope, Icon, IconName};
+use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable,
     ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, RenderImage, ScrollDelta, ScrollEvent, Subscription, Window, actions,
-    div, img, prelude::*, px,
+    MouseUpEvent, Render, RenderImage, ResizeEdge, ScrollDelta, ScrollEvent, Subscription, Window,
+    actions, div, img, prelude::*, px,
 };
 use image::Frame;
 use smallvec::SmallVec;
 use zen_engine::{EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, servo};
 use zen_profiles::Profile;
 use zen_state::{
-    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, TabId, ThemeMode,
+    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId, ThemeMode,
     normalize_url_or_search,
 };
 
@@ -55,12 +60,15 @@ actions!(
         SplitGrid,
         Unsplit,
         CloseOverlays,
+        AddressSuggestionUp,
+        AddressSuggestionDown,
     ]
 );
 
-pub const SIDEBAR_WIDTH: f32 = 280.0;
-pub const TOOLBAR_HEIGHT: f32 = 56.0;
-pub const FIND_HEIGHT: f32 = 40.0;
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 244.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
+pub const CONTENT_MARGIN: f32 = 8.0;
 
 #[derive(Clone, Debug)]
 struct Pane {
@@ -83,6 +91,13 @@ struct SplitDividerDrag {
     index: usize,
     partner: usize,
     start: Vec<f32>,
+    anchor: Rc<Cell<Option<gpui::Pixels>>>,
+}
+
+struct SidebarWidthDrag {
+    owner: gpui::EntityId,
+    start_width: f32,
+    right_sidebar: bool,
     anchor: Rc<Cell<Option<gpui::Pixels>>>,
 }
 
@@ -113,7 +128,12 @@ pub struct BrowserView {
     prompt_input: Entity<TextInput>,
     web_focus: FocusHandle,
     frame_cache: HashMap<TabId, Arc<RenderImage>>,
+    favicon_cache: HashMap<TabId, Arc<RenderImage>>,
+    navigation_history: HashMap<TabId, (Vec<String>, usize)>,
+    workspace_tab_memory: HashMap<zen_state::WorkspaceId, TabId>,
     show_palette: bool,
+    show_menu: bool,
+    pane_layout_menu: Option<TabId>,
     show_history: bool,
     show_downloads: bool,
     show_bookmarks: bool,
@@ -126,14 +146,42 @@ pub struct BrowserView {
     pane_sizes: HashMap<TabId, (u32, u32, u32)>,
     panes: Vec<Pane>,
     _glance: Option<TabId>,
+    glance_url: Option<String>,
     split_selection: Vec<TabId>,
     permission_request: Option<(TabId, String, servo::PermissionRequest)>,
     address_query: String,
+    address_selection: usize,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
     pending_mouse_inputs: std::collections::VecDeque<(TabId, servo::InputEvent)>,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
+    compact_hover: bool,
+    system_dark: bool,
+    private: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+fn resize_handle(
+    id: &'static str,
+    edge: ResizeEdge,
+    cursor: gpui::CursorStyle,
+) -> gpui::Stateful<gpui::Div> {
+    let base = div().id(id).absolute().cursor(cursor).on_mouse_down(
+        MouseButton::Left,
+        move |_, window, _| {
+            window.start_window_resize(edge);
+        },
+    );
+    match edge {
+        ResizeEdge::Top => base.top(px(0.0)).left(px(8.0)).right(px(8.0)).h(px(5.0)),
+        ResizeEdge::Bottom => base.bottom(px(0.0)).left(px(8.0)).right(px(8.0)).h(px(5.0)),
+        ResizeEdge::Left => base.left(px(0.0)).top(px(8.0)).bottom(px(8.0)).w(px(5.0)),
+        ResizeEdge::Right => base.right(px(0.0)).top(px(8.0)).bottom(px(8.0)).w(px(5.0)),
+        ResizeEdge::TopLeft => base.left(px(0.0)).top(px(0.0)).size(px(8.0)),
+        ResizeEdge::TopRight => base.right(px(0.0)).top(px(0.0)).size(px(8.0)),
+        ResizeEdge::BottomLeft => base.left(px(0.0)).bottom(px(0.0)).size(px(8.0)),
+        ResizeEdge::BottomRight => base.right(px(0.0)).bottom(px(0.0)).size(px(8.0)),
+    }
 }
 
 impl BrowserView {
@@ -145,6 +193,11 @@ impl BrowserView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        window.set_window_title(if private {
+            "Zen Rust Private (experimental)"
+        } else {
+            "Zen Rust (experimental)"
+        });
         if state.tabs.is_empty() {
             state.new_tab("about:blank", private);
         }
@@ -169,6 +222,15 @@ impl BrowserView {
             config.sandbox = false;
         }
 
+        let dark = match state.settings.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            ),
+        };
+        Theme::set_mode_now(if dark { Mode::Dark } else { Mode::Light }, cx);
         let (wake_sender, wake_receiver) = unbounded();
         let engine = match EngineRuntime::new(config, wake_sender) {
             Ok(engine) => Some(engine),
@@ -177,6 +239,9 @@ impl BrowserView {
                 None
             }
         };
+        if let Some(engine) = &engine {
+            engine.theme(matches!(state.settings.theme, ThemeMode::System) && dark);
+        }
         let engine_error = if engine.is_none() {
             Some(
                 "Servo engine failed to initialize; browser chrome is running without web content"
@@ -250,12 +315,23 @@ impl BrowserView {
                     } else {
                         text
                     };
+                    this.address_selection = 0;
                     cx.notify();
                 }
                 if *event == InputEvent::Submit {
                     let text = input.read(cx).text().to_string();
+                    let matches = this.address_matches(&text);
+                    let target = if this.address_selection > 0 {
+                        matches
+                            .get(this.address_selection - 1)
+                            .map(|(_, url)| url.clone())
+                            .unwrap_or(text)
+                    } else {
+                        text
+                    };
                     this.address_query.clear();
-                    this.navigate_active(&text, cx);
+                    this.address_selection = 0;
+                    this.navigate_active(&target, cx);
                 }
             }),
         );
@@ -279,6 +355,17 @@ impl BrowserView {
             this.save_session();
             this.profile.mark_clean_shutdown();
         }));
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_dark = matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            );
+            if matches!(this.state.settings.theme, ThemeMode::System) {
+                this.apply_theme(cx);
+            } else {
+                cx.notify();
+            }
+        }));
 
         let mut view = Self {
             profile,
@@ -291,7 +378,12 @@ impl BrowserView {
             prompt_input,
             web_focus: cx.focus_handle().tab_stop(true),
             frame_cache: HashMap::new(),
+            favicon_cache: HashMap::new(),
+            navigation_history: HashMap::new(),
+            workspace_tab_memory: HashMap::new(),
             show_palette: false,
+            show_menu: false,
+            pane_layout_menu: None,
             show_history: false,
             show_downloads: false,
             show_bookmarks: false,
@@ -304,13 +396,18 @@ impl BrowserView {
             pane_sizes: HashMap::new(),
             panes: Vec::new(),
             _glance: None,
+            glance_url: None,
             split_selection: Vec::new(),
             permission_request: None,
             address_query: String::new(),
+            address_selection: 0,
             embedder_controls: HashMap::new(),
             pending_mouse_inputs: std::collections::VecDeque::new(),
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
+            compact_hover: false,
+            system_dark: true,
+            private,
             _subscriptions: subscriptions,
         };
         if let Some(active) = view.state.active_tab {
@@ -322,6 +419,19 @@ impl BrowserView {
             view.create_engine_tab(active, &url);
             view.address.update(cx, |input, cx| input.set_text(url, cx));
             view.address_query.clear();
+            if let Some(group) = view
+                .state
+                .split_for_tab(active)
+                .map(|group| group.tabs.clone())
+            {
+                for tab in group {
+                    if tab != active
+                        && let Some(url) = view.state.tab(tab).map(|tab| tab.url.clone())
+                    {
+                        view.create_engine_tab(tab, &url);
+                    }
+                }
+            }
         }
         if preload_tabs {
             let tabs = view
@@ -508,7 +618,7 @@ impl BrowserView {
                     match engine.create_tab(glance, &url, dpi::PhysicalSize::new(900, 620), 1.0) {
                         Ok(()) => {
                             self._glance = Some(glance);
-                            self.status = "Glance opened".into();
+                            self.glance_url = Some(url.clone());
                         }
                         Err(error) => {
                             log::error!("creating glance view failed: {error:#}");
@@ -521,14 +631,9 @@ impl BrowserView {
                 if let Some(controls) = self.embedder_controls.get_mut(&tab) {
                     controls.retain(|item| item.id() != control);
                 }
-                self.status = "Web control closed".into();
             }
-            EngineEvent::PermissionRequested { feature, .. } => {
-                self.status = format!("Permission requested: {feature}");
-            }
-            EngineEvent::EmbedderControlShown { description, .. } => {
-                self.status = format!("Web control opened: {description}");
-            }
+            EngineEvent::PermissionRequested { .. } => {}
+            EngineEvent::EmbedderControlShown { .. } => {}
             EngineEvent::StatusChanged { status, .. } => {
                 self.status = status.unwrap_or_default();
             }
@@ -541,11 +646,33 @@ impl BrowserView {
             EngineEvent::FullscreenChanged { fullscreen, .. } => {
                 self.web_fullscreen = fullscreen;
             }
+            EngineEvent::FaviconChanged {
+                tab,
+                width,
+                height,
+                rgba,
+            } => {
+                if width > 0 && height > 0 && rgba.len() >= (width * height * 4) as usize {
+                    let image =
+                        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba);
+                    if let Some(image) = image {
+                        self.favicon_cache.insert(
+                            tab,
+                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(image), 1))),
+                        );
+                    }
+                }
+            }
+            EngineEvent::HistoryChanged {
+                tab,
+                entries,
+                current,
+            } => {
+                self.navigation_history.insert(tab, (entries, current));
+            }
             EngineEvent::ConsoleMessage { .. }
-            | EngineEvent::HistoryChanged { .. }
             | EngineEvent::FrameReady { .. }
             | EngineEvent::AnimatingChanged { .. }
-            | EngineEvent::FaviconChanged { .. }
             | EngineEvent::NavigationRequested { .. }
             | EngineEvent::NewViewRequested { .. } => {}
         }
@@ -593,11 +720,12 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) {
+    fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) -> TabId {
         let id = self.state.new_tab(url, private);
         self.create_engine_tab(id, url);
         self.address.update(cx, |input, cx| input.set_text(url, cx));
         cx.notify();
+        id
     }
 
     fn close_tab(&mut self, id: TabId) {
@@ -629,6 +757,9 @@ impl BrowserView {
     }
 
     fn select_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
+            self.workspace_tab_memory.insert(workspace, id);
+        }
         if self.state.select_tab(id) {
             let url = self
                 .state
@@ -676,6 +807,63 @@ impl BrowserView {
         }
     }
 
+    fn address_matches(&self, query: &str) -> Vec<(String, String)> {
+        let query = query.trim().to_lowercase();
+        let mut matches: Vec<(String, String)> = Vec::new();
+        for bookmark in self.state.bookmarks.iter().rev() {
+            if query.len() < 2
+                || bookmark.title.to_lowercase().contains(&query)
+                || bookmark.url.to_lowercase().contains(&query)
+            {
+                matches.push((bookmark.title.clone(), bookmark.url.clone()));
+            }
+        }
+        for entry in self.state.history.iter().rev() {
+            if query.len() < 2
+                || entry.title.to_lowercase().contains(&query)
+                || entry.url.to_lowercase().contains(&query)
+            {
+                matches.push((entry.title.clone(), entry.url.clone()));
+            }
+        }
+        matches.sort_by_key(|(_, url)| !url.starts_with("https://"));
+        let mut seen = HashSet::new();
+        matches.retain(|(_, url)| seen.insert(url.clone()));
+        matches.truncate(7);
+        matches
+    }
+
+    fn step_address_selection(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        if !self.address.read(cx).focus().is_focused(window) {
+            return;
+        }
+        let query = self.address.read(cx).text().to_string();
+        let count = self.address_matches(&query).len();
+        if count == 0 {
+            self.address_selection = 0;
+            return;
+        }
+        let len = count + 1;
+        let current = self.address_selection.min(len - 1) as isize;
+        self.address_selection = (current + delta).rem_euclid(len as isize) as usize;
+        cx.notify();
+    }
+
+    fn cancel_address_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_query.clear();
+        self.address_selection = 0;
+        if let Some(url) = self
+            .state
+            .active_tab
+            .and_then(|tab| self.state.tab(tab))
+            .map(|tab| tab.url.clone())
+        {
+            self.address.update(cx, |input, cx| input.set_text(url, cx));
+        }
+        window.focus(&self.web_focus.clone(), cx);
+        cx.notify();
+    }
+
     fn focus_address(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.address.read(cx).focus().clone();
         window.focus(&focus, cx);
@@ -691,8 +879,22 @@ impl BrowserView {
             ThemeMode::Light
         };
         if let Some(engine) = &self.engine {
+            engine
+                .theme(matches!(self.state.settings.theme, ThemeMode::System) && self.system_dark);
+        }
+    }
+
+    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        let dark = match self.state.settings.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => self.system_dark,
+        };
+        Theme::set_mode_now(if dark { Mode::Dark } else { Mode::Light }, cx);
+        if let Some(engine) = &self.engine {
             engine.theme(dark);
         }
+        cx.notify();
     }
 
     fn toggle_compact(&mut self, cx: &mut Context<Self>) {
@@ -818,18 +1020,19 @@ impl BrowserView {
         if selected.len() < 2
             && let Some(active) = self.state.active_tab
         {
+            let fallback_count = if layout == SplitLayout::Grid { 4 } else { 2 };
             selected = workspace_tabs
                 .iter()
                 .copied()
                 .filter(|id| *id == active || !selected.contains(id))
-                .take(if layout == SplitLayout::Grid { 4 } else { 2 })
+                .take(fallback_count)
                 .collect();
             if !selected.contains(&active) {
                 selected.insert(0, active);
-                selected.truncate(if layout == SplitLayout::Grid { 4 } else { 2 });
+                selected.truncate(fallback_count);
             }
         }
-        selected.truncate(if layout == SplitLayout::Grid { 4 } else { 2 });
+        selected.truncate(4);
         if selected.len() < 2 {
             self.status = "Select at least two tabs for split view".into();
             cx.notify();
@@ -843,7 +1046,29 @@ impl BrowserView {
         }
         if self.state.split_tabs(selected, layout).is_some() {
             self.split_selection.clear();
-            self.status = "Split view enabled".into();
+        }
+        cx.notify();
+    }
+
+    fn select_workspace(&mut self, id: zen_state::WorkspaceId, cx: &mut Context<Self>) {
+        if id == self.state.active_workspace {
+            return;
+        }
+        if let Some(active) = self.state.active_tab {
+            self.workspace_tab_memory
+                .insert(self.state.active_workspace, active);
+        }
+        let remembered = self
+            .workspace_tab_memory
+            .get(&id)
+            .copied()
+            .filter(|tab| self.state.tab(*tab).is_some_and(|tab| tab.workspace == id));
+        self.state.select_workspace(id);
+        if let Some(remembered) = remembered {
+            self.state.active_tab = Some(remembered);
+        }
+        if let Some(active) = self.state.active_tab {
+            self.select_tab(active, cx);
         }
         cx.notify();
     }
@@ -853,47 +1078,51 @@ impl BrowserView {
             && let Some(group) = self.state.split_for_tab(active).cloned()
         {
             self.state.unsplit(&group.id);
+            self.status.clear();
         }
         cx.notify();
     }
 
-    fn sidebar_visible(&self) -> bool {
-        !matches!(
+    fn compact_sidebar_hidden(&self) -> bool {
+        matches!(
             self.state.settings.compact,
-            CompactMode::HideSidebar | CompactMode::HideBoth
+            CompactMode::HideSidebar | CompactMode::HideBoth | CompactMode::HideToolbar
         )
     }
 
-    fn toolbar_visible(&self) -> bool {
-        !matches!(
-            self.state.settings.compact,
-            CompactMode::HideToolbar | CompactMode::HideBoth
-        )
+    fn sidebar_layout_visible(&self) -> bool {
+        !self.compact_sidebar_hidden()
+    }
+
+    fn sidebar_overlay_visible(&self) -> bool {
+        self.compact_sidebar_hidden() && self.compact_hover
+    }
+
+    fn sidebar_width(&self) -> f32 {
+        self.state
+            .settings
+            .sidebar_width
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
     }
 
     fn content_origin(&self) -> (f32, f32) {
-        let x = if self.sidebar_visible() && !self.state.settings.sidebar_right {
-            SIDEBAR_WIDTH
+        let x = if self.sidebar_layout_visible() && !self.state.settings.sidebar_right {
+            self.sidebar_width()
         } else {
             0.0
         };
-        let y = if self.toolbar_visible() {
-            TOOLBAR_HEIGHT
-        } else {
-            0.0
-        } + if self.find_visible { FIND_HEIGHT } else { 0.0 };
-        (x, y)
+        (x, 0.0)
     }
 
     fn content_rect(&self, viewport: gpui::Size<gpui::Pixels>) -> (f32, f32, f32, f32) {
         let (x, y) = self.content_origin();
-        let sidebar = if self.sidebar_visible() {
-            SIDEBAR_WIDTH
+        let sidebar = if self.sidebar_layout_visible() {
+            self.sidebar_width()
         } else {
             0.0
         };
         let width = (f32::from(viewport.width) - sidebar).max(1.0);
-        let height = (f32::from(viewport.height) - y).max(1.0);
+        let height = f32::from(viewport.height).max(1.0);
         (x, y, width, height)
     }
 
@@ -964,11 +1193,23 @@ impl BrowserView {
         );
         self.content_size = physical;
         let scale_key = (scale * 1000.0).round() as u32;
+        let header_height = if self
+            .state
+            .active_tab
+            .and_then(|active| self.state.split_for_tab(active))
+            .is_some()
+        {
+            36.0
+        } else {
+            0.0
+        };
         if let Some(engine) = &self.engine {
             for pane in panes {
                 let size = (
                     (pane.width * scale).round().max(1.0) as u32,
-                    (pane.height * scale).round().max(1.0) as u32,
+                    ((pane.height - header_height).max(1.0) * scale)
+                        .round()
+                        .max(1.0) as u32,
                 );
                 let key = (size.0, size.1, scale_key);
                 if self.pane_sizes.get(&pane.tab) != Some(&key) {
@@ -1146,11 +1387,20 @@ impl BrowserView {
                 x >= pane.x && y >= pane.y && x < pane.x + pane.width && y < pane.y + pane.height
             })
             .or(self.panes.first())?;
+        let split_active = self
+            .state
+            .active_tab
+            .and_then(|active| self.state.split_for_tab(active))
+            .is_some();
+        if split_active && y - pane.y < 36.0 {
+            return None;
+        }
+        let header_height = if split_active { 36.0 } else { 0.0 };
         Some((
             pane.tab,
             servo::WebViewPoint::Page(euclid::Point2D::new(
                 (x - pane.x).max(0.0),
-                (y - pane.y).max(0.0),
+                (y - pane.y - header_height).max(0.0),
             )),
         ))
     }
@@ -1169,504 +1419,1036 @@ impl BrowserView {
             .on_click(on_click)
     }
 
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn color_from_hex(value: &str, fallback: gpui::Hsla) -> gpui::Hsla {
+        let hex = value.trim().trim_start_matches('#');
+        if hex.len() == 6
+            && let Ok(value) = u32::from_str_radix(hex, 16)
+        {
+            return gpui::rgb(value).into();
+        }
+        fallback
+    }
+
+    fn workspace_icon(index: usize) -> IconName {
+        match index % 6 {
+            0 => IconName::Folder,
+            1 => IconName::Layers,
+            2 => IconName::Rocket,
+            3 => IconName::BookOpen,
+            4 => IconName::Code,
+            _ => IconName::House,
+        }
+    }
+
+    fn favicon_url(url: &str) -> Option<String> {
+        let url = servo::ServoUrl::parse(url).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = url.host_str()?;
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        Some(format!("{}://{host}{port}/favicon.ico", url.scheme()))
+    }
+
+    fn tab_icon(&self, tab: &Tab, muted: gpui::Hsla) -> gpui::AnyElement {
+        if matches!(tab.load, Some(LoadState::Loading)) {
+            return Spinner::new(("tab-loading", uuid_key(&tab.id.0)))
+                .size(IconSize::Sm)
+                .color(muted)
+                .into_any_element();
+        }
+        if let Some(favicon) = self.favicon_cache.get(&tab.id) {
+            return img(ImageSource::Render(favicon.clone()))
+                .size(px(16.0))
+                .rounded_sm()
+                .into_any_element();
+        }
+        if let Some(favicon) = Self::favicon_url(&tab.url) {
+            return img(favicon)
+                .size(px(16.0))
+                .rounded_sm()
+                .with_fallback(move || {
+                    Icon::new(IconName::Globe)
+                        .size(IconSize::Sm)
+                        .color(muted)
+                        .into_any_element()
+                })
+                .into_any_element();
+        }
+        Icon::new(IconName::Globe)
+            .size(IconSize::Sm)
+            .color(muted)
+            .into_any_element()
+    }
+
+    fn render_tab_row(
+        &mut self,
+        tab: &Tab,
+        compact_row: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
-        let can_back = self.state.active_tab.is_some();
-        let loading = self
-            .state
-            .active_tab()
-            .is_some_and(|tab| matches!(tab.load, Some(LoadState::Loading)));
+        let colors = theme.colors.clone();
+        let owner = cx.entity_id();
+        let id = tab.id;
+        let active = self.state.active_tab == Some(id);
+        let split_selected = self.split_selection.contains(&id);
+        let title = tab.display_title().to_string();
+        let pinned = tab.pinned;
+        let essential = tab.essential;
+        let icon = self.tab_icon(tab, colors.fg_muted);
         div()
-            .h(px(TOOLBAR_HEIGHT))
-            .w_full()
+            .id(("tab", uuid_key(&id.0)))
+            .group("tab-row")
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
-            .bg(theme.colors.surface)
-            .border_b_1()
-            .border_color(theme.colors.border)
-            .child(Self::button(
-                "back",
-                IconName::ArrowLeft,
-                "Back",
-                !can_back,
-                {
-                    cx.listener(|this, _, _, cx| {
-                        this.active_engine_call(|engine, id| {
-                            engine.go_back(id);
-                        });
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(Self::button(
-                "forward",
-                IconName::ArrowRight,
-                "Forward",
-                false,
-                {
-                    cx.listener(|this, _, _, cx| {
-                        this.active_engine_call(|engine, id| {
-                            engine.go_forward(id);
-                        });
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(Self::button(
-                "reload-stop",
-                if loading {
-                    IconName::X
+            .rounded_md()
+            .px_2()
+            .h(px(if compact_row { 30.0 } else { 34.0 }))
+            .bg(if active {
+                colors.hover
+            } else if split_selected {
+                colors.accent.opacity(0.10)
+            } else {
+                gpui::transparent_black()
+            })
+            .hover(|el| el.bg(colors.hover.opacity(0.62)))
+            .border_1()
+            .border_color(if split_selected {
+                colors.accent.opacity(0.34)
+            } else if active {
+                colors.border
+            } else {
+                gpui::transparent_black()
+            })
+            .on_drag(BrowserTabDrag { owner, tab: id }, {
+                let ghost_title = title.clone();
+                move |_, _, _, cx| DragGhost::new(ghost_title.clone().into(), None, cx)
+            })
+            .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                if drag.owner == owner {
+                    style.border_color(colors.accent)
                 } else {
-                    IconName::RotateCw
-                },
-                if loading { "Stop" } else { "Reload" },
-                false,
-                {
-                    cx.listener(move |this, _, _, cx| {
-                        if loading {
-                            this.active_engine_call(|engine, id| {
-                                engine.stop(id);
-                            });
-                        } else {
-                            this.active_engine_call(|engine, id| {
-                                engine.reload(id);
-                            });
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &BrowserTabDrag, _, cx| {
+                if drag.owner == owner && drag.tab != id {
+                    this.state.move_tab_before(drag.tab, id);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.modifiers.shift {
+                        if this.split_selection.contains(&id) {
+                            this.split_selection.retain(|item| *item != id);
+                        } else if this.split_selection.len() < 4 {
+                            this.split_selection.push(id);
                         }
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(div().flex_1().child(Input::new(&self.address).clearable()))
-            .child(Self::button(
-                "bookmark",
-                IconName::Star,
-                "Bookmark",
-                false,
-                {
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(active) = this.state.active_tab {
-                            this.state.toggle_bookmark(active);
-                        }
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(Self::button(
-                "palette",
-                IconName::Command,
-                "Command palette",
-                false,
-                {
-                    cx.listener(|this, _, window, cx| {
-                        this.show_palette = !this.show_palette;
-                        let focus = this.palette_input.read(cx).focus().clone();
-                        window.focus(&focus, cx);
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(Self::button(
-                "history",
-                IconName::History,
-                "History",
-                false,
-                {
-                    cx.listener(|this, _, _, cx| {
-                        this.show_history = !this.show_history;
-                        this.show_downloads = false;
-                        this.show_bookmarks = false;
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(Self::button(
-                "downloads",
-                IconName::Download,
-                "Downloads",
-                false,
-                {
-                    cx.listener(|this, _, _, cx| {
-                        this.show_downloads = !this.show_downloads;
-                        this.show_history = false;
-                        this.show_bookmarks = false;
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(Self::button(
-                "theme",
-                IconName::Moon,
-                "Toggle light/dark",
-                false,
-                { cx.listener(|this, _, _, cx| this.toggle_theme(cx)) },
-            ))
-            .child(Self::button(
-                "settings",
-                IconName::Settings,
-                "Settings",
-                false,
-                {
-                    cx.listener(|this, _, _, cx| {
-                        this.show_settings = !this.show_settings;
-                        cx.notify();
-                    })
-                },
-            ))
-    }
-
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let sidebar_owner = cx.entity_id();
-        let accent = theme.colors.accent;
-        div()
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme.colors.surface)
-            .border_color(theme.colors.border)
-            .when(!self.state.settings.sidebar_right, |el| el.border_r_1())
-            .when(self.state.settings.sidebar_right, |el| el.border_l_1())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .h(px(52.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Zen Rust"),
-                    )
-                    .child(Self::button("new-tab", IconName::Plus, "New tab", false, {
-                        cx.listener(|this, _, _, cx| this.new_tab("about:blank", false, cx))
-                    })),
+                    } else {
+                        this.split_selection.clear();
+                        this.select_tab(id, cx);
+                    }
+                    cx.notify();
+                }),
             )
             .child(
                 div()
-                    .id("workspace-strip")
-                    .px_2()
-                    .pb_2()
+                    .size(px(18.0))
+                    .flex_none()
                     .flex()
-                    .gap_1()
                     .items_center()
-                    .children(
-                        self.state
-                            .workspaces
-                            .iter()
-                            .map(|workspace| {
-                                let active = workspace.id == self.state.active_workspace;
-                                div()
-                                    .id(("workspace", uuid_key(&workspace.id.0)))
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(if active {
-                                        theme.colors.hover
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .border_1()
-                                    .border_color(if active {
-                                        theme.colors.accent
-                                    } else {
-                                        theme.colors.border
-                                    })
-                                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
-                                        if drag.owner == sidebar_owner {
-                                            style.border_color(accent)
-                                        } else {
-                                            style
-                                        }
-                                    })
-                                    .on_drop(cx.listener({
-                                        let workspace_id = workspace.id;
-                                        move |this, drag: &BrowserTabDrag, _, cx| {
-                                            if drag.owner == sidebar_owner {
-                                                this.state
-                                                    .move_tab_to_workspace(drag.tab, workspace_id);
-                                                cx.notify();
-                                            }
-                                        }
-                                    }))
-                                    .child(format!("{} {}", workspace.icon, workspace.name))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener({
-                                            let id = workspace.id;
-                                            move |this, _, _, cx| {
-                                                this.state.select_workspace(id);
-                                                if let Some(active) = this.state.active_tab {
-                                                    this.select_tab(active, cx);
-                                                }
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                    .child(Self::button(
-                        "new-workspace",
-                        IconName::Plus,
-                        "New workspace",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                let colors =
-                                    ["#8b5cf6", "#0ea5e9", "#22c55e", "#f97316", "#ec4899"];
-                                let icons = ["◐", "◑", "◒", "◓", "◇"];
-                                let index = this.state.workspaces.len();
-                                this.state.add_workspace(
-                                    format!("Space {}", index + 1),
-                                    colors[index % colors.len()],
-                                    icons[index % icons.len()],
-                                );
-                                cx.notify();
-                            })
-                        },
-                    )),
+                    .justify_center()
+                    .child(icon),
             )
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(if active { colors.fg } else { colors.fg_muted })
+                    .child(title),
+            )
+            .when(essential, |el| {
+                el.child(
+                    Icon::new(IconName::Sparkles)
+                        .size(IconSize::Xs)
+                        .color(colors.fg_muted),
+                )
+            })
+            .when(pinned && !essential, |el| {
+                el.child(
+                    Icon::new(IconName::Pin)
+                        .size(IconSize::Xs)
+                        .color(colors.fg_muted),
+                )
+            })
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("tab-row", |el| el.visible())
+                    .child(
+                        Self::button(
+                            ("close-tab", uuid_key(&id.0)),
+                            IconName::X,
+                            "Close tab",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.close_tab(id);
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Sm),
+                    ),
+            )
+    }
+
+    fn render_address_input(
+        &self,
+        secure: bool,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let key_entity = cx.entity().downgrade();
+        let escape_entity = cx.entity().downgrade();
+        let up_entity = cx.entity().downgrade();
+        let down_entity = cx.entity().downgrade();
+        div()
+            .capture_key_down(move |event, window, app| {
+                let key = event.keystroke.key.as_str();
+                let delta = match key {
+                    "up" => -1,
+                    "down" => 1,
+                    _ => 0,
+                };
+                if key == "escape" {
+                    if let Some(entity) = key_entity.upgrade() {
+                        entity.update(app, |this, cx| {
+                            this.cancel_address_input(window, cx);
+                        });
+                    }
+                    window.prevent_default();
+                    app.stop_propagation();
+                } else if delta != 0 {
+                    if let Some(entity) = key_entity.upgrade() {
+                        entity.update(app, |this, cx| {
+                            this.step_address_selection(delta, window, cx)
+                        });
+                    }
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .capture_action(move |_: &ely_core::forms::Up, window, app| {
+                if let Some(entity) = up_entity.upgrade() {
+                    entity.update(app, |this, cx| this.step_address_selection(-1, window, cx));
+                }
+                app.stop_propagation();
+            })
+            .capture_action(move |_: &ely_core::forms::Cancel, window, app| {
+                if let Some(entity) = escape_entity.upgrade() {
+                    entity.update(app, |this, cx| {
+                        this.cancel_address_input(window, cx);
+                    });
+                }
+                window.prevent_default();
+                app.stop_propagation();
+            })
+            .capture_action(move |_: &ely_core::forms::Down, window, app| {
+                if let Some(entity) = down_entity.upgrade() {
+                    entity.update(app, |this, cx| this.step_address_selection(1, window, cx));
+                }
+                app.stop_propagation();
+            })
+            .child(
+                Input::new(&self.address)
+                    .size(if compact {
+                        ControlSize::Md
+                    } else {
+                        ControlSize::Lg
+                    })
+                    .prefix(
+                        Icon::new(if secure {
+                            IconName::Lock
+                        } else {
+                            IconName::Globe
+                        })
+                        .size(IconSize::Sm)
+                        .color(if secure {
+                            colors.success
+                        } else {
+                            colors.fg_muted
+                        }),
+                    )
+                    .clearable(),
+            )
+    }
+
+    fn render_section_label(label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        div()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .text_xs()
+            .text_color(colors.fg_subtle)
+            .child(label)
+    }
+
+    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme.colors.clone();
+        let sidebar_owner = cx.entity_id();
+        let width = self.sidebar_width();
+        let (active_url, has_active_tab, loading) = self
+            .state
+            .active_tab()
+            .map(|tab| {
+                (
+                    tab.url.clone(),
+                    true,
+                    matches!(tab.load, Some(LoadState::Loading)),
+                )
+            })
+            .unwrap_or_default();
+        let secure = active_url.starts_with("https://");
+        let split_active = self
+            .state
+            .active_tab
+            .and_then(|active| self.state.split_for_tab(active))
+            .is_some();
+        let address_focused = self.address.read(cx).focus().is_focused(window);
+        let display_host = servo::ServoUrl::parse(&active_url)
+            .ok()
+            .map(|url| {
+                let host = url
+                    .host_str()
+                    .unwrap_or_default()
+                    .trim_start_matches("www.");
+                match url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_string(),
+                }
+            })
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| "Search or enter an address".into());
+        let (can_back, can_forward) = self
+            .state
+            .active_tab
+            .and_then(|active| self.navigation_history.get(&active))
+            .map(|(entries, current)| (*current > 0, *current + 1 < entries.len()))
+            .unwrap_or((false, false));
+        let workspace_index = self
+            .state
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.id == self.state.active_workspace)
+            .unwrap_or(0);
+        let active_workspace = self
+            .state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == self.state.active_workspace)
+            .cloned();
+        let workspace_color = active_workspace
+            .as_ref()
+            .map_or(colors.accent, |workspace| {
+                Self::color_from_hex(&workspace.color, colors.accent)
+            });
+        let workspace_name = active_workspace
+            .as_ref()
+            .map(|workspace| workspace.name.clone())
+            .unwrap_or_else(|| "Space".into());
+        let tabs = self
+            .state
+            .ordered_workspace_tabs(self.state.active_workspace)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let pinned_tabs = tabs
+            .iter()
+            .filter(|tab| tab.pinned || tab.essential)
+            .cloned()
+            .collect::<Vec<_>>();
+        let normal_tabs = tabs
+            .iter()
+            .filter(|tab| !tab.pinned && !tab.essential)
+            .cloned()
+            .collect::<Vec<_>>();
+
+        let mut pinned_elements = Vec::new();
+        for tab in pinned_tabs {
+            pinned_elements.push(self.render_tab_row(&tab, true, cx).into_any_element());
+        }
+        let mut tab_elements = Vec::new();
+        for tab in normal_tabs {
+            tab_elements.push(self.render_tab_row(&tab, false, cx).into_any_element());
+        }
+        let workspaces = self
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(index, workspace)| {
+                let active = workspace.id == self.state.active_workspace;
+                let color = Self::color_from_hex(&workspace.color, colors.accent);
+                div()
+                    .id(("workspace", uuid_key(&workspace.id.0)))
+                    .size(px(32.0))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if active {
+                        colors.hover
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|el| el.bg(colors.hover.opacity(0.7)))
+                    .border_1()
+                    .border_color(if active {
+                        colors.border_strong
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                        if drag.owner == sidebar_owner {
+                            style.border_color(colors.accent)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener({
+                        let workspace_id = workspace.id;
+                        move |this, drag: &BrowserTabDrag, _, cx| {
+                            if drag.owner == sidebar_owner {
+                                this.state.move_tab_to_workspace(drag.tab, workspace_id);
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let id = workspace.id;
+                            move |this, _, _, cx| {
+                                this.select_workspace(id, cx);
+                            }
+                        }),
+                    )
+                    .child(
+                        Icon::new(Self::workspace_icon(index))
+                            .size(IconSize::Md)
+                            .color(if active { color } else { colors.fg_muted }),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        div()
+            .id("browser-sidebar")
+            .w(px(width))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(colors.sunken)
+            .border_color(colors.border)
+            .when(!self.state.settings.sidebar_right, |el| el.border_r_1())
+            .when(self.state.settings.sidebar_right, |el| el.border_l_1())
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if this.compact_hover != *hovered {
+                    this.compact_hover = *hovered;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .id("sidebar-titlebar")
+                    .h(px(40.0))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        Self::button(
+                            "browser-menu",
+                            IconName::Ellipsis,
+                            "Settings and browser menu",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_menu = !this.show_menu;
+                                if this.show_menu {
+                                    this.embedder_controls.clear();
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Lg),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Self::button(
+                            "back",
+                            IconName::ArrowLeft,
+                            "Back",
+                            !can_back,
+                            cx.listener(|this, _, _, cx| {
+                                this.active_engine_call(|engine, id| {
+                                    engine.go_back(id);
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Lg),
+                    )
+                    .child(
+                        Self::button(
+                            "forward",
+                            IconName::ArrowRight,
+                            "Forward",
+                            !can_forward,
+                            cx.listener(|this, _, _, cx| {
+                                this.active_engine_call(|engine, id| {
+                                    engine.go_forward(id);
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Lg),
+                    )
+                    .child(
+                        Self::button(
+                            "reload-stop",
+                            if loading {
+                                IconName::X
+                            } else {
+                                IconName::RotateCw
+                            },
+                            if loading { "Stop" } else { "Reload" },
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                if loading {
+                                    this.active_engine_call(|engine, id| {
+                                        engine.stop(id);
+                                    });
+                                } else {
+                                    this.active_engine_call(|engine, id| {
+                                        engine.reload(id);
+                                    });
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Lg),
+                    )
+                    .child(
+                        Self::button(
+                            "window-minimize",
+                            IconName::Minus,
+                            "Minimize window",
+                            false,
+                            cx.listener(|_, _, window, _| window.minimize_window()),
+                        )
+                        .size(ControlSize::Md),
+                    )
+                    .child(
+                        Self::button(
+                            "window-zoom",
+                            IconName::Square,
+                            "Maximize or restore window",
+                            false,
+                            cx.listener(|_, _, window, _| window.zoom_window()),
+                        )
+                        .size(ControlSize::Md),
+                    )
+                    .child(
+                        Self::button(
+                            "window-close",
+                            IconName::X,
+                            "Close window",
+                            false,
+                            cx.listener(|_, _, window, _| window.remove_window()),
+                        )
+                        .size(ControlSize::Md),
+                    ),
+            )
+            .when(!split_active, |el| {
+                el.child(
+                    div().px_2().pb_2().child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(self.render_address_input(secure, false, cx))
+                            .when(!address_focused, |el| {
+                                el.child(
+                                    div()
+                                        .id("sidebar-address-collapsed")
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(colors.border)
+                                        .bg(colors.surface)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_2()
+                                        .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                                        .occlude()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.focus_address(window, cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            Icon::new(if secure {
+                                                IconName::Lock
+                                            } else {
+                                                IconName::Globe
+                                            })
+                                            .size(IconSize::Sm)
+                                            .color(
+                                                if secure {
+                                                    colors.success
+                                                } else {
+                                                    colors.fg_muted
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(if has_active_tab {
+                                                    colors.fg
+                                                } else {
+                                                    colors.fg_muted
+                                                })
+                                                .child(display_host.clone()),
+                                        ),
+                                )
+                            }),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .px_2()
+                    .pb_2()
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(colors.fg_subtle)
+                            .child("SPACE"),
+                    )
+                    .child(
+                        div()
+                            .h(px(32.0))
+                            .px_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(Self::workspace_icon(workspace_index))
+                                    .size(IconSize::Md)
+                                    .color(workspace_color),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(workspace_name),
+                            )
+                            .when(self.private, |el| {
+                                el.border_color(colors.info).child(
+                                    div()
+                                        .h(px(20.0))
+                                        .px_1()
+                                        .rounded_sm()
+                                        .bg(colors.info.opacity(0.14))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Icon::new(IconName::Shield)
+                                                .size(IconSize::Xs)
+                                                .color(colors.info),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(colors.info)
+                                                .child("Private"),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
                     .id("tab-list")
                     .overflow_scroll()
-                    .px_2()
+                    .px_1()
                     .pb_2()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .children({
-                        let owner = sidebar_owner;
-                        self.state
-                            .ordered_workspace_tabs(self.state.active_workspace)
-                            .into_iter()
-                            .map(|tab| {
-                                let id = tab.id;
-                                let active = self.state.active_tab == Some(id);
-                                let title = tab.display_title().to_string();
-                                let url = tab.url.clone();
-                                let pinned = tab.pinned;
-                                let essential = tab.essential;
-                                let load = tab.load.clone();
-                                div()
-                                    .id(("tab", uuid_key(&id.0)))
-                                    .group("tab-row")
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .rounded_lg()
-                                    .px_2()
-                                    .py(if pinned { px(1.) } else { px(2.) })
-                                    .bg(if active {
-                                        theme.colors.hover
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .hover(|el| el.bg(theme.colors.hover.opacity(0.65)))
-                                    .border_1()
-                                    .border_color(if active {
-                                        theme.colors.border_strong
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .on_drag(BrowserTabDrag { owner, tab: id }, {
-                                        let ghost_title = title.clone();
-                                        move |_, _, _, cx| {
-                                            DragGhost::new(ghost_title.clone().into(), None, cx)
-                                        }
-                                    })
-                                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
-                                        if drag.owner == owner {
-                                            style.border_color(accent)
-                                        } else {
-                                            style
-                                        }
-                                    })
-                                    .on_drop(cx.listener(
-                                        move |this, drag: &BrowserTabDrag, _, cx| {
-                                            if drag.owner == owner && drag.tab != id {
-                                                this.state.move_tab_before(drag.tab, id);
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                            if event.modifiers.shift {
-                                                if this.split_selection.contains(&id) {
-                                                    this.split_selection.retain(|item| *item != id);
-                                                } else if this.split_selection.len() < 4 {
-                                                    this.split_selection.push(id);
-                                                }
-                                            } else {
-                                                this.select_tab(id, cx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .size(px(16.))
-                                            .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .child(if essential {
-                                                "◆"
-                                            } else if pinned {
-                                                "●"
-                                            } else if matches!(load, Some(LoadState::Loading)) {
-                                                "…"
-                                            } else {
-                                                "○"
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .whitespace_nowrap()
-                                                    .overflow_hidden()
-                                                    .text_ellipsis()
-                                                    .child(title),
-                                            )
-                                            .when(!pinned, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(theme.colors.fg_muted)
-                                                        .whitespace_nowrap()
-                                                        .overflow_hidden()
-                                                        .text_ellipsis()
-                                                        .child(url),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .invisible()
-                                            .group_hover("tab-row", |el| el.visible())
-                                            .child(Self::button(
-                                                ("close-tab", uuid_key(&id.0)),
-                                                IconName::X,
-                                                "Close tab",
-                                                false,
-                                                {
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.close_tab(id);
-                                                        cx.notify();
-                                                    })
-                                                },
-                                            )),
-                                    )
-                            })
-                            .collect::<Vec<_>>()
+                    .child(
+                        div()
+                            .id("new-tab-row")
+                            .mx_1()
+                            .my_1()
+                            .h(px(32.0))
+                            .px_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(colors.fg_muted)
+                            .hover(|el| el.bg(colors.hover.opacity(0.62)).text_color(colors.fg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.new_tab("about:blank", false, cx);
+                                }),
+                            )
+                            .child(
+                                Icon::new(IconName::Plus)
+                                    .size(IconSize::Md)
+                                    .color(colors.fg_muted),
+                            )
+                            .child("New Tab"),
+                    )
+                    .child(div().h(px(4.0)))
+                    .when(!pinned_elements.is_empty(), |el| {
+                        el.child(Self::render_section_label("PINNED", cx))
+                            .children(pinned_elements)
+                            .child(div().h(px(8.0)))
+                    })
+                    .when(!tab_elements.is_empty(), |el| {
+                        el.child(Self::render_section_label("TABS", cx))
+                            .children(tab_elements)
                     }),
             )
             .child(
                 div()
-                    .p_2()
                     .border_t_1()
-                    .border_color(theme.colors.border)
+                    .border_color(colors.border)
+                    .px_2()
+                    .py_2()
                     .flex()
-                    .gap_1()
-                    .child(Self::button(
-                        "pin",
-                        IconName::Pin,
-                        "Pin active tab",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(active) = this.state.active_tab {
-                                    this.state.toggle_pinned(active);
-                                }
-                                cx.notify();
-                            })
-                        },
-                    ))
-                    .child(Self::button(
-                        "essential",
-                        IconName::Sparkles,
-                        "Essential tab",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(active) = this.state.active_tab {
-                                    this.state.toggle_essential(active);
-                                }
-                                cx.notify();
-                            })
-                        },
-                    ))
-                    .child(Self::button(
-                        "split-h",
-                        IconName::Columns2,
-                        "Split horizontally",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                this.split_active_with_recent(SplitLayout::Horizontal, cx)
-                            })
-                        },
-                    ))
-                    .child(Self::button(
-                        "split-v",
-                        IconName::Rows2,
-                        "Split vertically",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                this.split_active_with_recent(SplitLayout::Vertical, cx)
-                            })
-                        },
-                    ))
-                    .child(Self::button(
-                        "split-grid",
-                        IconName::LayoutGrid,
-                        "Grid split",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                this.split_active_with_recent(SplitLayout::Grid, cx)
-                            })
-                        },
-                    ))
-                    .child(Self::button(
-                        "compact",
-                        IconName::PanelLeft,
-                        "Compact mode",
-                        false,
-                        { cx.listener(|this, _, _, cx| this.toggle_compact(cx)) },
-                    ))
-                    .child(Self::button(
-                        "bookmarks",
-                        IconName::BookOpen,
-                        "Bookmarks",
-                        false,
-                        {
-                            cx.listener(|this, _, _, cx| {
-                                this.show_bookmarks = !this.show_bookmarks;
-                                this.show_history = false;
-                                this.show_downloads = false;
-                                cx.notify();
-                            })
-                        },
-                    )),
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(workspaces)
+                            .child(
+                                Self::button(
+                                    "new-workspace",
+                                    IconName::FolderPlus,
+                                    "New workspace",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        let palette =
+                                            ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
+                                        let index = this.state.workspaces.len();
+                                        this.state.add_workspace(
+                                            format!("Space {}", index + 1),
+                                            palette[index % palette.len()],
+                                            "folder",
+                                        );
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            ),
+                    ),
             )
+            .child(
+                div()
+                    .id("sidebar-resizer")
+                    .absolute()
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .when(!self.state.settings.sidebar_right, |el| el.right(px(0.0)))
+                    .when(self.state.settings.sidebar_right, |el| el.left(px(0.0)))
+                    .w(px(6.0))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .hover(|el| el.bg(colors.accent.opacity(0.10)))
+                    .active(|el| el.bg(colors.accent.opacity(0.18)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .when(!self.state.settings.sidebar_right, |el| el.right(px(0.0)))
+                            .when(self.state.settings.sidebar_right, |el| el.left(px(0.0)))
+                            .w(px(1.0))
+                            .bg(colors.border),
+                    )
+                    .on_drag(
+                        SidebarWidthDrag {
+                            owner: sidebar_owner,
+                            start_width: width,
+                            right_sidebar: self.state.settings.sidebar_right,
+                            anchor: Rc::new(Cell::new(None)),
+                        },
+                        |_, _, _, cx| cx.new(|_| EmptyView),
+                    ),
+            )
+    }
+
+    fn render_pane_header(
+        &self,
+        pane: &Pane,
+        tab: Option<&Tab>,
+        is_active: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let tab_id = pane.tab;
+        let title = tab
+            .map(|tab| tab.display_title().to_string())
+            .unwrap_or_else(|| "Missing tab".into());
+        let url = tab
+            .map(|tab| tab.url.clone())
+            .unwrap_or_else(|| "about:blank".into());
+        let secure = url.starts_with("https://");
+        let icon = tab.map_or_else(
+            || {
+                Icon::new(IconName::Globe)
+                    .size(IconSize::Sm)
+                    .color(colors.fg_muted)
+                    .into_any_element()
+            },
+            |tab| self.tab_icon(tab, colors.fg_muted),
+        );
+        let address = if is_active {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(self.render_address_input(secure, true, cx))
+                .into_any_element()
+        } else {
+            div()
+                .id(("pane-address", uuid_key(&tab_id.0)))
+                .flex_1()
+                .min_w_0()
+                .h(px(30.0))
+                .px_1()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .gap_2()
+                .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.select_tab(tab_id, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .size(px(18.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(title.clone()),
+                )
+                .into_any_element()
+        };
+        let menu_open = self.pane_layout_menu == Some(tab_id);
+        macro_rules! layout_row {
+            ($id:literal, $icon:expr, $label:literal, $layout:expr) => {{
+                div()
+                    .id($id)
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .hover(|el| el.bg(colors.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(group) = this
+                                .state
+                                .split_groups
+                                .iter_mut()
+                                .find(|group| group.tabs.contains(&tab_id))
+                            {
+                                group.layout = $layout;
+                            }
+                            this.pane_layout_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(Icon::new($icon).size(IconSize::Sm).color(colors.fg_muted))
+                    .child($label)
+            }};
+        }
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .h(px(36.0))
+            .px_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .bg(colors.glass)
+            .border_b_1()
+            .border_color(colors.border)
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if this.state.active_tab != Some(tab_id) {
+                        this.select_tab(tab_id, cx);
+                    }
+                }),
+            )
+            .child(address)
+            .child(
+                Self::button(
+                    ("pane-layout", uuid_key(&tab_id.0)),
+                    IconName::LayoutGrid,
+                    "Pane layout",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.pane_layout_menu = if this.pane_layout_menu == Some(tab_id) {
+                            None
+                        } else {
+                            Some(tab_id)
+                        };
+                        cx.notify();
+                    }),
+                )
+                .size(ControlSize::Sm),
+            )
+            .child(
+                Self::button(
+                    ("pane-close", uuid_key(&tab_id.0)),
+                    IconName::X,
+                    "Close pane tab",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.close_tab(tab_id);
+                        cx.notify();
+                    }),
+                )
+                .size(ControlSize::Sm),
+            )
+            .when(menu_open, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(34.0))
+                        .right(px(4.0))
+                        .w(px(168.0))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.overlay)
+                        .shadow_lg()
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .occlude()
+                        .child(layout_row!(
+                            "pane-layout-horizontal",
+                            IconName::Columns2,
+                            "Horizontal",
+                            SplitLayout::Horizontal
+                        ))
+                        .child(layout_row!(
+                            "pane-layout-vertical",
+                            IconName::Rows2,
+                            "Vertical",
+                            SplitLayout::Vertical
+                        ))
+                        .child(layout_row!(
+                            "pane-layout-grid",
+                            IconName::LayoutGrid,
+                            "Grid",
+                            SplitLayout::Grid
+                        ))
+                        .child(
+                            div()
+                                .id("pane-layout-close")
+                                .h(px(30.0))
+                                .px_2()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .hover(|el| el.bg(colors.hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(group) = this
+                                            .state
+                                            .split_for_tab(tab_id)
+                                            .map(|group| group.id.clone())
+                                        {
+                                            this.state.unsplit(&group);
+                                        }
+                                        this.pane_layout_menu = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .size(IconSize::Sm)
+                                        .color(colors.fg_muted),
+                                )
+                                .child("Close split"),
+                        ),
+                )
+            })
     }
 
     fn render_web_content(
@@ -1679,8 +2461,19 @@ impl BrowserView {
             (theme.colors.clone(), theme.font_family.clone())
         };
         let viewport = window.viewport_size();
-        let (_, _, width, height) = self.content_rect(viewport);
-        let panes = self.layout_panes(width, height);
+        let (_, _, outer_width, outer_height) = self.content_rect(viewport);
+        let margin = if outer_width < 700.0 || outer_height < 520.0 {
+            4.0
+        } else {
+            CONTENT_MARGIN
+        };
+        let width = (outer_width - margin * 2.0).max(1.0);
+        let height = (outer_height - margin * 2.0).max(1.0);
+        let mut panes = self.layout_panes(width, height);
+        for pane in &mut panes {
+            pane.x += margin;
+            pane.y += margin;
+        }
         self.resize_engine_content(width, height, &panes, window.scale_factor());
         self.panes = panes.clone();
         let active = self.state.active_tab;
@@ -1689,6 +2482,7 @@ impl BrowserView {
         let split_meta = active
             .and_then(|active| self.state.split_for_tab(active))
             .map(|group| (group.id.clone(), group.layout, group.ratios.clone()));
+        let pane_header_height = if split_meta.is_some() { 36.0 } else { 0.0 };
         let pane_elements: Vec<_> = panes
             .iter()
             .map(|pane| {
@@ -1699,6 +2493,9 @@ impl BrowserView {
                     .unwrap_or_else(|| "Missing tab".into());
                 let load = tab.and_then(|tab| tab.load.clone());
                 let is_active = active == Some(pane.tab);
+                let image = image.filter(|_| {
+                    !matches!(&load, Some(LoadState::Failed(_) | LoadState::Crashed(_)))
+                });
                 let body = if let Some(image) = image {
                     div()
                         .size_full()
@@ -1710,27 +2507,89 @@ impl BrowserView {
                         )
                         .into_any_element()
                 } else {
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(match load {
-                                    Some(LoadState::Loading) => format!("Loading {title}"),
-                                    Some(LoadState::Failed(error)) => format!("Failed: {error}"),
-                                    Some(LoadState::Crashed(error)) => format!("Crashed: {error}"),
-                                    _ => engine_error
-                                        .clone()
-                                        .unwrap_or_else(|| format!("Open a page — {title}")),
+                    {
+                        let (icon, heading, detail, tint) = match &load {
+                            Some(LoadState::Loading) => (
+                                IconName::Globe,
+                                format!("Loading {title}"),
+                                "The page is being rendered by Servo".to_string(),
+                                colors.info,
+                            ),
+                            Some(LoadState::Failed(error)) => (
+                                IconName::TriangleAlert,
+                                "This page could not be loaded".to_string(),
+                                error.clone(),
+                                colors.warning,
+                            ),
+                            Some(LoadState::Crashed(error)) => (
+                                IconName::TriangleAlert,
+                                "This tab crashed".to_string(),
+                                error.clone(),
+                                colors.danger,
+                            ),
+                            _ => (
+                                IconName::Compass,
+                                "Zen Rust".to_string(),
+                                engine_error.clone().unwrap_or_else(|| {
+                                    "Search or enter an address to start browsing".to_string()
                                 }),
-                        )
-                        .into_any_element()
+                                colors.accent,
+                            ),
+                        };
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(420.0))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .size(px(56.0))
+                                            .rounded_xl()
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .bg(colors.overlay)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(Icon::new(icon).size(IconSize::Xl).color(tint)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(heading),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(colors.fg_muted)
+                                            .text_center()
+                                            .child(detail),
+                                    )
+                                    .when(load.is_none(), |el| {
+                                        el.child(
+                                            div()
+                                                .mt_2()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(colors.border)
+                                                .text_xs()
+                                                .text_color(colors.fg_subtle)
+                                                .child("Ctrl+L focuses the address bar"),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    }
                 };
                 div()
                     .absolute()
@@ -1739,14 +2598,26 @@ impl BrowserView {
                     .w(px(pane.width))
                     .h(px(pane.height))
                     .overflow_hidden()
+                    .rounded_lg()
                     .border_1()
                     .border_color(if is_active {
-                        colors.accent
+                        colors.border_strong
                     } else {
                         colors.border
                     })
                     .bg(colors.surface)
-                    .child(body)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(pane_header_height))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .child(body),
+                    )
+                    .when(split_meta.is_some(), |el| {
+                        el.child(self.render_pane_header(pane, tab, is_active, cx))
+                    })
                     .into_any_element()
             })
             .collect();
@@ -1784,6 +2655,26 @@ impl BrowserView {
                                 .h(px(hit))
                                 .cursor(gpui::CursorStyle::ResizeUpDown)
                         };
+                        let element = element
+                            .hover(|el| el.bg(colors.accent.opacity(0.12)))
+                            .active(|el| el.bg(colors.accent.opacity(0.22)))
+                            .child(if horizontal {
+                                div()
+                                    .absolute()
+                                    .left(px(hit / 2.0))
+                                    .top(px(0.0))
+                                    .bottom(px(0.0))
+                                    .w(px(1.0))
+                                    .bg(colors.border_strong)
+                            } else {
+                                div()
+                                    .absolute()
+                                    .top(px(hit / 2.0))
+                                    .left(px(0.0))
+                                    .right(px(0.0))
+                                    .h(px(1.0))
+                                    .bg(colors.border_strong)
+                            });
                         handles.push(element.into_any_element());
                     };
                 match layout {
@@ -2013,40 +2904,51 @@ impl BrowserView {
     fn render_find_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
-            .h(px(FIND_HEIGHT))
-            .w_full()
+            .absolute()
+            .top(px(16.0))
+            .right(px(20.0))
+            .h(px(40.0))
+            .w(px(420.0))
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
-            .bg(theme.colors.surface)
-            .border_b_1()
+            .px_2()
+            .bg(theme.colors.overlay)
+            .rounded_lg()
+            .border_1()
             .border_color(theme.colors.border)
+            .shadow_lg()
+            .occlude()
             .child(
-                div()
-                    .w(px(360.))
-                    .child(Input::new(&self.find_input).clearable()),
-            )
-            .child(
-                div().text_sm().text_color(theme.colors.fg_muted).child(
-                    self.find_matches
-                        .map_or("Type to search page text".into(), |count| {
-                            format!("{count} matches")
-                        }),
+                div().flex_1().child(
+                    Input::new(&self.find_input)
+                        .size(ControlSize::Md)
+                        .clearable(),
                 ),
             )
-            .child(Self::button(
-                "close-find",
-                IconName::X,
-                "Close find",
-                false,
-                {
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.fg_muted)
+                    .whitespace_nowrap()
+                    .child(
+                        self.find_matches
+                            .map_or("Find".into(), |count| format!("{count}")),
+                    ),
+            )
+            .child(
+                Self::button(
+                    "close-find",
+                    IconName::X,
+                    "Close find",
+                    false,
                     cx.listener(|this, _, _, cx| {
                         this.find_visible = false;
                         cx.notify();
-                    })
-                },
-            ))
+                    }),
+                )
+                .size(ControlSize::Md),
+            )
     }
 
     fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2092,7 +2994,7 @@ impl BrowserView {
         div()
             .absolute()
             .right(px(12.0))
-            .top(px(TOOLBAR_HEIGHT + 8.0))
+            .top(px(16.0))
             .w(px(420.0))
             .max_h(px(560.0))
             .id("library-panel-scroll")
@@ -2162,6 +3064,330 @@ impl BrowserView {
                             .child(div().text_xs().text_color(theme.colors.fg_muted).child(url))
                     })
                     .collect::<Vec<_>>(),
+            )
+    }
+
+    fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_overlay = self.show_palette
+            || self.show_menu
+            || self.show_history
+            || self.show_downloads
+            || self.show_bookmarks
+            || self.show_settings
+            || self.find_visible
+            || self.pane_layout_menu.is_some();
+        self.show_palette = false;
+        self.show_menu = false;
+        self.show_history = false;
+        self.show_downloads = false;
+        self.show_bookmarks = false;
+        self.show_settings = false;
+        self.find_visible = false;
+        self.pane_layout_menu = None;
+        self.split_selection.clear();
+        self.embedder_controls.clear();
+        if had_overlay {
+            window.focus(&self.web_focus.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    fn menu_row(
+        &mut self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        div()
+            .id(id)
+            .h(px(34.0))
+            .px_2()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(if disabled {
+                colors.fg_disabled
+            } else {
+                colors.fg
+            })
+            .when(!disabled, |el| {
+                el.hover(|el| el.bg(colors.hover)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        action(this, window, cx);
+                        this.show_menu = false;
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(Icon::new(icon).size(IconSize::Md).color(if disabled {
+                colors.fg_disabled
+            } else {
+                colors.fg_muted
+            }))
+            .child(label)
+    }
+
+    fn render_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        div()
+            .absolute()
+            .left(px(8.0))
+            .top(px(44.0))
+            .w(px(232.0))
+            .rounded_lg()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.overlay)
+            .shadow_lg()
+            .p_1()
+            .flex()
+            .flex_col()
+            .occlude()
+            .child(
+                self.menu_row(
+                    "menu-back",
+                    IconName::ArrowLeft,
+                    "Back",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.active_engine_call(|engine, id| {
+                            engine.go_back(id);
+                        });
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-reload",
+                    IconName::RotateCw,
+                    "Reload",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.active_engine_call(|engine, id| {
+                            engine.reload(id);
+                        });
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(div().h(px(1.0)).mx_2().my_1().bg(colors.border))
+            .child(
+                self.menu_row(
+                    "menu-bookmark",
+                    IconName::Star,
+                    "Bookmark page",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        if let Some(active) = this.state.active_tab {
+                            this.state.toggle_bookmark(active);
+                        }
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-pin",
+                    IconName::Pin,
+                    "Pin tab",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        if let Some(active) = this.state.active_tab {
+                            this.state.toggle_pinned(active);
+                        }
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-essential",
+                    IconName::Sparkles,
+                    "Mark essential",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        if let Some(active) = this.state.active_tab {
+                            this.state.toggle_essential(active);
+                        }
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(div().h(px(1.0)).mx_2().my_1().bg(colors.border))
+            .child(
+                self.menu_row(
+                    "menu-split-h",
+                    IconName::Columns2,
+                    "Split horizontally",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.split_active_with_recent(SplitLayout::Horizontal, cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-split-v",
+                    IconName::Rows2,
+                    "Split vertically",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.split_active_with_recent(SplitLayout::Vertical, cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-split-grid",
+                    IconName::LayoutGrid,
+                    "Split grid",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.split_active_with_recent(SplitLayout::Grid, cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-unsplit",
+                    IconName::Square,
+                    "Close split",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.unsplit_active(cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(div().h(px(1.0)).mx_2().my_1().bg(colors.border))
+            .child(
+                self.menu_row(
+                    "menu-history",
+                    IconName::History,
+                    "History",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.show_history = true;
+                        this.show_downloads = false;
+                        this.show_bookmarks = false;
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-bookmarks",
+                    IconName::BookOpen,
+                    "Bookmarks",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.show_bookmarks = true;
+                        this.show_history = false;
+                        this.show_downloads = false;
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-downloads",
+                    IconName::Download,
+                    "Downloads (unsupported)",
+                    true,
+                    cx,
+                    |this, _, cx| {
+                        this.show_downloads = true;
+                        this.show_history = false;
+                        this.show_bookmarks = false;
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(div().h(px(1.0)).mx_2().my_1().bg(colors.border))
+            .child(
+                self.menu_row(
+                    "menu-palette",
+                    IconName::Command,
+                    "Command palette",
+                    false,
+                    cx,
+                    |this, window, cx| {
+                        this.show_palette = true;
+                        let focus = this.palette_input.read(cx).focus().clone();
+                        window.focus(&focus, cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-theme",
+                    IconName::Moon,
+                    "Toggle light/dark",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.toggle_theme(cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-compact",
+                    IconName::PanelLeft,
+                    "Compact mode",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.toggle_compact(cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-settings",
+                    IconName::Settings,
+                    "Settings",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.show_settings = true;
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
             )
     }
 
@@ -2684,135 +3910,220 @@ impl BrowserView {
             | Some(servo::EmbedderControl::Tooltip(_))
             | None => div().into_any_element(),
         };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.overlay)
-                    .shadow_lg()
-                    .child(content),
-            )
+        let menu_position = match control {
+            Some(servo::EmbedderControl::ContextMenu(menu)) => {
+                let rect = menu.position();
+                let (origin_x, origin_y) = self.content_origin();
+                let pane =
+                    active.and_then(|active| self.panes.iter().find(|pane| pane.tab == active));
+                Some((
+                    origin_x + pane.map_or(0.0, |pane| pane.x) + rect.min.x as f32,
+                    origin_y + pane.map_or(0.0, |pane| pane.y) + rect.min.y as f32,
+                ))
+            }
+            _ => None,
+        };
+        let framed = div()
+            .rounded_lg()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.overlay)
+            .shadow_lg()
+            .occlude()
+            .child(content);
+        if let Some((x, y)) = menu_position {
+            div()
+                .absolute()
+                .inset_0()
+                .child(div().absolute().left(px(x)).top(px(y)).child(framed))
+        } else {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(framed)
+        }
     }
 
     fn render_glance(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let width = 900.0_f32;
-        let height = 620.0_f32;
-        let origin_x = (f32::from(window.viewport_size().width) - width) / 2.0;
-        let origin_y = 72.0_f32;
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 96.0).clamp(420.0, 900.0);
+        let height = (f32::from(viewport.height) - 170.0).clamp(300.0, 620.0);
+        let origin_x = (f32::from(viewport.width) - width) / 2.0;
+        let origin_y = 56.0_f32;
         let glance = self._glance;
         let image = glance.and_then(|id| self.frame_cache.get(&id).cloned());
-        div().absolute().inset_0().occlude().child(
-            div()
-                .absolute()
-                .left(px(origin_x))
-                .top(px(origin_y))
-                .w(px(width))
-                .h(px(height + 34.0))
-                .rounded_xl()
-                .border_1()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.overlay)
-                .shadow_lg()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(px(34.0))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child("Glance"),
-                        )
-                        .child(Self::button(
-                            "close-glance",
-                            IconName::X,
-                            "Close glance",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(id) = this._glance.take()
-                                    && let Some(engine) = this.engine.as_mut()
-                                {
-                                    engine.close_tab(id);
-                                }
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("glance-content")
-                        .w(px(width))
-                        .h(px(height))
-                        .bg(theme.colors.bg)
-                        .when_some(image, |el, image| {
-                            el.child(
-                                img(ImageSource::Render(image))
-                                    .size_full()
-                                    .object_fit(gpui::ObjectFit::Fill),
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme.colors.backdrop)
+            .occlude()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(origin_x))
+                    .top(px(origin_y))
+                    .w(px(width))
+                    .h(px(height + 34.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(34.0))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child("Glance"),
                             )
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                if let Some(id) = glance
-                                    && let Some(engine) = &this.engine
-                                {
-                                    let point = servo::WebViewPoint::Page(euclid::Point2D::new(
-                                        f32::from(event.position.x) - origin_x,
-                                        f32::from(event.position.y) - origin_y - 34.0,
-                                    ));
-                                    engine.input(
-                                        id,
-                                        servo::InputEvent::MouseButton(
-                                            servo::MouseButtonEvent::new(
-                                                servo::MouseButtonAction::Down,
-                                                servo::MouseButton::Primary,
-                                                point,
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(Self::button(
+                                        "expand-glance",
+                                        IconName::ExternalLink,
+                                        "Open page",
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(url) = this.glance_url.clone() {
+                                                if let Some(id) = this._glance.take()
+                                                    && let Some(engine) = this.engine.as_mut()
+                                                {
+                                                    engine.close_tab(id);
+                                                }
+                                                this.glance_url = None;
+                                                this.navigate_active(&url, cx);
+                                            }
+                                        }),
+                                    ))
+                                    .child(Self::button(
+                                        "split-glance",
+                                        IconName::Columns2,
+                                        "Open in split",
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(url) = this.glance_url.clone() {
+                                                if let Some(id) = this._glance.take()
+                                                    && let Some(engine) = this.engine.as_mut()
+                                                {
+                                                    engine.close_tab(id);
+                                                }
+                                                this.glance_url = None;
+                                                let source = this.state.active_tab;
+                                                let glance_tab = this.new_tab(&url, false, cx);
+                                                if let Some(source) = source {
+                                                    if let Some(tab) = this.state.tab(source) {
+                                                        let source_url = tab.url.clone();
+                                                        this.create_engine_tab(source, &source_url);
+                                                    }
+                                                    if this
+                                                        .state
+                                                        .split_tabs(
+                                                            vec![source, glance_tab],
+                                                            SplitLayout::Horizontal,
+                                                        )
+                                                        .is_some()
+                                                    {
+                                                    }
+                                                }
+                                            }
+                                        }),
+                                    ))
+                                    .child(Self::button(
+                                        "close-glance",
+                                        IconName::X,
+                                        "Close glance",
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(id) = this._glance.take()
+                                                && let Some(engine) = this.engine.as_mut()
+                                            {
+                                                engine.close_tab(id);
+                                            }
+                                            this.glance_url = None;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("glance-content")
+                            .w(px(width))
+                            .h(px(height))
+                            .bg(theme.colors.bg)
+                            .when_some(image, |el, image| {
+                                el.child(
+                                    img(ImageSource::Render(image))
+                                        .size_full()
+                                        .object_fit(gpui::ObjectFit::Fill),
+                                )
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                    if let Some(id) = glance
+                                        && let Some(engine) = &this.engine
+                                    {
+                                        let point =
+                                            servo::WebViewPoint::Page(euclid::Point2D::new(
+                                                f32::from(event.position.x) - origin_x,
+                                                f32::from(event.position.y) - origin_y - 34.0,
+                                            ));
+                                        engine.input(
+                                            id,
+                                            servo::InputEvent::MouseButton(
+                                                servo::MouseButtonEvent::new(
+                                                    servo::MouseButtonAction::Down,
+                                                    servo::MouseButton::Primary,
+                                                    point,
+                                                ),
                                             ),
-                                        ),
-                                    );
-                                }
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseUpEvent, _, _| {
-                                if let Some(id) = glance
-                                    && let Some(engine) = &this.engine
-                                {
-                                    let point = servo::WebViewPoint::Page(euclid::Point2D::new(
-                                        f32::from(event.position.x) - origin_x,
-                                        f32::from(event.position.y) - origin_y - 34.0,
-                                    ));
-                                    engine.input(
-                                        id,
-                                        servo::InputEvent::MouseButton(
-                                            servo::MouseButtonEvent::new(
-                                                servo::MouseButtonAction::Up,
-                                                servo::MouseButton::Primary,
-                                                point,
+                                        );
+                                    }
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                                    if let Some(id) = glance
+                                        && let Some(engine) = &this.engine
+                                    {
+                                        let point =
+                                            servo::WebViewPoint::Page(euclid::Point2D::new(
+                                                f32::from(event.position.x) - origin_x,
+                                                f32::from(event.position.y) - origin_y - 34.0,
+                                            ));
+                                        engine.input(
+                                            id,
+                                            servo::InputEvent::MouseButton(
+                                                servo::MouseButtonEvent::new(
+                                                    servo::MouseButtonAction::Up,
+                                                    servo::MouseButton::Primary,
+                                                    point,
+                                                ),
                                             ),
-                                        ),
-                                    );
-                                }
-                            }),
-                        ),
-                ),
-        )
+                                        );
+                                    }
+                                }),
+                            ),
+                    ),
+            )
     }
 
     fn render_address_suggestions(
@@ -2821,63 +4132,90 @@ impl BrowserView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let query = self.address_query.trim().to_lowercase();
+        let query = self.address_query.clone();
         let focused = self.address.read(cx).focus().is_focused(window);
-        let mut rows = Vec::new();
-        if focused && query.len() >= 2 {
-            let mut matches: Vec<(String, String)> = Vec::new();
-            for bookmark in self.state.bookmarks.iter().rev() {
-                if bookmark.title.to_lowercase().contains(&query)
-                    || bookmark.url.to_lowercase().contains(&query)
-                {
-                    matches.push((bookmark.title.clone(), bookmark.url.clone()));
-                }
-            }
-            for entry in self.state.history.iter().rev() {
-                if entry.title.to_lowercase().contains(&query)
-                    || entry.url.to_lowercase().contains(&query)
-                {
-                    matches.push((entry.title.clone(), entry.url.clone()));
-                }
-            }
-            matches.sort_by_key(|(_, url)| !url.starts_with("https://"));
-            matches.dedup_by(|a, b| a.1 == b.1);
-            for (index, (title, url)) in matches.into_iter().take(6).enumerate() {
-                let selected_url = url.clone();
-                rows.push(
-                    div()
-                        .id(("address-suggestion", index))
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .flex_col()
-                        .hover(|el| el.bg(theme.colors.hover))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.address.update(cx, |input, cx| {
-                                    input.set_text(selected_url.clone(), cx)
-                                });
-                                this.address_query.clear();
-                                this.navigate_active(&selected_url, cx);
-                            }),
-                        )
-                        .child(div().text_sm().child(title))
-                        .child(div().text_xs().text_color(theme.colors.fg_muted).child(url))
-                        .into_any_element(),
-                );
-            }
-        }
-        let x = if self.sidebar_visible() && !self.state.settings.sidebar_right {
-            SIDEBAR_WIDTH + 170.0
+        let matches = if focused {
+            self.address_matches(&query)
         } else {
-            170.0
+            Vec::new()
         };
+        let rows = matches
+            .iter()
+            .enumerate()
+            .map(|(index, (title, url))| {
+                let row = index + 1;
+                let selected = self.address_selection == row;
+                let selected_url = url.clone();
+                div()
+                    .id(("address-suggestion", index))
+                    .h(px(44.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .bg(if selected {
+                        theme.colors.active
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|el| el.bg(theme.colors.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.address
+                                .update(cx, |input, cx| input.set_text(selected_url.clone(), cx));
+                            this.address_query.clear();
+                            this.address_selection = 0;
+                            this.navigate_active(&selected_url, cx);
+                        }),
+                    )
+                    .child(
+                        Icon::new(if url.starts_with("https://") {
+                            IconName::Lock
+                        } else {
+                            IconName::Globe
+                        })
+                        .size(IconSize::Sm)
+                        .color(theme.colors.fg_muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(if title.is_empty() {
+                                        url.clone()
+                                    } else {
+                                        title.clone()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.colors.fg_muted)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(url.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let width = (f32::from(window.viewport_size().width) - 96.0).clamp(360.0, 680.0);
         div()
             .absolute()
-            .left(px(x))
-            .top(px(TOOLBAR_HEIGHT + 2.0))
-            .w(px(620.0))
+            .top(px(72.0))
+            .left_1_2()
+            .ml(px(-width / 2.0))
+            .w(px(width))
             .rounded_lg()
             .border_1()
             .border_color(theme.colors.border)
@@ -2885,7 +4223,25 @@ impl BrowserView {
             .shadow_lg()
             .py_1()
             .occlude()
+            .when(rows.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_3()
+                        .text_sm()
+                        .text_color(theme.colors.fg_muted)
+                        .child("Type a search or address"),
+                )
+            })
             .children(rows)
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.colors.fg_subtle)
+                    .child("Enter opens the typed address · ↑↓ choose a suggestion"),
+            )
     }
 
     fn render_notifications(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2953,74 +4309,308 @@ impl BrowserView {
             .children(items)
     }
 
+    fn settings_select(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        selected: &'static str,
+        choices: Vec<(&'static str, &'static str)>,
+        cx: &mut Context<Self>,
+        apply: fn(&mut Self, &'static str, &mut Context<Self>),
+    ) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(div().text_sm().child(label))
+            .child(
+                Select::new(
+                    id,
+                    choices
+                        .into_iter()
+                        .map(|(value, label)| Choice::new(value, label)),
+                )
+                .selected(selected)
+                .size(ControlSize::Md)
+                .on_change(move |value, _, app| {
+                    let value: &'static str = match value.as_ref() {
+                        "system" => "system",
+                        "light" => "light",
+                        "dark" => "dark",
+                        "hide" => "hide",
+                        "both" => "both",
+                        "toolbar" => "toolbar",
+                        "duckduckgo" => "duckduckgo",
+                        "google" => "google",
+                        "bing" => "bing",
+                        "left" => "left",
+                        "right" => "right",
+                        "on" => "on",
+                        "off" => "off",
+                        "recent" => "recent",
+                        _ => "order",
+                    };
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(app, |this, cx| apply(this, value, cx));
+                    }
+                }),
+            )
+    }
+
     fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let colors = cx.theme().colors.clone();
         let settings = self.state.settings.clone();
+        let theme_selected = match settings.theme {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        };
+        let compact_selected = match settings.compact {
+            CompactMode::Off => "off",
+            CompactMode::HideSidebar => "hide",
+            CompactMode::HideBoth => "both",
+            CompactMode::HideToolbar => "hide",
+        };
+        let duckduckgo_search = "https://duckduckgo.com/?q=%s";
+        let google_search = "https://www.google.com/search?q=%s";
+        let bing_search = "https://www.bing.com/search?q=%s";
+        let search_selected = if settings.search_engine == google_search {
+            google_search
+        } else if settings.search_engine == bing_search {
+            bing_search
+        } else {
+            duckduckgo_search
+        };
         div()
             .absolute()
+            .top(px(16.0))
             .right(px(16.0))
-            .bottom(px(16.0))
-            .w(px(420.0))
+            .w(px(500.0))
+            .id("settings-panel")
+            .overflow_y_scroll()
             .rounded_xl()
             .border_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.overlay)
+            .border_color(colors.border)
+            .bg(colors.overlay)
             .shadow_lg()
             .p_4()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(div().flex().justify_between().items_center().child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Settings")).child(
-                Self::button("close-settings", IconName::X, "Close settings", false, cx.listener(|this, _, _, cx| {
-                    this.show_settings = false;
-                    cx.notify();
-                }))
-            ))
-            .child(div().text_sm().child(format!("Theme: {:?}; compact: {:?}", settings.theme, settings.compact)))
-            .child(div().text_sm().child(format!("Search engine: {}", settings.search_engine)))
-            .child(div().text_sm().child(format!(
-                "Permissions ask before use; {} per-site decisions are stored.",
-                settings.permission_overrides.len()
-            )))
-            .child(div().text_sm().text_color(theme.colors.warning).child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and currently unstable here. Not production-certified."))
-            .child(div().flex().gap_2().children([
-                ely_core::buttons::Button::new("clear-data", "Clear data").on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(engine) = &this.engine {
-                        engine.clear_site_data();
-                    }
-                    if let Err(error) = this.profile.clear_profile_data() {
-                        this.status = format!("Clear data failed: {error:#}");
-                    } else {
-                        this.state.history.clear();
-                        this.state.bookmarks.clear();
-                        this.status = "Profile data cleared".into();
-                    }
-                    cx.notify();
-                })).into_any_element(),
-                ely_core::buttons::Button::new("export-data", "Export data").on_click(cx.listener(|this, _, _, cx| {
-                    let destination = this.profile.export_path();
-                    match this.profile.export_user_data(&this.state, &destination) {
-                        Ok(()) => this.status = format!("Exported to {}", destination.display()),
-                        Err(error) => this.status = format!("Export failed: {error:#}"),
-                    }
-                    cx.notify();
-                })).into_any_element(),
-                ely_core::buttons::Button::new("clear-site-data", "Clear site data").on_click(cx.listener(|this, _, _, cx| {
-                    let cleared = this.state.active_tab().map(|tab| tab.url.clone()).is_some_and(|url| {
-                        this.engine.as_ref().is_some_and(|engine| engine.clear_site_data_for_url(&url))
-                    });
-                    this.status = if cleared { "Active site cookies/storage cleared".into() } else { "No active HTTP site data to clear".into() };
-                    cx.notify();
-                })).into_any_element(),
-            ]))
-            .child(div().flex().gap_2().children([
-                ely_core::buttons::Button::new("reset-permissions", "Reset permissions").on_click(cx.listener(|this, _, _, cx| {
-                    this.state.settings.permission_overrides.clear();
-                    this.status = "Per-site permission decisions reset".into();
-                    cx.notify();
-                })).into_any_element(),
-                ely_core::buttons::Button::new("cycle-compact", "Cycle compact").on_click(cx.listener(|this, _, _, cx| this.toggle_compact(cx))).into_any_element(),
-            ]))
+            .gap_4()
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Settings"),
+                    )
+                    .child(Self::button(
+                        "close-settings",
+                        IconName::X,
+                        "Close settings",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_settings = false;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.fg_muted)
+                            .child("APPEARANCE"),
+                    )
+                    .child(self.settings_select(
+                        "settings-theme",
+                        "Theme",
+                        theme_selected,
+                        vec![("system", "System"), ("light", "Light"), ("dark", "Dark")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.theme = match value {
+                                "light" => ThemeMode::Light,
+                                "dark" => ThemeMode::Dark,
+                                _ => ThemeMode::System,
+                            };
+                            this.apply_theme(cx);
+                        },
+                    ))
+                    .child(self.settings_select(
+                        "settings-compact",
+                        "Compact mode",
+                        compact_selected,
+                        vec![("off", "Off"), ("hide", "Hide sidebar"), ("both", "Hide all")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.compact = match value {
+                                "hide" => CompactMode::HideSidebar,
+                                "both" => CompactMode::HideBoth,
+                                _ => CompactMode::Off,
+                            };
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.settings_select(
+                        "settings-sidebar-side",
+                        "Sidebar side",
+                        if settings.sidebar_right { "right" } else { "left" },
+                        vec![("left", "Left"), ("right", "Right")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.sidebar_right = value == "right";
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(div().h(px(1.0)).bg(colors.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.fg_muted)
+                            .child("BROWSING"),
+                    )
+                    .child(self.settings_select(
+                        "settings-search",
+                        "Search engine",
+                        search_selected,
+                        vec![
+                            (duckduckgo_search, "DuckDuckGo"),
+                            (google_search, "Google"),
+                            (bing_search, "Bing"),
+                        ],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.search_engine = value.into();
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.settings_select(
+                        "settings-restore",
+                        "Restore session",
+                        if settings.restore_session { "on" } else { "off" },
+                        vec![("on", "On"), ("off", "Off")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.restore_session = value == "on";
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.settings_select(
+                        "settings-ctrl-tab",
+                        "Ctrl+Tab order",
+                        if settings.ctrl_tab_recent { "recent" } else { "order" },
+                        vec![("order", "Tab order"), ("recent", "Recent")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.ctrl_tab_recent = value == "recent";
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(div().h(px(1.0)).bg(colors.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.fg_muted)
+                            .child("PRIVACY & SECURITY"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!(
+                                "Permissions ask before use; {} per-site decisions are stored.",
+                                settings.permission_overrides.len()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.warning)
+                            .child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and currently unstable here. Not production-certified."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children([
+                                ely_core::buttons::Button::new("clear-data", "Clear all data")
+                                    .variant(ButtonVariant::Danger)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(engine) = &this.engine {
+                                            engine.clear_site_data();
+                                        }
+                                        if let Err(error) = this.profile.clear_profile_data() {
+                                            this.status = format!("Clear data failed: {error:#}");
+                                        } else {
+                                            this.state.history.clear();
+                                            this.state.bookmarks.clear();
+                                            this.status = "Profile data cleared".into();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                                ely_core::buttons::Button::new("export-data", "Export data")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let destination = this.profile.export_path();
+                                        match this.profile.export_user_data(&this.state, &destination) {
+                                            Ok(()) => this.status = format!("Exported to {}", destination.display()),
+                                            Err(error) => this.status = format!("Export failed: {error:#}"),
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                                ely_core::buttons::Button::new("clear-site-data", "Clear active site")
+                                    .variant(ButtonVariant::Danger)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let cleared = this.state.active_tab().map(|tab| tab.url.clone()).is_some_and(|url| {
+                                            this.engine.as_ref().is_some_and(|engine| engine.clear_site_data_for_url(&url))
+                                        });
+                                        this.status = if cleared {
+                                            "Active site cookies/storage cleared".into()
+                                        } else {
+                                            "No active HTTP site data to clear".into()
+                                        };
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                                ely_core::buttons::Button::new("reset-permissions", "Reset permissions")
+                                    .variant(ButtonVariant::Danger)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.settings.permission_overrides.clear();
+                                        this.status = "Per-site permission decisions reset".into();
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ]),
+                    ),
+            )
     }
 }
 
@@ -3032,12 +4622,17 @@ impl Focusable for BrowserView {
 
 impl Render for BrowserView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.system_dark = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
         let (colors, font_family) = {
             let theme = cx.theme();
             (theme.colors.clone(), theme.font_family.clone())
         };
-        let toolbar_visible = self.toolbar_visible();
-        let sidebar_visible = self.sidebar_visible();
+        let sidebar_visible = self.sidebar_layout_visible();
+        let compact_hidden = self.compact_sidebar_hidden();
+        let compact_overlay = self.sidebar_overlay_visible();
         let sidebar_right = self.state.settings.sidebar_right;
         let content = div()
             .flex()
@@ -3045,13 +4640,13 @@ impl Render for BrowserView {
             .flex_1()
             .min_h_0()
             .when(sidebar_visible && !sidebar_right, |el| {
-                el.child(self.render_sidebar(cx))
+                el.child(self.render_sidebar(window, cx))
             })
             .child(self.render_web_content(window, cx))
             .when(sidebar_visible && sidebar_right, |el| {
-                el.child(self.render_sidebar(cx))
+                el.child(self.render_sidebar(window, cx))
             });
-        div()
+        let browser = div()
             .size_full()
             .flex()
             .flex_col()
@@ -3060,9 +4655,9 @@ impl Render for BrowserView {
             .font_family(font_family)
             .key_context("ZenBrowser")
             .track_focus(&self.web_focus)
-            .on_action(
-                cx.listener(|this, _: &NewTab, _, cx| this.new_tab("about:blank", false, cx)),
-            )
+            .on_action(cx.listener(|this, _: &NewTab, _, cx| {
+                this.new_tab("about:blank", false, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 if let Some(active) = this.state.active_tab {
                     this.close_tab(active);
@@ -3073,6 +4668,12 @@ impl Render for BrowserView {
             .on_action(
                 cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &AddressSuggestionUp, window, cx| {
+                this.step_address_selection(-1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AddressSuggestionDown, window, cx| {
+                this.step_address_selection(1, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| {
                 this.active_engine_call(|engine, id| {
                     engine.reload(id);
@@ -3146,39 +4747,108 @@ impl Render for BrowserView {
                 this.split_active_with_recent(SplitLayout::Grid, cx)
             }))
             .on_action(cx.listener(|this, _: &Unsplit, _, cx| this.unsplit_active(cx)))
-            .on_action(cx.listener(|this, _: &CloseOverlays, window, cx| {
-                let had_overlay = this.show_palette
-                    || this.show_history
-                    || this.show_downloads
-                    || this.show_bookmarks
-                    || this.show_settings
-                    || this.find_visible;
-                this.show_palette = false;
-                this.show_history = false;
-                this.show_downloads = false;
-                this.show_bookmarks = false;
-                this.show_settings = false;
-                this.find_visible = false;
-                if had_overlay {
-                    window.focus(&this.web_focus.clone(), cx);
-                }
-                cx.notify();
-            }))
-            .when(toolbar_visible, |el| el.child(self.render_toolbar(cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseOverlays, window, cx| this.close_overlays(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ely_core::forms::Cancel, window, cx| {
+                    this.close_overlays(window, cx)
+                }),
+            )
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SidebarWidthDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if drag.owner != cx.entity_id() {
+                        return;
+                    }
+                    let along = event.event.position.x;
+                    let anchor = match drag.anchor.get() {
+                        Some(anchor) => anchor,
+                        None => {
+                            drag.anchor.set(Some(along));
+                            along
+                        }
+                    };
+                    let delta = f32::from(along - anchor);
+                    let signed = if drag.right_sidebar { -delta } else { delta };
+                    let width =
+                        (drag.start_width + signed).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+                    if (this.state.settings.sidebar_width - width).abs() > 0.5 {
+                        this.state.settings.sidebar_width = width;
+                        cx.notify();
+                    }
+                }),
+            )
             .when(self.find_visible, |el| el.child(self.render_find_bar(cx)))
             .child(content)
-            .child(
-                div()
-                    .h(px(22.))
-                    .w_full()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .text_color(colors.fg_muted)
-                    .bg(colors.surface)
-                    .child(self.status.clone()),
+            .when(compact_overlay, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .when(!sidebar_right, |el| el.left(px(0.0)))
+                        .when(sidebar_right, |el| el.right(px(0.0)))
+                        .h_full()
+                        .occlude()
+                        .shadow_lg()
+                        .child(self.render_sidebar(window, cx)),
+                )
+            })
+            .when(compact_hidden && !compact_overlay, |el| {
+                el.child(
+                    div()
+                        .id("compact-sidebar-edge")
+                        .absolute()
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .when(!sidebar_right, |el| el.left(px(0.0)))
+                        .when(sidebar_right, |el| el.right(px(0.0)))
+                        .w(px(14.0))
+                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                            if this.compact_hover != *hovered {
+                                this.compact_hover = *hovered;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(0.0))
+                                .bottom(px(0.0))
+                                .when(!sidebar_right, |el| el.left(px(0.0)))
+                                .when(sidebar_right, |el| el.right(px(0.0)))
+                                .w(px(2.0))
+                                .bg(colors.border),
+                        ),
+                )
+            })
+            .when(
+                !self.status.is_empty()
+                    && !self.show_settings
+                    && !self.show_palette
+                    && !self.show_menu,
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(16.0))
+                            .bottom(px(12.0))
+                            .max_w(px(560.0))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.overlay.opacity(0.94))
+                            .text_xs()
+                            .text_color(colors.fg_muted)
+                            .occlude()
+                            .child(self.status.clone()),
+                    )
+                },
             )
+            .when(self.show_menu, |el| el.child(self.render_menu(cx)))
             .when(
                 self.show_history || self.show_downloads || self.show_bookmarks,
                 |el| el.child(self.render_panel(cx)),
@@ -3198,12 +4868,58 @@ impl Render for BrowserView {
             .when(self._glance.is_some(), |el| {
                 el.child(self.render_glance(window, cx))
             })
-            .when(!self.address_query.is_empty(), |el| {
-                el.child(self.render_address_suggestions(window, cx))
-            })
+            .when(
+                self.address.read(cx).focus().is_focused(window)
+                    && !self.address_query.trim().is_empty(),
+                |el| el.child(self.render_address_suggestions(window, cx)),
+            )
             .when(!self.web_notifications.is_empty(), |el| {
                 el.child(self.render_notifications(cx))
             })
+            .child(resize_handle(
+                "resize-top",
+                ResizeEdge::Top,
+                gpui::CursorStyle::ResizeUpDown,
+            ))
+            .child(resize_handle(
+                "resize-bottom",
+                ResizeEdge::Bottom,
+                gpui::CursorStyle::ResizeUpDown,
+            ))
+            .child(resize_handle(
+                "resize-left",
+                ResizeEdge::Left,
+                gpui::CursorStyle::ResizeLeftRight,
+            ))
+            .child(resize_handle(
+                "resize-right",
+                ResizeEdge::Right,
+                gpui::CursorStyle::ResizeLeftRight,
+            ))
+            .child(resize_handle(
+                "resize-top-left",
+                ResizeEdge::TopLeft,
+                gpui::CursorStyle::ResizeUpLeftDownRight,
+            ))
+            .child(resize_handle(
+                "resize-top-right",
+                ResizeEdge::TopRight,
+                gpui::CursorStyle::ResizeUpRightDownLeft,
+            ))
+            .child(resize_handle(
+                "resize-bottom-left",
+                ResizeEdge::BottomLeft,
+                gpui::CursorStyle::ResizeUpRightDownLeft,
+            ))
+            .child(resize_handle(
+                "resize-bottom-right",
+                ResizeEdge::BottomRight,
+                gpui::CursorStyle::ResizeUpLeftDownRight,
+            ));
+        FocusScope::new(&self.web_focus)
+            .root()
+            .size_full()
+            .child(browser)
     }
 }
 
@@ -3242,7 +4958,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", ToggleTheme, Some("ZenBrowser")),
         KeyBinding::new("ctrl-d", ToggleBookmark, Some("ZenBrowser")),
         KeyBinding::new("ctrl-h", ShowHistory, Some("ZenBrowser")),
-        KeyBinding::new("ctrl-j", ShowDownloads, Some("ZenBrowser")),
         KeyBinding::new("ctrl-f", FindInPage, Some("ZenBrowser")),
         KeyBinding::new("ctrl-=", ZoomIn, Some("ZenBrowser")),
         KeyBinding::new("ctrl--", ZoomOut, Some("ZenBrowser")),
@@ -3252,6 +4967,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-ctrl-g", SplitGrid, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-u", Unsplit, Some("ZenBrowser")),
         KeyBinding::new("escape", CloseOverlays, Some("ZenBrowser")),
+        KeyBinding::new("up", AddressSuggestionUp, Some("ElyInput")),
+        KeyBinding::new("down", AddressSuggestionDown, Some("ElyInput")),
     ]);
 }
 

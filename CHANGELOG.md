@@ -15,6 +15,8 @@
 - Public WPT DOM smoke subset.
 - Linux benchmark harness comparing startup/render beacon/RSS/process count/load/idle/scroll CPU with upstream Zen.
 - Explicit export/reset-permission/clear-data controls.
+- Zen-style native visual redesign: client-decorated frame, graphite/light design tokens, compact domain/security address pill, centered address suggestions, flattened workspace sections, resizable sidebar, polished split pane headers, compact edge reveal and native settings controls.
+- Real Servo favicon decoding/rendering in tab rows with safe fallback icons.
 
 ### Fixed
 
@@ -26,6 +28,18 @@
 - `javascript:`/`vbscript:` typed into the address bar is blocked.
 - Escape closes command-palette/panel/find overlays.
 - New windows spawn independent browser processes because Servo cannot initialize independent global runtimes in one process.
+- Ctrl+L now works reliably while the collapsed domain label is visible because the real input remains mounted underneath it.
+- Escape in the address field restores the active URL, closes suggestions and returns focus instead of leaving a partial query in split pane headers.
+- Duplicate suggestions and duplicate binary settings choices are removed; search-engine choices persist URL templates rather than labels.
+- Restored split groups recreate every live pane rather than leaving non-active panes empty.
+- Glance split keeps the source page beside the preview target instead of pairing the target with an unrelated workspace tab.
+- Shift-selected horizontal/vertical splits can now use three or four panes instead of being artificially limited to two.
+- Removed the full-viewport blurred drop shadow after regression measurement showed a large software-rendering cost on llvmpipe; the content pane keeps its radius, border and layered background contrast.
+- Workspace switching remembers the active tab of each space during the running session.
+- Browser overlays and Escape dismiss Servo context/select controls; the root Ely focus scope restores keyboard focus after transient inputs close.
+- Explicit light/dark browser chrome no longer forces an inverse web color scheme onto pages; system mode remains host-driven.
+- Pending GPUI tooltips are cancelled when their control is pressed, preventing a tooltip from sticking over the browser menu.
+- The downloads menu row is visibly disabled as unsupported instead of inviting use of an engine-limited feature.
 
 ### Known limitations
 

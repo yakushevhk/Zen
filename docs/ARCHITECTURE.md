@@ -31,6 +31,8 @@ GPUI pointer/keyboard events are translated into Servo input events. Text input 
 
 A real upstream Servo 0.9 focus/blur bug closed `<select>` controls immediately. `vendor/servo-script` is an exact copy of the published `servo-script-0.9.0` crate plus one narrow correction in `dom/html/form_controls/htmlselectelement.rs`: the embedder control is hidden on the actual `blur` event rather than on non-blur focus events. The crate remains MPL-2.0 and the `[patch.crates-io]` entry makes the provenance explicit.
 
+`vendor/gpui` is the locally patched GPUI copy required by Ely's exact-revision patch chain. In addition to the upstream/Ely platform patches it carries a narrow tooltip race correction: pressing a hovered control now cancels its still-pending tooltip instead of allowing the tooltip to appear after the press and remain over the control's menu. This is chrome behavior only; it does not alter web engine behavior.
+
 ## Browser state and profiles
 
 `BrowserState` is serializable and independent of Servo. Profiles store `session.json`, optional exported data and an engine directory. A clean-shutdown marker distinguishes normal restart from crash recovery. `Profile::private()` uses a temporary per-process directory and deletes it on drop; a private browser process does not load the normal session.

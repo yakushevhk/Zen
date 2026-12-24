@@ -11,35 +11,35 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 
 | Feature | This browser | Notes/evidence |
 |---|---|---|
-| Native desktop UI | works-verified | GPUI/Ely Linux window opened and driven on `DISPLAY=:0`. |
+| Native desktop UI | works-verified | GPUI/Ely Linux client-decorated window opened and driven on `DISPLAY=:0`; browser chrome is native Rust UI, not HTML/webview. |
 | Real web rendering | works-verified | Servo renders controlled fixture; JS/DOM/forms/link navigation verified. |
 | Rust-first engine | implemented-partial | Servo is Rust-first but not a complete replacement for Gecko/Chromium/WebKit. |
-| Vertical tabs | works-verified | sidebar tab rows, close buttons, active state, real switching. |
+| Vertical tabs | works-verified | compact resizable sidebar, favicons/titles, close-on-hover, active state, scrolling tab list and real switching; see `redesign-dark-normal.png`. |
 | Tab reorder | implemented-partial | drag payload/reorder implemented; broader edge cases not exhaustively verified. |
-| Pinned/essential tabs | implemented-partial | state/UI support exists; not all upstream behaviors replicated. |
+| Pinned/essential tabs | implemented-partial | visually separated pinned/essential section with live pages verified; not all upstream behaviors replicated. |
 | Tab groups | implemented-partial | state field exists; full visual grouping UX is incomplete. |
-| Workspaces | works-verified | workspace strip, add/select, drag tab to workspace, color/icon/name model. |
+| Workspaces | works-verified | flattened active workspace row, bottom switcher/add control, drag tab to workspace and runtime per-workspace active-tab memory verified. |
 | Workspace containers/profiles | missing | model has container field but no isolated container implementation. |
-| Command palette/tab search | implemented-partial | opens palette, searches tabs/bookmarks/history and commands. |
-| Address autocomplete | implemented-partial | matches bookmarks/history/open tabs; Ctrl+L selects existing text; no external suggest service. |
+| Command palette/tab search | implemented-partial | opens centered palette, searches tabs/bookmarks/history and commands; focus recovery after close is verified. |
+| Address autocomplete | implemented-partial | centered Ctrl+L suggestions match bookmarks/history/open tabs, deduplicate results and support ArrowUp/ArrowDown/Enter/Escape; no external suggest service. |
 | Back/forward/reload/stop | works-verified | wired to Servo navigation; back/forward depends on engine session history correctness. |
 | New/close/reopen tab | works-verified | shortcuts and sidebar controls; reopen uses serialized closed-tab stack. |
 | Multi-window | implemented-partial | Ctrl+N/Ctrl+Shift+W spawns an independent process/window, verified in `docs/evidence/multiwindow-processes.png`; windows do not synchronize state. |
 | Private browsing | implemented-partial | separate ephemeral process/profile verified in `docs/evidence/private-window.png`; root is removed after clean exit and private cookie isolation test passes. Persistent engine storage semantics remain limited. |
 | Session restore | works-verified | restart and `kill -9` crash-restore manually verified. |
-| Split view up to 4 live pages | works-verified | four live controlled/public pages were visible in one grid; see `docs/evidence/grid-four-live-pages.png`. |
+| Split view up to 4 live pages | works-verified | two/three/four live controlled/public panes with per-pane headers/layout controls verified; see `redesign-split.png`, `redesign-split-three-panes.png` and `redesign-grid-four-panes.png`. |
 | Split resize | works-verified | horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`. |
-| Glance | implemented-partial | modifier-click overlay opens a real page; lifecycle/edge cases incomplete. |
-| Compact mode | implemented-partial | cycles sidebar/toolbar visibility from settings/shortcut; hover reveal not equivalent to upstream polish. |
+| Glance | implemented-partial | modifier-click overlay opens a real page with dimmed backdrop and close/expand/split controls; source+target split verified in `redesign-glance-split.png`; lifecycle/edge cases incomplete. |
+| Compact mode | implemented-partial | hidden sidebar and edge-hover overlay verified; behavior is simpler than upstream compact-mode customization. |
 | Keyboard shortcuts | works-verified | core mappings documented in README/source; not full upstream set. |
 | Native menus/context menus | implemented-partial | app menu and link context menu exist; full page/image/tab context menus incomplete. |
 | Bookmarks | implemented-partial | toggle/list/search/export support; no rich folders/editing UX. |
 | History | implemented-partial | shell history records completed navigations and panel/search. |
-| Downloads | engine-limited | no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
+| Downloads | engine-limited | menu row is visibly disabled/unsupported; no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
 | Find in page | implemented-partial | uses engine evaluation/`window.find`, count display; no full highlight navigation UX. |
 | Zoom | implemented-partial | per-tab zoom forwarded to engine. |
 | Fullscreen | implemented-partial | fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete. |
-| Light/dark/system themes | implemented-partial | theme cycling implemented; precise system-theme following depends on platform integration. |
+| Light/dark/system themes | implemented-partial | explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited. |
 | Settings/profile UI | implemented-partial | settings panel, clear/export/reset permissions; no full profile manager. |
 | Camera/mic/geolocation/notifications prompts | implemented-partial | permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support. |
 | Per-site permissions | works-verified | allow/deny decisions persist in browser settings and can reset. |
@@ -49,8 +49,8 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 | Import/export | implemented-partial | explicit export and limited import helpers; no automatic personal-profile import. |
 | Accessibility/focus keyboard | implemented-partial | focus handles/keyboard shortcuts exist; platform accessibility tree missing. |
 | HiDPI | implemented-partial | scale forwarded to renderer; only one Linux display environment verified. |
-| Loading/error/empty states | implemented-partial | status/panel empty states and load failures visible; polish incomplete. |
-| Favicons/titles | implemented-partial | titles verified; favicon support incomplete/engine-dependent. |
+| Loading/error/empty states | implemented-partial | redesigned empty state and load failures visible; upstream-quality error pages are incomplete. |
+| Favicons/titles | implemented-partial | titles verified; Servo-fetched favicons render in tab rows when exposed, with fallback icons for missing/unsupported formats. |
 | Scrolling | works-verified | real page scrolling/input exercised. |
 | Video/media | engine-limited | control UI responded visually in manual test, but timestamp did not advance in one run; not claimed as working. |
 | DevTools | missing | no verified embedding API integration. |

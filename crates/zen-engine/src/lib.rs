@@ -87,6 +87,9 @@ pub enum EngineEvent {
     },
     FaviconChanged {
         tab: TabId,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
     },
     PermissionRequested {
         tab: TabId,
@@ -626,9 +629,40 @@ impl WebViewDelegate for ZenWebViewDelegate {
         });
     }
 
-    fn notify_favicon_changed(&self, _webview: WebView) {
-        self.shared
-            .push(EngineEvent::FaviconChanged { tab: self.tab });
+    fn notify_favicon_changed(&self, webview: WebView) {
+        if let Some(favicon) = webview.favicon() {
+            let mut rgba = Vec::new();
+            let data = favicon.data();
+            match favicon.format {
+                servo::PixelFormat::RGBA8 => rgba.extend_from_slice(data),
+                servo::PixelFormat::BGRA8 => {
+                    for px in data.as_chunks::<4>().0 {
+                        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                    }
+                }
+                servo::PixelFormat::RGB8 => {
+                    for px in data.as_chunks::<3>().0 {
+                        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                    }
+                }
+                servo::PixelFormat::K8 => {
+                    for px in data {
+                        rgba.extend_from_slice(&[*px, *px, *px, 255]);
+                    }
+                }
+                servo::PixelFormat::KA8 => {
+                    for px in data.as_chunks::<2>().0 {
+                        rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+                    }
+                }
+            }
+            self.shared.push(EngineEvent::FaviconChanged {
+                tab: self.tab,
+                width: favicon.width,
+                height: favicon.height,
+                rgba,
+            });
+        }
     }
 
     fn notify_new_frame_ready(&self, webview: WebView) {

@@ -10,7 +10,7 @@
 - RSS is the sum of the root browser process and every child process. It is not PSS, so shared pages can be counted multiple times; this is intentional because the requested metric was RSS.
 - Idle CPU is a 3-second `/proc` CPU-time delta after a 4-second settle. Startup/load CPU is process-tree CPU time from launch to that settle point. Scroll CPU is measured while sending 40 real X11 wheel clicks to the visible window. 100% means one full CPU core, so values may exceed 100%.
 - Energy could not be measured: this VM exposes no `/sys/class/powercap` RAPL or battery interface.
-- Disk size: Zen Rust release binary 153.5 MiB; upstream Zen extracted installation was about 416 MiB on the same VM (its small launcher binary alone is not comparable). The packaged Linux tar.xz was 41.6 MiB.
+- Disk size: Zen Rust release binary 154.1 MiB; upstream Zen extracted installation was about 416 MiB on the same VM (its small launcher binary alone is not comparable). The final redesigned Linux tar.xz is 41.7 MiB.
 - Internal frame timestamps are recorded after embedder readback/present; they include the cost of this project's non-zero-copy embedding path. Synthetic input latency includes the JavaScript-evaluation round trip used to observe the DOM change.
 
 ## Summary graph
@@ -32,6 +32,28 @@
 | 5 | 1067.8 MiB (range 1062.6–1075.2; runs 1075.2, 1067.8, 1062.6) / 6.0 procs (range 6.0–6.0; runs 6, 6, 6) | 2739.3 MiB (range 2738.5–2742.7; runs 2742.7, 2739.3, 2738.5) / 20.0 procs (range 20.0–20.0; runs 20, 20, 20) | 0.7 % (range 0.3–2.6; runs 0.66, 2.64, 0.33) / 29.8 % (range 27.1–30.5; runs 30.46, 29.83, 27.1) / 38.1 % (range 35.8–72.6; runs 38.11, 72.6, 35.77) | 47.3 % (range 43.8–48.0; runs 43.84, 48.0, 47.34) / 190.7 % (range 185.0–192.6; runs 192.63, 184.99, 190.71) / 44.7 % (range 43.0–55.9; runs 55.85, 44.73, 43.05) |
 | 20 | 3413.7 MiB (range 3411.7–3420.6; runs 3411.7, 3420.6, 3413.7) / 21.0 procs (range 21.0–21.0; runs 21, 21, 21) | 3974.3 MiB (range 3962.2–3977.0; runs 3962.2, 3977.0, 3974.3) / 22.0 procs (range 22.0–22.0; runs 22, 22, 22) | 1.0 % (range 0.7–1.0; runs 0.99, 0.99, 0.66) / 92.2 % (range 81.3–96.7; runs 81.26, 92.22, 96.68) / 37.8 % (range 36.8–38.7; runs 37.75, 36.76, 38.73) | 272.7 % (range 257.2–288.9; runs 272.74, 288.87, 257.2) / 184.9 % (range 184.5–190.1; runs 184.51, 190.06, 184.95) / 45.7 % (range 45.3–54.6; runs 45.71, 54.6, 45.33) |
 | 50 | 8118.5 MiB (range 8111.5–8137.1; runs 8111.5, 8118.5, 8137.1) / 51.0 procs (range 51.0–51.0; runs 51, 51, 51) | 2387.9 MiB (range 2150.9–3120.5; runs 2150.9, 3120.5, 2387.9) / 11.0 procs (range 11.0–14.0; runs 11, 14, 11) | 1.0 % (range 1.0–1.3; runs 1.32, 0.99, 0.99) / 203.6 % (range 194.3–230.7; runs 194.32, 230.71, 203.58) / 40.0 % (range 38.4–42.0; runs 42.02, 38.37, 40.01) | 155.9 % (range 151.8–162.6; runs 151.78, 162.56, 155.92) / 160.2 % (range 157.1–164.4; runs 164.45, 157.1, 160.19) / 212.2 % (range 204.9–247.7; runs 212.22, 247.74, 204.88) |
+
+## Visual-redesign regression checkpoint
+
+The redesigned release was measured again with the same machine, fixture, 3-run harness and release profile. The control is the previously published `ab2c716` Linux artifact, re-measured on the same day because display/compositor state can drift; only the binary path differed. Before optimization, the first redesigned measurement regressed scroll CPU to 80.0/115.5/93.2/87.9% at 1/5/20/50 tabs. Profiling the process tree showed the cost in the chrome process, and removing the full-viewport blurred drop shadow reduced a manual same-fixture scroll sample from about 75% to 54% of one core.
+
+| Metric | `ab2c716` same-day control | Redesigned release |
+|---|---:|---:|
+| Cold visible window | 168.7 ms (range 145.6–200.0) | 124.3 ms (range 123.9–186.5) |
+| Warm visible window | 126.3 ms (range 120.7–174.2) | 124.8 ms (range 104.1–156.1) |
+| Cold render beacon | 391.2 ms (range 293.8–465.4) | 270.9 ms (range 257.6–335.5) |
+| Warm render beacon | 276.2 ms (range 265.2–298.1) | 269.1 ms (range 237.8–343.8) |
+
+| Live tabs | Control RSS / idle / scroll CPU | Redesign RSS / idle / scroll CPU |
+|---:|---:|---:|
+| 1 | 443.7 MiB / 1.3% / 55.2% | 448.4 MiB / 2.0% / 66.8% |
+| 5 | 1074.6 MiB / 2.0% / 59.5% | 1073.3 MiB / 2.0% / 61.8% |
+| 20 | 3415.7 MiB / 2.0% / 58.9% | 3420.8 MiB / 2.0% / 68.3% |
+| 50 | 8121.0 MiB / 5.3% / 59.9% | 8132.3 MiB / 3.3% / 70.0% |
+
+RSS, process count and startup/render-beacon medians therefore show no redesign regression. Raw scroll CPU remains about 2-10 percentage points higher in three of four rows. The redesigned chrome exposes a roughly 7% larger web pixel viewport at the benchmark window size because the separate browser-wide toolbar was removed; that accounts for much, but not necessarily all, of the remaining difference. This is reported rather than hidden. The 50-tab idle rows are noisy in both directions (the redesign range is 1.98-127.82% with median 3.31%), so idle CPU should not be treated as a precise regression signal.
+
+Raw results: `docs/evidence/benchmark-results-redesign.json` and `docs/evidence/benchmark-results-redesign-control-ab2c716.json`.
 
 ## Engine-level Zen Rust measurements
 

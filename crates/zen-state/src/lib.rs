@@ -186,12 +186,18 @@ pub struct BrowserSettings {
     pub ctrl_tab_recent: bool,
     #[serde(default)]
     pub permission_overrides: HashMap<String, PermissionDecision>,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+}
+
+fn default_sidebar_width() -> f32 {
+    244.0
 }
 
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::System,
+            theme: ThemeMode::Dark,
             compact: CompactMode::Off,
             sidebar_right: false,
             glance_trigger: GlanceTrigger::AltClick,
@@ -203,6 +209,7 @@ impl Default for BrowserSettings {
             restore_session: true,
             ctrl_tab_recent: false,
             permission_overrides: HashMap::new(),
+            sidebar_width: default_sidebar_width(),
         }
     }
 }
@@ -260,7 +267,7 @@ pub struct BrowserState {
 
 impl Default for BrowserState {
     fn default() -> Self {
-        let workspace = Workspace::new("Default", "#7c6cf2", "●");
+        let workspace = Workspace::new("Default", "#8b8b93", "folder");
         let active_workspace = workspace.id;
         Self {
             workspaces: vec![workspace],

@@ -13,9 +13,9 @@ cargo test --workspace                           pass
 GL integration tests are `#[ignore]` because they need a real display/GL stack. They must be invoked individually because Servo global options can be initialized once per process:
 
 ```text
-servo_engine_loads_js_css_input_resize_and_multiple_tabs   pass (0.32 s final run)
-servo_private_storage_is_isolated_from_persistent_profile  pass (3.50 s final run)
-servo_public_wpt_dom_subset                                pass (3/3 files, 3.78 s final run)
+servo_engine_loads_js_css_input_resize_and_multiple_tabs   pass (0.62 s final redesign run)
+servo_private_storage_is_isolated_from_persistent_profile  pass (3.65 s final redesign run)
+servo_public_wpt_dom_subset                                pass (3/3 files, 5.38 s final redesign run)
 ```
 
 The WPT smoke subset uses public WPT `testharness.js` and DOM node tests vendored unchanged except runtime result instrumentation injected by the local server. It is a smoke subset, not a conformance claim.
@@ -54,6 +54,36 @@ The WPT smoke subset uses public WPT `testharness.js` and DOM node tests vendore
 | notification display | grant permission/click fixture | prompt verified, actual notification not visually confirmed | unproven |
 | file picker | click file input | control path exists, end-to-end selection/upload not proven | unproven |
 
+## Native visual-redesign verification
+
+These checks were run against real windows on the VM display. Key page, address, split and Glance captures were refreshed after the final visual performance adjustment; the remaining overlay/size captures differ only by the removal of the almost invisible full-pane drop shadow. The focus-scope correction has no visual effect and was itself exercised in the final debug binary. The final `redesign-gui-demo.mp4` was re-recorded with the final release binary after that correction and the shadow optimization.
+
+| Redesigned feature/state | Gesture/input | Actual observed result | Evidence |
+|---|---|---|---|
+| before/after comparison | same Rust page/window size | old harness-like chrome replaced by compact graphite native chrome; upstream reference captured at the same size/page for review | `redesign-before.png`, `redesign-dark-normal.png`, `redesign-upstream-reference.png` |
+| dark normal page | open public Rust page | large inset rounded web viewport, compact vertical sidebar, real site colors preserved | `redesign-dark-normal.png` |
+| light mode | theme toggle/settings | separate light chrome without forcing inverse colors into web content | `redesign-light.png` |
+| workspace/pinned tabs | seeded workspaces and pinned MDN | pinned/essentials separated from normal tabs; bottom workspace switcher visible | `redesign-workspace-pins.png` |
+| Ctrl+L suggestions | Ctrl+L, type `rust` | mounted Ely input selects existing text; centered deduplicated history/bookmark suggestions accept keyboard selection | `redesign-address-palette.png` |
+| split view | Alt+Ctrl+H / divider drag | live public pages in two panes, per-pane controls, divider active state | `redesign-split.png`, video |
+| three-pane split | Shift-click two additional tabs, Alt+Ctrl+H | Rust, Example and GPUI render live in three horizontal panes; explicit shift selection is visibly highlighted before activation | `redesign-split-selection.png`, `redesign-split-three-panes.png` |
+| four-pane grid | split grid layout | four live panes render simultaneously | `redesign-grid-four-panes.png` |
+| Glance | Alt-click link | dimmed backdrop, rounded live preview, close/expand/split controls | `redesign-glance.png` |
+| Glance split | Glance split control | source fixture and preview target open side by side rather than pairing an unrelated tab | `redesign-glance-split.png` |
+| compact hidden/reveal | Ctrl+Shift+C, edge hover | sidebar hides completely and reappears as overlay on edge hover | `redesign-compact-hidden.png`, `redesign-compact-overlay.png`, video |
+| settings | command palette → settings | native Ely selects/buttons and honest privacy limitations; Escape closes it and shortcuts still work | `redesign-settings.png`, video |
+| unsupported downloads | open browser menu | Downloads row is visibly disabled/unsupported rather than fake-filled; tooltip does not stick over the menu after the GPUI race fix | `redesign-browser-menu.png` |
+| network error | navigate to a refused loopback port | browser shell remains stable, but Servo's own plain error document is still shown; custom error-page parity is not claimed | `redesign-error-page.png` |
+| context menu | right-click controlled fixture | positional menu at pointer; Escape/browser chrome dismisses it | `redesign-context-menu.png` |
+| sidebar resize | stepped drag on right edge | width changed visually within 208-320 px bounds | `redesign-sidebar-resize.png` |
+| small window | resize to 800×600 | chrome remains inside frame; no horizontal browser-chrome overflow observed | `redesign-small-800x600.png`, video |
+| 1280×800 / 1920×1080 | resize window | layout adapts and content viewport remains clipped/inset | `redesign-1280x800.png`, `redesign-1920x1080.png` |
+| workspace memory | switch Default ↔ Reference | each workspace returns to its runtime active tab | verified interactively and in video |
+| end-to-end GUI script | type, submit form, open select/context controls, theme, split, compact, settings, workspaces, resize | 38 s silent recording, video-only stream, 660 KiB | `redesign-gui-demo.mp4` |
+| final install smoke | extract final tar.xz, verify SHA-256, launch controlled fixture | extracted release binary opened and rendered the fixture | `redesign-install-smoke.png` |
+
+HiDPI behavior is **not claimed**: the VM verification display was effectively 1× scale. Wayland/macOS/Windows visual behavior is also untested.
+
 ## Known negative test results
 
 - Sandboxed Linux content process exits/fails in this environment; sandbox remains opt-in experimental.
@@ -75,6 +105,8 @@ Captured evidence in this repository:
 - `docs/evidence/certificate-error.png` — self-signed TLS fails closed.
 - `docs/evidence/benchmark-50-tabs.png` — 50 live controlled tabs during memory measurement.
 - `docs/evidence/install-smoke.png` — extracted packaged binary loading the controlled fixture.
-- `docs/evidence/gui-demo.mp4` — scripted recording of real GUI typing, navigation, palette, dark theme, tab creation, split view and divider interaction.
+- `docs/evidence/gui-demo.mp4` — earlier scripted recording of real GUI typing, navigation, palette, dark theme, tab creation, split view and divider interaction.
+- `docs/evidence/redesign-before.png` and the `redesign-*.png` series — direct window captures of the redesigned browser in the states named above.
+- `docs/evidence/redesign-gui-demo.mp4` — final 38 s silent video-only GUI recording of controlled/public navigation, form typing/submission, select/context controls, theme, split, compact mode, settings, workspace switching and resizing.
 
 This file intentionally distinguishes observed behavior from desired behavior; absence of evidence is not treated as success.
