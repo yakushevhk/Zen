@@ -41,6 +41,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [patch.crates-io]
 servo-script = { path = "vendor/servo-script" }
 servo-storage = { path = "vendor/servo-storage" }
+servo-default-resources = { path = "vendor/servo-default-resources" }
 gpui_platform_web = { path = "vendor/gpui_platform_web" }
 zed-font-kit = { path = "vendor/zed-font-kit" }
 gpui = { path = "vendor/gpui" }

@@ -162,7 +162,7 @@ pub struct SharedEngineState {
     backends: RefCell<HashMap<TabId, RenderBackend>>,
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
-    permission_requests: RefCell<HashMap<TabId, VecDeque<(String, PermissionRequest)>>>,
+    permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
 }
 
@@ -234,11 +234,24 @@ impl SharedEngineState {
         consume
     }
 
-    pub fn take_permission_request(&self, tab: TabId) -> Option<(String, PermissionRequest)> {
-        self.permission_requests
-            .borrow_mut()
-            .get_mut(&tab)?
-            .pop_front()
+    pub fn take_permission_request(&self) -> Option<(TabId, String, String, PermissionRequest)> {
+        self.permission_requests.borrow_mut().pop_front()
+    }
+
+    pub fn deny_permission_requests_for_tab(&self, tab: TabId) {
+        let requests = std::mem::take(&mut *self.permission_requests.borrow_mut());
+        for (request_tab, feature, origin, request) in requests {
+            if request_tab == tab {
+                request.deny();
+            } else {
+                self.permission_requests.borrow_mut().push_back((
+                    request_tab,
+                    feature,
+                    origin,
+                    request,
+                ));
+            }
+        }
     }
 }
 
@@ -267,6 +280,21 @@ pub struct EngineTab {
     pub id: TabId,
     pub webview: WebView,
     pub rendering_context: Rc<ZenRenderingContext>,
+}
+
+pub fn origin_string(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = url.port_or_known_default()?;
+    Some(format!("{}://{host}:{port}", url.scheme()))
+}
+
+pub fn normalized_origin(url: &str) -> Option<String> {
+    Url::parse(url).ok().as_ref().and_then(origin_string)
 }
 
 fn servo_config_dir(config: &EngineConfig) -> Option<PathBuf> {
@@ -390,6 +418,7 @@ impl EngineRuntime {
     }
 
     pub fn close_tab(&mut self, id: TabId) -> bool {
+        self.shared.deny_permission_requests_for_tab(id);
         self.shared.frames.borrow_mut().remove(&id);
         self.shared.frame_timestamps.borrow_mut().remove(&id);
         self.shared.backends.borrow_mut().remove(&id);
@@ -736,14 +765,19 @@ impl WebViewDelegate for ZenWebViewDelegate {
             .push((self.tab, request));
     }
 
-    fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
-        let feature = format!("{:?}", request.feature());
-        self.shared
-            .permission_requests
-            .borrow_mut()
-            .entry(self.tab)
-            .or_default()
-            .push_back((feature.clone(), request));
+    fn request_permission(&self, webview: WebView, request: PermissionRequest) {
+        let feature = format!("{:?}", request.feature()).to_lowercase();
+        let origin = webview
+            .url()
+            .as_ref()
+            .and_then(origin_string)
+            .unwrap_or_default();
+        self.shared.permission_requests.borrow_mut().push_back((
+            self.tab,
+            feature.clone(),
+            origin,
+            request,
+        ));
         self.shared.push(EngineEvent::PermissionRequested {
             tab: self.tab,
             feature,
@@ -816,6 +850,23 @@ mod tests {
         assert!(config.multiprocess);
         assert!(!config.sandbox);
         assert!(!config.temporary_storage);
+    }
+
+    #[test]
+    fn normalized_origins_include_scheme_host_and_port() {
+        assert_eq!(
+            normalized_origin("https://Example.COM/path"),
+            Some("https://example.com:443".into())
+        );
+        assert_eq!(
+            normalized_origin("http://example.com:8080/path"),
+            Some("http://example.com:8080".into())
+        );
+        assert_eq!(
+            normalized_origin("https://[2001:db8::1]/"),
+            Some("https://[2001:db8::1]:443".into())
+        );
+        assert_eq!(normalized_origin("file:///tmp/test"), None);
     }
 
     #[test]

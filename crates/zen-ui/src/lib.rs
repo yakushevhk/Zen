@@ -25,7 +25,9 @@ use gpui::{
 };
 use image::Frame;
 use smallvec::SmallVec;
-use zen_engine::{EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, servo};
+use zen_engine::{
+    EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin, servo,
+};
 use zen_profiles::Profile;
 use zen_state::{
     BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId, ThemeMode,
@@ -102,6 +104,31 @@ struct SidebarWidthDrag {
     anchor: Rc<Cell<Option<gpui::Pixels>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectionSecurity {
+    HttpsUnknown,
+    HttpInsecure,
+    NonNetwork,
+}
+
+fn connection_security(url: &str) -> ConnectionSecurity {
+    if url.starts_with("https://") {
+        ConnectionSecurity::HttpsUnknown
+    } else if url.starts_with("http://") {
+        ConnectionSecurity::HttpInsecure
+    } else {
+        ConnectionSecurity::NonNetwork
+    }
+}
+
+fn security_icon(security: ConnectionSecurity) -> IconName {
+    match security {
+        ConnectionSecurity::HttpsUnknown => IconName::Shield,
+        ConnectionSecurity::HttpInsecure => IconName::TriangleAlert,
+        ConnectionSecurity::NonNetwork => IconName::Globe,
+    }
+}
+
 fn inherited_private(state: &BrowserState, parent: TabId, window_private: bool) -> bool {
     window_private || state.tab(parent).is_some_and(|parent| parent.private)
 }
@@ -157,7 +184,7 @@ pub struct BrowserView {
     _glance: Option<TabId>,
     glance_url: Option<String>,
     split_selection: Vec<TabId>,
-    permission_request: Option<(TabId, String, servo::PermissionRequest)>,
+    permission_request: Option<(TabId, String, String, servo::PermissionRequest)>,
     address_query: String,
     address_selection: usize,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
@@ -489,21 +516,20 @@ impl BrowserView {
             self.handle_engine_event(event, cx);
         }
         if self.permission_request.is_none()
-            && let Some(active) = self.state.active_tab
-            && let Some((feature, request)) = shared.take_permission_request(active)
+            && let Some((tab, feature, origin, request)) = shared.take_permission_request()
         {
-            let host = self
-                .state
-                .tab(active)
-                .and_then(|tab| servo::ServoUrl::parse(&tab.url).ok())
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            match self.state.permission_decision(&host, &feature) {
-                PermissionDecision::Allow => request.allow(),
-                PermissionDecision::Deny => request.deny(),
-                PermissionDecision::Ask => {
-                    self.permission_request = Some((active, feature, request));
-                    changed = true;
+            if self.state.tab(tab).is_none() || origin.is_empty() {
+                request.deny();
+                self.status = "Denied stale or unknown-origin permission request".into();
+                changed = true;
+            } else {
+                match self.state.permission_decision(&origin, &feature) {
+                    PermissionDecision::Allow => request.allow(),
+                    PermissionDecision::Deny => request.deny(),
+                    PermissionDecision::Ask => {
+                        self.permission_request = Some((tab, feature, origin, request));
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1643,7 +1669,7 @@ impl BrowserView {
 
     fn render_address_input(
         &self,
-        secure: bool,
+        security: ConnectionSecurity,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1706,19 +1732,13 @@ impl BrowserView {
                     } else {
                         ControlSize::Lg
                     })
-                    .prefix(
-                        Icon::new(if secure {
-                            IconName::Lock
-                        } else {
-                            IconName::Globe
-                        })
-                        .size(IconSize::Sm)
-                        .color(if secure {
-                            colors.success
-                        } else {
-                            colors.fg_muted
-                        }),
-                    )
+                    .prefix(Icon::new(security_icon(security)).size(IconSize::Sm).color(
+                        match security {
+                            ConnectionSecurity::HttpsUnknown => colors.fg_muted,
+                            ConnectionSecurity::HttpInsecure => colors.warning,
+                            ConnectionSecurity::NonNetwork => colors.fg_muted,
+                        },
+                    ))
                     .clearable(),
             )
     }
@@ -1750,7 +1770,7 @@ impl BrowserView {
                 )
             })
             .unwrap_or_default();
-        let secure = active_url.starts_with("https://");
+        let security = connection_security(&active_url);
         let split_active = self
             .state
             .active_tab
@@ -2019,7 +2039,7 @@ impl BrowserView {
                         div()
                             .relative()
                             .w_full()
-                            .child(self.render_address_input(secure, false, cx))
+                            .child(self.render_address_input(security, false, cx))
                             .when(!address_focused, |el| {
                                 el.child(
                                     div()
@@ -2044,19 +2064,19 @@ impl BrowserView {
                                             }),
                                         )
                                         .child(
-                                            Icon::new(if secure {
-                                                IconName::Lock
-                                            } else {
-                                                IconName::Globe
-                                            })
-                                            .size(IconSize::Sm)
-                                            .color(
-                                                if secure {
-                                                    colors.success
-                                                } else {
-                                                    colors.fg_muted
-                                                },
-                                            ),
+                                            Icon::new(security_icon(security))
+                                                .size(IconSize::Sm)
+                                                .color(match security {
+                                                    ConnectionSecurity::HttpsUnknown => {
+                                                        colors.fg_muted
+                                                    }
+                                                    ConnectionSecurity::HttpInsecure => {
+                                                        colors.warning
+                                                    }
+                                                    ConnectionSecurity::NonNetwork => {
+                                                        colors.fg_muted
+                                                    }
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -2270,7 +2290,7 @@ impl BrowserView {
         let url = tab
             .map(|tab| tab.url.clone())
             .unwrap_or_else(|| "about:blank".into());
-        let secure = url.starts_with("https://");
+        let security = connection_security(&url);
         let icon = tab.map_or_else(
             || {
                 Icon::new(IconName::Globe)
@@ -2284,7 +2304,7 @@ impl BrowserView {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_address_input(secure, true, cx))
+                .child(self.render_address_input(security, true, cx))
                 .into_any_element()
         } else {
             div()
@@ -3474,16 +3494,24 @@ impl BrowserView {
     }
 
     fn respond_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if let Some((tab, feature, request)) = self.permission_request.take() {
-            let host = self
+        if let Some((tab, feature, origin, request)) = self.permission_request.take() {
+            let current_origin = self
                 .state
                 .tab(tab)
-                .and_then(|tab| servo::ServoUrl::parse(&tab.url).ok())
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            if !host.is_empty() {
+                .and_then(|tab| normalized_origin(&tab.url));
+            if self.state.tab(tab).is_none() || current_origin.as_deref() != Some(origin.as_str()) {
+                request.deny();
+                self.status =
+                    "Denied stale permission request after navigation or tab close".into();
+                cx.notify();
+                return;
+            }
+            if matches!(
+                feature.as_str(),
+                "camera" | "microphone" | "geolocation" | "notifications"
+            ) {
                 self.state.set_permission_decision(
-                    &host,
+                    &origin,
                     &feature,
                     if allow {
                         PermissionDecision::Allow
@@ -3494,10 +3522,10 @@ impl BrowserView {
             }
             if allow {
                 request.allow();
-                self.status = format!("Permission allowed for {host}: {feature}");
+                self.status = format!("Permission allowed for {origin}: {feature}");
             } else {
                 request.deny();
-                self.status = format!("Permission denied for {host}: {feature}");
+                self.status = format!("Permission denied for {origin}: {feature}");
             }
         }
         cx.notify();
@@ -3593,13 +3621,12 @@ impl BrowserView {
         let feature = self
             .permission_request
             .as_ref()
-            .map(|(_, feature, _)| feature.clone())
+            .map(|(_, feature, _, _)| feature.clone())
             .unwrap_or_default();
-        let url = self
+        let origin = self
             .permission_request
             .as_ref()
-            .and_then(|(tab, _, _)| self.state.tab(*tab))
-            .map(|tab| tab.url.clone())
+            .map(|(_, _, origin, _)| origin.clone())
             .unwrap_or_default();
         div()
             .absolute()
@@ -3621,7 +3648,15 @@ impl BrowserView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(format!("Allow {feature}?")),
             )
-            .child(div().text_sm().text_color(theme.colors.fg_muted).child(url))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.colors.fg_muted)
+                    .child(format!("Requested by {origin}")),
+            )
+            .child(div().text_xs().text_color(theme.colors.fg_muted).child(
+                "Servo 0.9 reports only the top-level origin; exact iframe origin is unavailable.",
+            ))
             .child(
                 div()
                     .flex()
@@ -4669,7 +4704,7 @@ impl BrowserView {
                         div()
                             .text_sm()
                             .text_color(colors.warning)
-                            .child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and currently unstable here. Not production-certified."),
+                            .child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and unstable here (memory profiler panic and missing sandboxed-process wait were reproduced). Not production-certified; do not enter real passwords or payment data."),
                     )
                     .child(
                         div()
@@ -5105,8 +5140,27 @@ pub fn wake_channel() -> (
 
 #[cfg(test)]
 mod tests {
-    use super::{history_is_private, inherited_private, shifted_split_ratios};
+    use super::{
+        ConnectionSecurity, connection_security, history_is_private, inherited_private,
+        shifted_split_ratios,
+    };
     use zen_state::BrowserState;
+
+    #[test]
+    fn security_indicator_does_not_claim_validated_https() {
+        assert_eq!(
+            connection_security("https://example.test"),
+            ConnectionSecurity::HttpsUnknown
+        );
+        assert_eq!(
+            connection_security("http://example.test"),
+            ConnectionSecurity::HttpInsecure
+        );
+        assert_eq!(
+            connection_security("about:blank"),
+            ConnectionSecurity::NonNetwork
+        );
+    }
 
     #[test]
     fn private_inheritance_and_unregistered_history_rules() {

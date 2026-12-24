@@ -8563,8 +8563,6 @@ dependencies = [
 [[package]]
 name = "servo-default-resources"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae3a11a2e883c39bfa10827d536bde656e4f75ff12b8df653156647166cb6db"
 dependencies = [
  "servo-embedder-traits",
 ]

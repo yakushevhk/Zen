@@ -42,9 +42,9 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 | Light/dark/system themes | implemented-partial | explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited. |
 | Settings/profile UI | implemented-partial | settings panel, clear/export/reset permissions; no full profile manager. |
 | Camera/mic/geolocation/notifications prompts | implemented-partial | permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support. |
-| Per-site permissions | works-verified | allow/deny decisions persist in browser settings and can reset. |
+| Per-site permissions | implemented-partial | ready branch binds prompts to originating tab/top-level normalized origin including port, rejects stale navigation/tab-close responses, and persists per-origin decisions; exact iframe origin is unavailable in Servo 0.9. |
 | Cookie/storage isolation | implemented-partial | private-process cookie test passes; persistent cross-restart engine storage is unreliable in Servo 0.9. |
-| Certificate error page | engine-limited | self-signed TLS fails closed and shows an engine-generated/unpolished page; see `docs/evidence/certificate-error.png`. |
+| Certificate error page | implemented-partial | self-signed TLS fails closed and shows a clear vendored Servo warning without an override button; see `docs/evidence/ready-p0d-tls-warning.png`. Servo does not expose cert state for a browser-chrome security verdict. |
 | Clear browsing data | implemented-partial | shell data clear plus Servo memory/storage clear APIs; deletion guarantees not independently audited. |
 | Import/export | implemented-partial | explicit export and limited import helpers; no automatic personal-profile import. |
 | Accessibility/focus keyboard | implemented-partial | focus handles/keyboard shortcuts exist; platform accessibility tree missing. |

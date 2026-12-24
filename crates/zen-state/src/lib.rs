@@ -467,11 +467,21 @@ impl BrowserState {
     }
 
     pub fn permission_decision(&self, host: &str, feature: &str) -> PermissionDecision {
-        self.settings
+        if let Some(decision) = self
+            .settings
             .permission_overrides
             .get(&format!("{feature}:{host}"))
             .copied()
-            .unwrap_or(PermissionDecision::Ask)
+        {
+            return decision;
+        }
+        match feature {
+            "camera" => self.settings.camera,
+            "microphone" => self.settings.microphone,
+            "geolocation" => self.settings.geolocation,
+            "notifications" => self.settings.notifications,
+            _ => PermissionDecision::Ask,
+        }
     }
 
     pub fn set_permission_decision(
@@ -689,6 +699,10 @@ impl BrowserState {
                 && seen_bookmarks.insert(canonical_history_key(&bookmark.url))
         });
 
+        self.settings
+            .permission_overrides
+            .retain(|key, _| valid_permission_override_key(key));
+
         let entries = std::mem::take(&mut self.history);
         self.history_index.clear();
         for entry in entries {
@@ -785,6 +799,27 @@ fn normalize_split_ratios(group: &mut SplitGroup) {
             *ratio /= sum;
         }
     }
+}
+
+fn valid_permission_override_key(key: &str) -> bool {
+    if key.len() > 300 || key.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((feature, origin)) = key.split_once(':') else {
+        return false;
+    };
+    if !matches!(
+        feature,
+        "camera" | "microphone" | "geolocation" | "notifications"
+    ) {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.port_or_known_default().is_some()
 }
 
 pub fn normalize_url_or_search(input: &str, search_engine: &str) -> String {
@@ -989,6 +1024,18 @@ mod tests {
             timestamp_unix: 1,
             private: true,
         });
+        state.settings.permission_overrides.insert(
+            "geolocation:https://valid.test:443".into(),
+            PermissionDecision::Allow,
+        );
+        state
+            .settings
+            .permission_overrides
+            .insert("geolocation:valid.test".into(), PermissionDecision::Allow);
+        state.settings.permission_overrides.insert(
+            "evil:https://valid.test:443".into(),
+            PermissionDecision::Allow,
+        );
         state.normalize();
         assert!(
             state
@@ -1002,6 +1049,13 @@ mod tests {
         assert_eq!(state.split_groups[0].ratios.len(), 2);
         assert!((state.split_groups[0].ratios.iter().sum::<f32>() - 1.0).abs() < 0.0001);
         assert!(state.closed.is_empty());
+        assert_eq!(state.settings.permission_overrides.len(), 1);
+        assert!(
+            state
+                .settings
+                .permission_overrides
+                .contains_key("geolocation:https://valid.test:443")
+        );
         assert!(state.history.iter().all(|entry| !entry.private));
     }
 
@@ -1128,6 +1182,42 @@ mod tests {
         assert!(state.update_history_title("https://example.test/", "Example"));
         assert_eq!(state.history[0].title, "Example");
         assert!(!state.update_history_title("https://missing.test", "Missing"));
+    }
+
+    #[test]
+    fn permission_origin_override_beats_global_default() {
+        let mut state = BrowserState::default();
+        state.settings.geolocation = PermissionDecision::Deny;
+        assert_eq!(
+            state.permission_decision("https://one.test:443", "geolocation"),
+            PermissionDecision::Deny
+        );
+        state.set_permission_decision(
+            "https://one.test:443",
+            "geolocation",
+            PermissionDecision::Allow,
+        );
+        assert_eq!(
+            state.permission_decision("https://one.test:443", "geolocation"),
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            state.permission_decision("https://other.test:443", "geolocation"),
+            PermissionDecision::Deny
+        );
+        state.set_permission_decision(
+            "http://example.test:8080",
+            "notifications",
+            PermissionDecision::Allow,
+        );
+        assert_eq!(
+            state.permission_decision("http://example.test:8080", "notifications"),
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            state.permission_decision("http://example.test:8081", "notifications"),
+            PermissionDecision::Ask
+        );
     }
 
     #[test]

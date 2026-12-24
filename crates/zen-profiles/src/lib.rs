@@ -487,6 +487,21 @@ fn valid_search_engine(template: &str) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
 
+fn valid_permission_origin(value: &str) -> Option<String> {
+    let url = url::Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?;
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = url.port_or_known_default()?;
+    Some(format!("{}://{host}:{port}", url.scheme()))
+}
+
 fn sanitized_settings(input: &zen_state::BrowserSettings) -> zen_state::BrowserSettings {
     let mut settings = input.clone();
     if !valid_search_engine(&settings.search_engine) {
@@ -498,18 +513,20 @@ fn sanitized_settings(input: &zen_state::BrowserSettings) -> zen_state::BrowserS
     settings.sidebar_width = settings.sidebar_width.clamp(208.0, 320.0);
     let mut overrides = HashMap::new();
     for (key, decision) in &settings.permission_overrides {
+        let Some((feature, imported_origin)) = key.split_once(':') else {
+            continue;
+        };
         let valid = key.len() <= 300
             && !key.chars().any(char::is_control)
-            && key.split_once(':').is_some_and(|(feature, host)| {
-                matches!(
-                    feature,
-                    "camera" | "microphone" | "geolocation" | "notifications"
-                ) && !host.is_empty()
-                    && host.len() <= 253
-                    && !host.chars().any(char::is_whitespace)
-            });
-        if valid && overrides.len() < 1024 {
-            overrides.insert(key.clone(), *decision);
+            && matches!(
+                feature,
+                "camera" | "microphone" | "geolocation" | "notifications"
+            );
+        if valid
+            && overrides.len() < 1024
+            && let Some(origin) = valid_permission_origin(imported_origin)
+        {
+            overrides.insert(format!("{feature}:{origin}"), *decision);
         }
     }
     settings.permission_overrides = overrides;
@@ -849,11 +866,11 @@ mod tests {
             ..zen_state::BrowserSettings::default()
         };
         settings.permission_overrides.insert(
-            "geolocation:example.test".into(),
+            "geolocation:https://example.test:443".into(),
             zen_state::PermissionDecision::Allow,
         );
         settings.permission_overrides.insert(
-            "evil:example.test".into(),
+            "evil:https://example.test:443".into(),
             zen_state::PermissionDecision::Allow,
         );
         fs::write(
@@ -892,7 +909,7 @@ mod tests {
             state
                 .settings
                 .permission_overrides
-                .contains_key("geolocation:example.test")
+                .contains_key("geolocation:https://example.test:443")
         );
         let _ = fs::remove_dir_all(root);
     }

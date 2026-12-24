@@ -8,8 +8,8 @@ This build is experimental. Do not use it for sensitive browsing, credentials, p
 - Web content is rendered by Servo, not by trusted Rust/GPUI code.
 - Privileged navigation schemes (`chrome:`, `moz-extension:`, `resource:`) are denied in the adapter, and `javascript:`/`vbscript:` typed into the address bar is normalized to `about:blank` rather than executed.
 - Browser-native operations are only exposed through explicit embedder delegate events; arbitrary JavaScript cannot invoke filesystem or shell APIs.
-- Permission requests are mediated and stored per host/feature with user-visible allow/deny/ask state.
-- Private mode uses a separate temporary profile and does not load normal browser session state.
+- Permission requests are mediated by originating tab and stored per normalized origin (scheme/host/port) and feature with user-visible allow/deny/ask state. Servo 0.9 does not expose the exact iframe origin, so the prompt discloses that only the top-level origin is available.
+- Private mode uses a unique owner-only temporary profile, memory-only Servo temporary storage, and does not load normal browser session state.
 - There is no telemetry implementation and no code path intentionally sends URLs or credentials to a remote analytics endpoint.
 - Download executables are not auto-opened; indeed Servo downloads are currently not implemented at all rather than being unsafe or fake.
 
@@ -17,7 +17,7 @@ This build is experimental. Do not use it for sensitive browsing, credentials, p
 
 | Area | Current reality |
 |---|---|
-| sandbox | Servo Linux sandbox child processes were unstable in testing; sandbox is off by default and only opt-in experimental. Multiprocess isolation without a sandbox is not a strong security boundary. |
+| sandbox | `ZEN_ENABLE_SANDBOX=1` was retested against the controlled fixture. Servo produced a MemoryProfiler thread panic (`UnregisterReporter: system-content ... name is unknown`) and logged `wait() is not yet implemented for sandboxed processes`; sandbox therefore remains off by default and only opt-in experimental. Multiprocess isolation without a sandbox is not a strong security boundary. |
 | web standards | Servo 0.9 is incomplete compared with Gecko/Chromium/WebKit. Missing or incorrect web platform behavior can itself have security/compatibility consequences. |
 | persistent web storage | controlled tests did not observe cookies/localStorage reliably surviving engine process restart, even with a persistent profile. Do not rely on storage behavior for either persistence or deletion guarantees. |
 | authentication | HTTP authentication delegate UI is not implemented. |
