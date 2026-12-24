@@ -1,0 +1,5 @@
+window:56623105 pid:434113
+static_idle jiffies=4 fds=106-106 rss_kib=321032-321032 threads=82-82
+click_capture=ready-p0g-release-click-navigation.png
+dirty_save elapsed_s=5.15 tabs_after=2 mtime_before=1798150645 mtime_after=1798150664
+animation_cpu_jiffies_5s=799 pid=434453

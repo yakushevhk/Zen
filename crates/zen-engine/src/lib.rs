@@ -22,7 +22,7 @@ use surfman::Error as SurfmanError;
 use url::Url;
 use zen_state::TabId;
 
-pub use rendering::{RenderBackend, ZenRenderingContext};
+pub use rendering::{RenderBackend, ZenRefreshDriver, ZenRenderingContext};
 pub use servo;
 
 #[derive(Clone, Debug)]
@@ -158,6 +158,7 @@ pub struct SharedEngineState {
     events: RefCell<VecDeque<EngineEvent>>,
     frames: RefCell<HashMap<TabId, RgbaImage>>,
     dirty_frames: RefCell<HashSet<TabId>>,
+    paint_requests: RefCell<HashSet<TabId>>,
     frame_timestamps: RefCell<HashMap<TabId, Vec<Instant>>>,
     backends: RefCell<HashMap<TabId, RenderBackend>>,
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
@@ -169,6 +170,14 @@ pub struct SharedEngineState {
 impl SharedEngineState {
     fn push(&self, event: EngineEvent) {
         self.events.borrow_mut().push_back(event);
+    }
+
+    fn request_paint(&self, tab: TabId) {
+        self.paint_requests.borrow_mut().insert(tab);
+    }
+
+    fn drain_paint_requests(&self) -> Vec<TabId> {
+        self.paint_requests.borrow_mut().drain().collect()
     }
 
     pub fn drain_events(&self) -> Vec<EngineEvent> {
@@ -304,6 +313,61 @@ fn push_bounded<T>(items: &mut Vec<T>, item: T, capacity: usize) {
     }
 }
 
+const MAX_FAVICON_DIMENSION: u32 = 512;
+const MAX_FAVICON_RGBA_BYTES: usize = 1024 * 1024;
+
+pub fn valid_favicon_rgba(width: u32, height: u32, rgba_len: usize) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_FAVICON_DIMENSION
+        && height <= MAX_FAVICON_DIMENSION
+        && rgba_len == width as usize * height as usize * 4
+        && rgba_len <= MAX_FAVICON_RGBA_BYTES
+}
+
+fn convert_favicon_rgba(
+    width: u32,
+    height: u32,
+    format: servo::PixelFormat,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let channels = match format {
+        servo::PixelFormat::RGBA8 | servo::PixelFormat::BGRA8 => 4,
+        servo::PixelFormat::RGB8 => 3,
+        servo::PixelFormat::K8 => 1,
+        servo::PixelFormat::KA8 => 2,
+    };
+    let expected = width as usize * height as usize * channels;
+    if data.len() != expected || expected > MAX_FAVICON_RGBA_BYTES {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    match format {
+        servo::PixelFormat::RGBA8 => rgba.extend_from_slice(data),
+        servo::PixelFormat::BGRA8 => {
+            for px in data.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        }
+        servo::PixelFormat::RGB8 => {
+            for px in data.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        servo::PixelFormat::K8 => {
+            for px in data {
+                rgba.extend_from_slice(&[*px, *px, *px, 255]);
+            }
+        }
+        servo::PixelFormat::KA8 => {
+            for px in data.as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        }
+    }
+    valid_favicon_rgba(width, height, rgba.len()).then_some(rgba)
+}
+
 pub fn origin_string(url: &Url) -> Option<String> {
     let host = url.host_str()?;
     let host = if host.contains(':') && !host.starts_with('[') {
@@ -328,6 +392,7 @@ pub struct EngineMemoryStats {
     pub tabs: usize,
     pub frames: usize,
     pub dirty_frames: usize,
+    pub paint_requests: usize,
     pub frame_timestamp_entries: usize,
     pub frame_timestamps: usize,
     pub permission_requests: usize,
@@ -341,6 +406,7 @@ pub struct EngineRuntime {
     shared: Rc<SharedEngineState>,
     tabs: HashMap<TabId, EngineTab>,
     config: EngineConfig,
+    last_frame_start_count: usize,
 }
 
 impl EngineRuntime {
@@ -384,6 +450,7 @@ impl EngineRuntime {
             shared: Rc::new(SharedEngineState::default()),
             tabs: HashMap::new(),
             config,
+            last_frame_start_count: ZenRefreshDriver::shared().frame_starts(),
         })
     }
 
@@ -398,6 +465,53 @@ impl EngineRuntime {
     pub fn spin(&mut self) {
         self.servo.spin_event_loop();
         self.process_pending_new_views();
+
+        let frame_start_count = ZenRefreshDriver::shared().frame_starts();
+        let frame_started = frame_start_count != self.last_frame_start_count;
+        self.last_frame_start_count = frame_start_count;
+
+        let mut paint_tabs = HashSet::new();
+        for tab in self.shared.drain_paint_requests() {
+            let animating = self
+                .tabs
+                .get(&tab)
+                .is_some_and(|tab| tab.webview.animating());
+            if animating && !frame_started {
+                self.shared.request_paint(tab);
+            } else {
+                paint_tabs.insert(tab);
+            }
+        }
+        if frame_started {
+            for (id, tab) in &self.tabs {
+                if tab.webview.animating() {
+                    paint_tabs.insert(*id);
+                }
+            }
+        }
+        for tab in paint_tabs {
+            self.paint_and_capture(tab);
+        }
+    }
+
+    fn paint_and_capture(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get(&id) else {
+            return;
+        };
+        tab.webview.paint();
+        let size = tab.rendering_context.size();
+        let rect = servo::DeviceIntRect::new(
+            servo::DeviceIntPoint::new(0, 0),
+            servo::DeviceIntPoint::new(size.width as i32, size.height as i32),
+        );
+        if let Some(image) = tab.rendering_context.read_to_image(rect) {
+            self.shared.frames.borrow_mut().insert(id, image);
+            self.shared.dirty_frames.borrow_mut().insert(id);
+        }
+        tab.rendering_context.present();
+        let mut timestamps = self.shared.frame_timestamps.borrow_mut();
+        let timestamps = timestamps.entry(id).or_default();
+        push_bounded(timestamps, Instant::now(), 256);
     }
 
     pub fn create_tab(
@@ -456,6 +570,7 @@ impl EngineRuntime {
         self.shared.deny_permission_requests_for_tab(id);
         self.shared.frames.borrow_mut().remove(&id);
         self.shared.dirty_frames.borrow_mut().remove(&id);
+        self.shared.paint_requests.borrow_mut().remove(&id);
         self.shared.frame_timestamps.borrow_mut().remove(&id);
         self.shared.backends.borrow_mut().remove(&id);
         self.shared.embedder_controls.borrow_mut().remove(&id);
@@ -472,6 +587,7 @@ impl EngineRuntime {
             tabs: self.tabs.len(),
             frames: self.shared.frames.borrow().len(),
             dirty_frames: self.shared.dirty_frames.borrow().len(),
+            paint_requests: self.shared.paint_requests.borrow().len(),
             frame_timestamp_entries: self.shared.frame_timestamps.borrow().len(),
             frame_timestamps: self
                 .shared
@@ -729,32 +845,14 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn notify_favicon_changed(&self, webview: WebView) {
-        if let Some(favicon) = webview.favicon() {
-            let mut rgba = Vec::new();
-            let data = favicon.data();
-            match favicon.format {
-                servo::PixelFormat::RGBA8 => rgba.extend_from_slice(data),
-                servo::PixelFormat::BGRA8 => {
-                    for px in data.as_chunks::<4>().0 {
-                        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-                    }
-                }
-                servo::PixelFormat::RGB8 => {
-                    for px in data.as_chunks::<3>().0 {
-                        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                    }
-                }
-                servo::PixelFormat::K8 => {
-                    for px in data {
-                        rgba.extend_from_slice(&[*px, *px, *px, 255]);
-                    }
-                }
-                servo::PixelFormat::KA8 => {
-                    for px in data.as_chunks::<2>().0 {
-                        rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
-                    }
-                }
-            }
+        if let Some(favicon) = webview.favicon()
+            && let Some(rgba) = convert_favicon_rgba(
+                favicon.width,
+                favicon.height,
+                favicon.format,
+                favicon.data(),
+            )
+        {
             self.shared.push(EngineEvent::FaviconChanged {
                 tab: self.tab,
                 width: favicon.width,
@@ -764,21 +862,8 @@ impl WebViewDelegate for ZenWebViewDelegate {
         }
     }
 
-    fn notify_new_frame_ready(&self, webview: WebView) {
-        webview.paint();
-        let size = webview.rendering_context().size();
-        let rect = servo::DeviceIntRect::new(
-            servo::DeviceIntPoint::new(0, 0),
-            servo::DeviceIntPoint::new(size.width as i32, size.height as i32),
-        );
-        if let Some(image) = webview.rendering_context().read_to_image(rect) {
-            self.shared.frames.borrow_mut().insert(self.tab, image);
-            self.shared.dirty_frames.borrow_mut().insert(self.tab);
-        }
-        webview.rendering_context().present();
-        let mut timestamps = self.shared.frame_timestamps.borrow_mut();
-        let timestamps = timestamps.entry(self.tab).or_default();
-        push_bounded(timestamps, Instant::now(), 256);
+    fn notify_new_frame_ready(&self, _webview: WebView) {
+        self.shared.request_paint(self.tab);
         self.shared.push(EngineEvent::FrameReady { tab: self.tab });
     }
 
@@ -949,5 +1034,22 @@ mod tests {
         assert_eq!(values.len(), 256);
         assert_eq!(values.first(), Some(&44));
         assert_eq!(values.last(), Some(&299));
+    }
+
+    #[test]
+    fn favicon_conversion_bounds_dimensions_bytes_and_formats() {
+        let rgb = convert_favicon_rgba(1, 1, servo::PixelFormat::RGB8, &[1, 2, 3]).unwrap();
+        assert_eq!(rgb, vec![1, 2, 3, 255]);
+        let bgra = convert_favicon_rgba(1, 1, servo::PixelFormat::BGRA8, &[3, 2, 1, 4]).unwrap();
+        assert_eq!(bgra, vec![1, 2, 3, 4]);
+        assert!(convert_favicon_rgba(1, 1, servo::PixelFormat::RGB8, &[1, 2]).is_none());
+        assert!(convert_favicon_rgba(513, 1, servo::PixelFormat::K8, &[0; 513]).is_none());
+        assert!(
+            convert_favicon_rgba(512, 512, servo::PixelFormat::RGBA8, &vec![0; 512 * 512 * 4])
+                .is_some()
+        );
+        assert!(
+            convert_favicon_rgba(512, 513, servo::PixelFormat::K8, &vec![0; 512 * 513]).is_none()
+        );
     }
 }

@@ -17,7 +17,7 @@ use ely_core::motion::Spinner;
 use ely_core::primitives::{DragGhost, FocusScope, Icon, IconName};
 use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{
     App, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable,
     ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -28,6 +28,7 @@ use image::Frame;
 use smallvec::SmallVec;
 use zen_engine::{
     EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin, servo,
+    valid_favicon_rgba,
 };
 use zen_profiles::{ImportOptions, ImportPreview, Profile};
 use zen_state::{
@@ -259,6 +260,7 @@ pub struct BrowserView {
     profile: Profile,
     state: BrowserState,
     engine: Option<EngineRuntime>,
+    engine_wake: UnboundedSender<()>,
     engine_error: Option<String>,
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
@@ -294,7 +296,10 @@ pub struct BrowserView {
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
     pending_mouse_inputs: std::collections::VecDeque<(TabId, servo::InputEvent)>,
     mouse_flush_scheduled: bool,
+    animating_tabs: HashSet<TabId>,
+    animation_pump_scheduled: bool,
     state_dirty: bool,
+    state_save_scheduled: bool,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
     compact_hover: bool,
@@ -376,6 +381,7 @@ impl BrowserView {
         };
         Theme::set_mode_now(if dark { Mode::Dark } else { Mode::Light }, cx);
         let (wake_sender, wake_receiver) = unbounded();
+        let engine_wake = wake_sender.clone();
         let engine = match EngineRuntime::new(config, wake_sender) {
             Ok(engine) => Some(engine),
             Err(error) => {
@@ -397,25 +403,13 @@ impl BrowserView {
         let mut wake_receiver = wake_receiver;
         cx.spawn(async move |this, cx| {
             while wake_receiver.next().await.is_some() {
+                while wake_receiver.try_recv().is_ok() {}
                 if this.update(cx, |view, cx| view.pump_engine(cx)).is_err() {
                     break;
                 }
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-                if this
-                    .update(cx, |view, _| view.save_session_if_dirty())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-
         let address = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Search or enter address")
@@ -507,6 +501,7 @@ impl BrowserView {
             profile,
             state,
             engine,
+            engine_wake,
             engine_error,
             address,
             palette_input,
@@ -542,7 +537,10 @@ impl BrowserView {
             embedder_controls: HashMap::new(),
             pending_mouse_inputs: std::collections::VecDeque::new(),
             mouse_flush_scheduled: false,
+            animating_tabs: HashSet::new(),
+            animation_pump_scheduled: false,
             state_dirty: false,
+            state_save_scheduled: false,
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
             compact_hover: false,
@@ -594,6 +592,10 @@ impl BrowserView {
         &self.state
     }
 
+    fn wake_engine(&self) {
+        let _ = self.engine_wake.unbounded_send(());
+    }
+
     pub fn save_session(&self) {
         if let Err(error) = self.profile.save_session(&self.state) {
             log::error!("session save failed: {error:#}");
@@ -601,7 +603,26 @@ impl BrowserView {
     }
 
     fn mark_state_dirty(&mut self) {
+        let was_dirty = self.state_dirty;
         self.state_dirty = true;
+        if !was_dirty {
+            self.wake_engine();
+        }
+    }
+
+    fn schedule_state_save(&mut self, cx: &mut Context<Self>) {
+        if !self.state_dirty || self.state_save_scheduled {
+            return;
+        }
+        self.state_save_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |view, _| {
+                view.state_save_scheduled = false;
+                view.save_session_if_dirty();
+            });
+        })
+        .detach();
     }
 
     fn save_session_if_dirty(&mut self) {
@@ -613,7 +634,11 @@ impl BrowserView {
     }
 
     fn queue_mouse_input(&mut self, tab: TabId, event: servo::InputEvent) {
+        let was_empty = self.pending_mouse_inputs.is_empty();
         push_bounded_mouse_input(&mut self.pending_mouse_inputs, tab, event);
+        if was_empty {
+            self.wake_engine();
+        }
     }
 
     fn queue_mouse_input_and_flush(
@@ -638,7 +663,42 @@ impl BrowserView {
         drain_coalesced_mouse_inputs(&mut self.pending_mouse_inputs)
     }
 
+    fn schedule_animation_pump(&mut self, cx: &mut Context<Self>) {
+        if self.animation_pump_scheduled {
+            return;
+        }
+        self.animation_pump_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.animation_pump_scheduled = false;
+                if !view.animating_tabs.is_empty() {
+                    view.pump_engine(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn pump_engine(&mut self, cx: &mut Context<Self>) {
+        self.schedule_state_save(cx);
+        for (tab, input) in self.drain_coalesced_mouse_inputs() {
+            let select_opening_click_release = matches!(
+                &input,
+                servo::InputEvent::MouseButton(event)
+                    if event.action == servo::MouseButtonAction::Up
+                        && event.button == servo::MouseButton::Primary
+            ) && self
+                .embedder_controls
+                .get(&tab)
+                .and_then(|controls| controls.first())
+                .is_some_and(|control| matches!(control, servo::EmbedderControl::SelectElement(_)));
+            if !select_opening_click_release && let Some(engine) = &self.engine {
+                engine.input(tab, input);
+            }
+        }
         let shared = {
             let Some(engine) = &mut self.engine else {
                 return;
@@ -700,20 +760,8 @@ impl BrowserView {
                 changed = true;
             }
         }
-        for (tab, input) in self.drain_coalesced_mouse_inputs() {
-            let select_opening_click_release = matches!(
-                &input,
-                servo::InputEvent::MouseButton(event)
-                    if event.action == servo::MouseButtonAction::Up
-                        && event.button == servo::MouseButton::Primary
-            ) && self
-                .embedder_controls
-                .get(&tab)
-                .and_then(|controls| controls.first())
-                .is_some_and(|control| matches!(control, servo::EmbedderControl::SelectElement(_)));
-            if !select_opening_click_release && let Some(engine) = &self.engine {
-                engine.input(tab, input);
-            }
+        if !self.animating_tabs.is_empty() {
+            self.schedule_animation_pump(cx);
         }
         if changed {
             cx.notify();
@@ -825,15 +873,14 @@ impl BrowserView {
                 height,
                 rgba,
             } => {
-                if width > 0 && height > 0 && rgba.len() >= (width * height * 4) as usize {
-                    let image =
-                        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba);
-                    if let Some(image) = image {
-                        self.favicon_cache.insert(
-                            tab,
-                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(image), 1))),
-                        );
-                    }
+                if valid_favicon_rgba(width, height, rgba.len())
+                    && let Some(image) =
+                        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)
+                {
+                    self.favicon_cache.insert(
+                        tab,
+                        Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(image), 1))),
+                    );
                 }
             }
             EngineEvent::HistoryChanged {
@@ -843,9 +890,15 @@ impl BrowserView {
             } => {
                 self.navigation_history.insert(tab, (entries, current));
             }
+            EngineEvent::AnimatingChanged { tab, animating } => {
+                if animating {
+                    self.animating_tabs.insert(tab);
+                } else {
+                    self.animating_tabs.remove(&tab);
+                }
+            }
             EngineEvent::ConsoleMessage { .. }
             | EngineEvent::FrameReady { .. }
-            | EngineEvent::AnimatingChanged { .. }
             | EngineEvent::NavigationRequested { .. }
             | EngineEvent::NewViewRequested { .. } => {}
         }
@@ -867,6 +920,7 @@ impl BrowserView {
             log::error!("creating engine tab failed: {error:#}");
             self.status = "Could not create web view".into();
         }
+        self.wake_engine();
     }
 
     fn navigate_active(&mut self, input: &str, cx: &mut Context<Self>) {
@@ -882,6 +936,7 @@ impl BrowserView {
                 {
                     self.status = format!("Navigation failed: {error:#}");
                 }
+                self.wake_engine();
             } else {
                 self.create_engine_tab(active, &url);
             }
@@ -912,6 +967,7 @@ impl BrowserView {
         self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
         self.split_selection.retain(|tab| *tab != id);
         self.workspace_tab_memory.retain(|_, tab| *tab != id);
+        self.animating_tabs.remove(&id);
         if self._glance == Some(id) {
             self._glance = None;
             self.glance_url = None;
@@ -921,6 +977,7 @@ impl BrowserView {
     fn close_tab(&mut self, id: TabId) {
         if let Some(engine) = &mut self.engine {
             engine.close_tab(id);
+            self.wake_engine();
         }
         self.cleanup_view_state(id);
         self.state.close_tab(id);
@@ -997,6 +1054,7 @@ impl BrowserView {
     fn active_engine_call(&self, f: impl FnOnce(&EngineRuntime, TabId)) {
         if let (Some(engine), Some(active)) = (&self.engine, self.state.active_tab) {
             f(engine, active);
+            self.wake_engine();
         }
     }
 
@@ -1382,6 +1440,7 @@ impl BrowserView {
         );
         if let Some(engine) = &self.engine {
             engine.input(active, servo::InputEvent::Keyboard(event));
+            self.wake_engine();
         }
     }
 
@@ -1428,6 +1487,7 @@ impl BrowserView {
                     }
                 }
             }
+            self.wake_engine();
         }
     }
 
@@ -1639,19 +1699,6 @@ impl BrowserView {
         }
     }
 
-    fn favicon_url(url: &str) -> Option<String> {
-        let url = servo::ServoUrl::parse(url).ok()?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return None;
-        }
-        let host = url.host_str()?;
-        let port = url
-            .port()
-            .map(|port| format!(":{port}"))
-            .unwrap_or_default();
-        Some(format!("{}://{host}{port}/favicon.ico", url.scheme()))
-    }
-
     fn tab_icon(&self, tab: &Tab, muted: gpui::Hsla) -> gpui::AnyElement {
         if matches!(tab.load, Some(LoadState::Loading)) {
             return Spinner::new(("tab-loading", uuid_key(&tab.id.0)))
@@ -1663,18 +1710,6 @@ impl BrowserView {
             return img(ImageSource::Render(favicon.clone()))
                 .size(px(16.0))
                 .rounded_sm()
-                .into_any_element();
-        }
-        if let Some(favicon) = Self::favicon_url(&tab.url) {
-            return img(favicon)
-                .size(px(16.0))
-                .rounded_sm()
-                .with_fallback(move || {
-                    Icon::new(IconName::Globe)
-                        .size(IconSize::Sm)
-                        .color(muted)
-                        .into_any_element()
-                })
                 .into_any_element();
         }
         Icon::new(IconName::Globe)
@@ -3039,6 +3074,7 @@ impl BrowserView {
                             modifiers,
                         )),
                     );
+                    this.wake_engine();
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {

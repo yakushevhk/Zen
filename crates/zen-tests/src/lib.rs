@@ -62,6 +62,30 @@ mod tests {
                             "../fixtures/wpt/dom/nodes/Element-children.html"
                         )),
                     ),
+                    "/animation.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>animation fixture</title><style>body{background:white}#box{width:40px;height:40px;background:red;animation:move 1s linear infinite alternate}@keyframes move{from{transform:translateX(0);background:red}to{transform:translateX(120px);background:blue}}</style><div id=box></div><script>window.framesRun=0;function frame(){window.framesRun++;document.title='frame '+window.framesRun;requestAnimationFrame(frame)};requestAnimationFrame(frame)</script>".into(),
+                    ),
+                    "/favicon-data.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>data favicon</title><link rel=icon href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='>data".into(),
+                    ),
+                    "/favicon-svg.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>svg favicon</title><link rel=icon type='image/svg+xml' href='/favicon.svg'>svg".into(),
+                    ),
+                    "/favicon-svg-no-type.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>svg favicon</title><link rel=icon sizes=any href='/favicon.svg'>svg".into(),
+                    ),
+                    "/favicon-missing.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>missing favicon</title><link rel=icon href='/missing.ico'>missing".into(),
+                    ),
+                    "/favicon.svg" => (
+                        "image/svg+xml",
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='#3366aa'/></svg>".into(),
+                    ),
                     "/storage-write.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>storage write</title><script>localStorage.setItem('zen-persist','yes')</script>write".into(),
@@ -362,6 +386,109 @@ mod tests {
         engine.close_tab(tab);
         let files = walkdir_files(&root);
         println!("storage-files={files}");
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_favicon_data_svg_and_missing_fallback_behavior() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-favicon-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        for page in [
+            "favicon-data.html",
+            "favicon-svg.html",
+            "favicon-svg-no-type.html",
+            "favicon-missing.html",
+        ] {
+            let tab = TabId::new();
+            engine
+                .create_tab(
+                    tab,
+                    &format!("{base}{page}"),
+                    PhysicalSize::new(320, 240),
+                    1.0,
+                )
+                .unwrap();
+            let shared = engine.shared();
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let mut complete = false;
+            let mut favicons = 0;
+            let mut favicon_sizes = Vec::new();
+            while Instant::now() < deadline && (!complete || favicons == 0) {
+                engine.spin();
+                for event in shared.drain_events() {
+                    match event {
+                        EngineEvent::LoadChanged {
+                            tab: event_tab,
+                            status,
+                        } if event_tab == tab => {
+                            complete |= matches!(status, zen_engine::EngineLoadStatus::Complete)
+                        }
+                        EngineEvent::FaviconChanged {
+                            tab: event_tab,
+                            width,
+                            height,
+                            rgba,
+                        } if event_tab == tab => {
+                            favicons += 1;
+                            favicon_sizes.push((width, height, rgba.len()));
+                        }
+                        EngineEvent::Crashed { reason, .. } => panic!("engine crashed: {reason}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            println!("{page}: complete={complete} favicons={favicons} sizes={favicon_sizes:?}");
+            assert!(complete, "{page} did not complete");
+            let expected_favicons = usize::from(page != "favicon-missing.html");
+            assert_eq!(
+                favicons, expected_favicons,
+                "unexpected favicon capability for {page}"
+            );
+            for (width, height, len) in favicon_sizes {
+                assert_eq!(len, width as usize * height as usize * 4);
+                assert!(width <= 512 && height <= 512);
+            }
+            engine.close_tab(tab);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn servo_animation_frames_progress_on_refresh_driver() {
+        let url = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-test-anim-{}", std::process::id()));
+        let mut engine = engine(root, true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{url}animation.html"),
+                PhysicalSize::new(320, 200),
+                1.0,
+            )
+            .expect("create animation tab");
+        wait_for_complete(&mut engine, tab);
+        let first = evaluate(&mut engine, tab, "window.framesRun");
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let second = evaluate(&mut engine, tab, "window.framesRun");
+        println!("animation-frames first={first:?} second={second:?}");
+        let JSValue::Number(first) = first else {
+            panic!("unexpected first frame value: {first:?}");
+        };
+        let JSValue::Number(second) = second else {
+            panic!("unexpected second frame value: {second:?}");
+        };
+        assert!(
+            second >= first + 5.0,
+            "animation frames did not progress: {first} -> {second}"
+        );
+        engine.close_tab(tab);
     }
 
     #[test]

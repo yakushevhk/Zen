@@ -7,19 +7,81 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use euclid::Size2D;
 use euclid::default::Size2D as UntypedSize2D;
 use gleam::gl::{self, Gl};
 use image::RgbaImage;
-use servo::{DeviceIntRect, RenderingContext};
+use servo::{DeviceIntRect, RefreshDriver, RenderingContext};
 use surfman::chains::{PreserveBuffer, SwapChain};
 use surfman::{
     Adapter, Connection, Context, ContextAttributeFlags, ContextAttributes, Device, Error, GLApi,
     GLVersion, NativeWidget, Surface, SurfaceAccess, SurfaceTexture, SurfaceType,
 };
+
+#[derive(Clone)]
+pub struct ZenRefreshDriver {
+    frame_starts: Arc<AtomicUsize>,
+    sender: crossbeam_channel::Sender<Box<dyn Fn() + Send + 'static>>,
+}
+
+impl ZenRefreshDriver {
+    fn new() -> Self {
+        let (sender, receiver) = crossbeam_channel::unbounded::<Box<dyn Fn() + Send + 'static>>();
+        let frame_starts = Arc::new(AtomicUsize::new(0));
+        let worker_starts = frame_starts.clone();
+        std::thread::Builder::new()
+            .name("zen-refresh-driver".into())
+            .spawn(move || {
+                loop {
+                    let Ok(first) = receiver.recv() else {
+                        break;
+                    };
+                    let mut pending = vec![first];
+                    let deadline = Instant::now() + Duration::from_millis(33);
+                    loop {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        match receiver.recv_timeout(deadline - now) {
+                            Ok(callback) => pending.push(callback),
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => break,
+                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    worker_starts.fetch_add(1, Ordering::Relaxed);
+                    for callback in pending.drain(..) {
+                        callback();
+                    }
+                }
+            })
+            .expect("could not start refresh driver thread");
+        Self {
+            frame_starts,
+            sender,
+        }
+    }
+
+    pub fn shared() -> &'static Self {
+        static DRIVER: OnceLock<ZenRefreshDriver> = OnceLock::new();
+        DRIVER.get_or_init(ZenRefreshDriver::new)
+    }
+
+    pub fn frame_starts(&self) -> usize {
+        self.frame_starts.load(Ordering::Relaxed)
+    }
+}
+
+impl RefreshDriver for ZenRefreshDriver {
+    fn observe_next_frame(&self, start_frame_callback: Box<dyn Fn() + Send + 'static>) {
+        let _ = self.sender.send(start_frame_callback);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderBackend {
@@ -143,6 +205,10 @@ impl RenderingContext for ZenRenderingContext {
 
     fn destroy_texture(&self, surface_texture: SurfaceTexture) -> Option<Surface> {
         self.inner.destroy_texture(surface_texture)
+    }
+
+    fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
+        Some(Rc::new(ZenRefreshDriver::shared().clone()))
     }
 
     fn connection(&self) -> Option<Connection> {
