@@ -13526,6 +13526,7 @@ dependencies = [
  "gpui",
  "image",
  "log",
+ "serde_json",
  "smallvec",
  "uuid",
  "zen-engine",

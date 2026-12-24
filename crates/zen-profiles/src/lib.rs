@@ -18,7 +18,9 @@ impl Profile {
         if let Ok(root) = std::env::var("ZEN_BROWSER_PROFILE_ROOT") {
             return PathBuf::from(root);
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
         home.join(".local/share/zen-rust-browser")
     }
 
@@ -26,7 +28,11 @@ impl Profile {
         let safe = sanitize_name(name);
         let root = Self::default_root().join(&safe);
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        Ok(Self { name: safe, root, private: false })
+        Ok(Self {
+            name: safe,
+            root,
+            private: false,
+        })
     }
 
     pub fn private() -> Result<Self> {
@@ -35,7 +41,11 @@ impl Profile {
             fs::remove_dir_all(&root).with_context(|| format!("clearing {}", root.display()))?;
         }
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        Ok(Self { name: "private".into(), root, private: true })
+        Ok(Self {
+            name: "private".into(),
+            root,
+            private: true,
+        })
     }
 
     pub fn engine_config_dir(&self) -> PathBuf {
@@ -82,7 +92,8 @@ impl Profile {
             return Ok(None);
         }
         let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let state = serde_json::from_slice(&bytes).with_context(|| format!("decoding {}", path.display()))?;
+        let state = serde_json::from_slice(&bytes)
+            .with_context(|| format!("decoding {}", path.display()))?;
         Ok(Some(state))
     }
 
@@ -124,11 +135,16 @@ impl Profile {
             return Ok(added);
         }
 
-        let text = String::from_utf8(bytes).context("import file is neither Zen export JSON nor UTF-8 bookmarks HTML")?;
+        let text = String::from_utf8(bytes)
+            .context("import file is neither Zen export JSON nor UTF-8 bookmarks HTML")?;
         let mut added = 0;
         for line in text.lines() {
-            let Some(rest) = line.split_once("HREF=\"").map(|(_, rest)| rest) else { continue };
-            let Some((url, rest)) = rest.split_once('\"') else { continue };
+            let Some(rest) = line.split_once("HREF=\"").map(|(_, rest)| rest) else {
+                continue;
+            };
+            let Some((url, rest)) = rest.split_once('\"') else {
+                continue;
+            };
             let title = rest
                 .split_once('>')
                 .and_then(|(_, title)| title.split_once('<'))
@@ -156,7 +172,8 @@ impl Profile {
         for name in ["engine", "session.json", "export.json"] {
             let path = self.root.join(name);
             if path.is_dir() {
-                fs::remove_dir_all(&path).with_context(|| format!("removing {}", path.display()))?;
+                fs::remove_dir_all(&path)
+                    .with_context(|| format!("removing {}", path.display()))?;
             } else if path.exists() {
                 fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
             }
@@ -190,9 +207,19 @@ struct ExportFile {
 fn sanitize_name(name: &str) -> String {
     let clean: String = name
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') { ch } else { '-' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
         .collect();
-    if clean.is_empty() { "default".into() } else { clean }
+    if clean.is_empty() {
+        "default".into()
+    } else {
+        clean
+    }
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

@@ -42,7 +42,10 @@ impl ZenRenderingContext {
         let connection = Connection::new()?;
         let (adapter, backend) = match connection.create_hardware_adapter() {
             Ok(adapter) => (adapter, RenderBackend::HardwareGl),
-            Err(_) => (connection.create_software_adapter()?, RenderBackend::SoftwareGl),
+            Err(_) => (
+                connection.create_software_adapter()?,
+                RenderBackend::SoftwareGl,
+            ),
         };
         Self::with_connection_and_adapter(size, connection, adapter, backend)
     }
@@ -131,7 +134,10 @@ impl RenderingContext for ZenRenderingContext {
         self.inner.glow_gl.clone()
     }
 
-    fn create_texture(&self, surface: Surface) -> Option<(SurfaceTexture, u32, UntypedSize2D<i32>)> {
+    fn create_texture(
+        &self,
+        surface: Surface,
+    ) -> Option<(SurfaceTexture, u32, UntypedSize2D<i32>)> {
         self.inner.create_texture(surface)
     }
 
@@ -155,6 +161,14 @@ struct SurfmanRenderingContext {
     context: RefCell<Context>,
 }
 
+impl Drop for SurfmanRenderingContext {
+    fn drop(&mut self) {
+        let device = &mut self.device.borrow_mut();
+        let context = &mut self.context.borrow_mut();
+        let _ = device.destroy_context(context);
+    }
+}
+
 impl SurfmanRenderingContext {
     fn new(connection: &Connection, adapter: &Adapter) -> Result<Self, Error> {
         let device = connection.create_device(adapter)?;
@@ -166,14 +180,17 @@ impl SurfmanRenderingContext {
             GLApi::GLES => GLVersion { major: 3, minor: 0 },
             GLApi::GL => GLVersion { major: 3, minor: 2 },
         };
-        let context_descriptor = device.create_context_descriptor(&ContextAttributes { flags, version })?;
+        let context_descriptor =
+            device.create_context_descriptor(&ContextAttributes { flags, version })?;
         let mut context = device.create_context(&context_descriptor, None)?;
         device.make_context_current(&context)?;
 
         let gleam_gl = unsafe {
             match gl_api {
                 GLApi::GL => gl::GlFns::load_with(|name| device.get_proc_address(&context, name)),
-                GLApi::GLES => gl::GlesFns::load_with(|name| device.get_proc_address(&context, name)),
+                GLApi::GLES => {
+                    gl::GlesFns::load_with(|name| device.get_proc_address(&context, name))
+                }
             }
         };
         let glow_gl = unsafe {
@@ -189,9 +206,11 @@ impl SurfmanRenderingContext {
     }
 
     fn create_surface(&self, surface_type: SurfaceType<NativeWidget>) -> Result<Surface, Error> {
-        self.device
-            .borrow_mut()
-            .create_surface(&self.context.borrow(), SurfaceAccess::GPUOnly, surface_type)
+        self.device.borrow_mut().create_surface(
+            &self.context.borrow(),
+            SurfaceAccess::GPUOnly,
+            surface_type,
+        )
     }
 
     fn bind_surface(&self, surface: Surface) -> Result<(), Error> {
@@ -222,12 +241,16 @@ impl SurfmanRenderingContext {
     }
 
     fn prepare_for_rendering(&self) {
-        let framebuffer = self.framebuffer().map_or(0, |framebuffer| framebuffer.0.into());
+        let framebuffer = self
+            .framebuffer()
+            .map_or(0, |framebuffer| framebuffer.0.into());
         self.gleam_gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
     }
 
     fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
-        let framebuffer = self.framebuffer().map_or(0, |framebuffer| framebuffer.0.into());
+        let framebuffer = self
+            .framebuffer()
+            .map_or(0, |framebuffer| framebuffer.0.into());
         self.gleam_gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
         self.gleam_gl.bind_vertex_array(0);
         let mut pixels = self.gleam_gl.read_pixels(
@@ -258,7 +281,10 @@ impl SurfmanRenderingContext {
             .make_context_current(&self.context.borrow())
     }
 
-    fn create_texture(&self, surface: Surface) -> Option<(SurfaceTexture, u32, UntypedSize2D<i32>)> {
+    fn create_texture(
+        &self,
+        surface: Surface,
+    ) -> Option<(SurfaceTexture, u32, UntypedSize2D<i32>)> {
         let device = self.device.borrow();
         let context = &mut self.context.borrow_mut();
         let info = device.surface_info(&surface);

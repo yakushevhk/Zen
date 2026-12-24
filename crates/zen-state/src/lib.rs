@@ -62,7 +62,11 @@ impl Tab {
         Self {
             id: TabId::new(),
             workspace,
-            title: if url == "about:blank" { "New Tab".into() } else { url.clone() },
+            title: if url == "about:blank" {
+                "New Tab".into()
+            } else {
+                url.clone()
+            },
             url,
             favicon: None,
             pinned: false,
@@ -75,7 +79,11 @@ impl Tab {
     }
 
     pub fn display_title(&self) -> &str {
-        if self.title.trim().is_empty() { &self.url } else { &self.title }
+        if self.title.trim().is_empty() {
+            &self.url
+        } else {
+            &self.title
+        }
     }
 }
 
@@ -286,7 +294,9 @@ impl BrowserState {
     }
 
     pub fn workspace_tabs(&self, workspace: WorkspaceId) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(move |tab| tab.workspace == workspace)
+        self.tabs
+            .iter()
+            .filter(move |tab| tab.workspace == workspace)
     }
 
     pub fn ordered_workspace_tabs(&self, workspace: WorkspaceId) -> Vec<&Tab> {
@@ -298,7 +308,10 @@ impl BrowserState {
     pub fn close_tab(&mut self, id: TabId) -> Option<Tab> {
         let position = self.tabs.iter().position(|tab| tab.id == id)?;
         let tab = self.tabs.remove(position);
-        self.closed.push(ClosedTab { tab: tab.clone(), position });
+        self.closed.push(ClosedTab {
+            tab: tab.clone(),
+            position,
+        });
         self.closed.truncate(50);
         for group in &mut self.split_groups {
             group.tabs.retain(|tab_id| *tab_id != id);
@@ -346,13 +359,34 @@ impl BrowserState {
         }
     }
 
-    pub fn add_workspace(&mut self, name: impl Into<String>, color: impl Into<String>, icon: impl Into<String>) -> WorkspaceId {
+    pub fn add_workspace(
+        &mut self,
+        name: impl Into<String>,
+        color: impl Into<String>,
+        icon: impl Into<String>,
+    ) -> WorkspaceId {
         let workspace = Workspace::new(name, color, icon);
         let id = workspace.id;
         self.workspaces.push(workspace);
         self.active_workspace = id;
         self.active_tab = None;
         id
+    }
+
+    pub fn move_tab_before(&mut self, id: TabId, target: TabId) -> bool {
+        if id == target {
+            return false;
+        }
+        let Some(old_index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
+        let tab = self.tabs.remove(old_index);
+        let Some(target_index) = self.tabs.iter().position(|tab| tab.id == target) else {
+            self.tabs.insert(old_index, tab);
+            return false;
+        };
+        self.tabs.insert(target_index, tab);
+        true
     }
 
     pub fn move_tab(&mut self, id: TabId, new_index: usize) -> bool {
@@ -377,13 +411,17 @@ impl BrowserState {
     }
 
     pub fn toggle_pinned(&mut self, id: TabId) -> bool {
-        let Some(tab) = self.tab_mut(id) else { return false };
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
         tab.pinned = !tab.pinned;
         true
     }
 
     pub fn toggle_essential(&mut self, id: TabId) -> bool {
-        let Some(tab) = self.tab_mut(id) else { return false };
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
         tab.essential = !tab.essential;
         if tab.essential {
             tab.pinned = true;
@@ -394,7 +432,8 @@ impl BrowserState {
     pub fn split_tabs(&mut self, tabs: Vec<TabId>, layout: SplitLayout) -> Option<String> {
         let group = SplitGroup::new(tabs, layout)?;
         let id = group.id.clone();
-        self.split_groups.retain(|existing| !existing.tabs.iter().any(|tab| group.tabs.contains(tab)));
+        self.split_groups
+            .retain(|existing| !existing.tabs.iter().any(|tab| group.tabs.contains(tab)));
         self.split_groups.push(group);
         Some(id)
     }
@@ -406,10 +445,18 @@ impl BrowserState {
     }
 
     pub fn split_for_tab(&self, id: TabId) -> Option<&SplitGroup> {
-        self.split_groups.iter().find(|group| group.tabs.contains(&id))
+        self.split_groups
+            .iter()
+            .find(|group| group.tabs.contains(&id))
     }
 
-    pub fn add_history(&mut self, url: impl Into<String>, title: impl Into<String>, timestamp_unix: i64, private: bool) {
+    pub fn add_history(
+        &mut self,
+        url: impl Into<String>,
+        title: impl Into<String>,
+        timestamp_unix: i64,
+        private: bool,
+    ) {
         if private {
             return;
         }
@@ -423,8 +470,14 @@ impl BrowserState {
     }
 
     pub fn toggle_bookmark(&mut self, tab: TabId) -> bool {
-        let Some(tab) = self.tab(tab).cloned() else { return false };
-        if let Some(index) = self.bookmarks.iter().position(|bookmark| bookmark.url == tab.url) {
+        let Some(tab) = self.tab(tab).cloned() else {
+            return false;
+        };
+        if let Some(index) = self
+            .bookmarks
+            .iter()
+            .position(|bookmark| bookmark.url == tab.url)
+        {
             self.bookmarks.remove(index);
             return false;
         }
@@ -454,7 +507,11 @@ pub fn normalize_url_or_search(input: &str, search_engine: &str) -> String {
     if input.is_empty() {
         return "about:blank".into();
     }
-    if input == "about:blank" || input.starts_with("about:") || input.starts_with("data:") || input.starts_with("file://") {
+    if input == "about:blank"
+        || input.starts_with("about:")
+        || input.starts_with("data:")
+        || input.starts_with("file://")
+    {
         return input.into();
     }
     if let Ok(url) = url::Url::parse(input) {
@@ -474,7 +531,9 @@ pub fn urlencoding_encode(input: &str) -> String {
     input
         .bytes()
         .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
             b' ' => "+".into(),
             _ => format!("%{byte:02X}"),
         })
@@ -506,9 +565,18 @@ mod tests {
 
     #[test]
     fn url_or_search() {
-        assert_eq!(normalize_url_or_search("example.com", "https://d?q=%s"), "https://example.com");
-        assert_eq!(normalize_url_or_search("hello world", "https://d?q=%s"), "https://d?q=hello+world");
-        assert_eq!(normalize_url_or_search("https://x.test/a", ""), "https://x.test/a");
+        assert_eq!(
+            normalize_url_or_search("example.com", "https://d?q=%s"),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_url_or_search("hello world", "https://d?q=%s"),
+            "https://d?q=hello+world"
+        );
+        assert_eq!(
+            normalize_url_or_search("https://x.test/a", ""),
+            "https://x.test/a"
+        );
     }
 
     #[test]

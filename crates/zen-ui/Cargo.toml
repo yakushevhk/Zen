@@ -17,6 +17,7 @@ log.workspace = true
 gpui.workspace = true
 image.workspace = true
 smallvec.workspace = true
+serde_json.workspace = true
 zen-engine = { path = "../zen-engine" }
 zen-profiles = { path = "../zen-profiles" }
 zen-state = { path = "../zen-state" }

@@ -31,8 +31,24 @@ pub fn downloads_dir() -> std::path::PathBuf {
 
 pub fn executable_risk(path: &std::path::Path) -> bool {
     matches!(
-        path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref(),
-        Some("appimage" | "bat" | "bin" | "cmd" | "com" | "deb" | "dmg" | "exe" | "msi" | "pkg" | "rpm" | "sh")
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "appimage"
+                | "bat"
+                | "bin"
+                | "cmd"
+                | "com"
+                | "deb"
+                | "dmg"
+                | "exe"
+                | "msi"
+                | "pkg"
+                | "rpm"
+                | "sh"
+        )
     )
 }
 

@@ -1,12 +1,14 @@
 //! Native GPUI browser chrome.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ely_core::buttons::{ButtonVariant, IconButton};
 use ely_core::forms::{Input, InputEvent, TextInput};
-use ely_core::primitives::IconName;
+use ely_core::primitives::{DragGhost, IconName};
 use ely_core::theme::{ActiveTheme, Mode, Theme};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -17,9 +19,7 @@ use gpui::{
 };
 use image::Frame;
 use smallvec::SmallVec;
-use zen_engine::{
-    EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, servo,
-};
+use zen_engine::{EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, servo};
 use zen_profiles::Profile;
 use zen_state::{
     BrowserState, CompactMode, LoadState, SplitLayout, TabId, ThemeMode, normalize_url_or_search,
@@ -59,6 +59,20 @@ pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const TOOLBAR_HEIGHT: f32 = 56.0;
 pub const FIND_HEIGHT: f32 = 40.0;
 
+#[derive(Clone, Debug)]
+struct Pane {
+    tab: TabId,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+struct BrowserTabDrag {
+    owner: gpui::EntityId,
+    tab: TabId,
+}
+
 pub struct BrowserView {
     profile: Profile,
     state: BrowserState,
@@ -67,6 +81,7 @@ pub struct BrowserView {
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
     find_input: Entity<TextInput>,
+    prompt_input: Entity<TextInput>,
     web_focus: FocusHandle,
     frame_cache: HashMap<TabId, Arc<RenderImage>>,
     show_palette: bool,
@@ -76,10 +91,15 @@ pub struct BrowserView {
     show_settings: bool,
     find_visible: bool,
     find_matches: Option<usize>,
+    find_result: Rc<RefCell<Option<usize>>>,
     status: String,
     content_size: (u32, u32),
+    pane_sizes: HashMap<TabId, (u32, u32, u32)>,
+    panes: Vec<Pane>,
     _glance: Option<TabId>,
     split_selection: Vec<TabId>,
+    permission_request: Option<(TabId, String, servo::PermissionRequest)>,
+    embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -99,12 +119,17 @@ impl BrowserView {
         }
 
         let mut config = EngineConfig {
-            config_dir: profile.prepare_engine_dir().unwrap_or_else(|_| profile.root.join("engine")),
+            config_dir: profile
+                .prepare_engine_dir()
+                .unwrap_or_else(|_| profile.root.join("engine")),
             temporary_storage: private,
             ..EngineConfig::default()
         };
         if std::env::var("ZEN_DISABLE_MULTIPROCESS").is_ok() {
             config.multiprocess = false;
+        }
+        if std::env::var("ZEN_ENABLE_SANDBOX").is_ok() {
+            config.sandbox = true;
         }
         if std::env::var("ZEN_DISABLE_SANDBOX").is_ok() {
             config.sandbox = false;
@@ -119,7 +144,10 @@ impl BrowserView {
             }
         };
         let engine_error = if engine.is_none() {
-            Some("Servo engine failed to initialize; browser chrome is running without web content".into())
+            Some(
+                "Servo engine failed to initialize; browser chrome is running without web content"
+                    .into(),
+            )
         } else {
             None
         };
@@ -134,8 +162,19 @@ impl BrowserView {
         .detach();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
                 if this.update(cx, |view, cx| view.pump_engine(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                if this.update(cx, |view, _| view.save_session()).is_err() {
                     break;
                 }
             }
@@ -157,26 +196,40 @@ impl BrowserView {
                 .placeholder("Find in page")
                 .label("Find in page")
         });
+        let prompt_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Response")
+                .label("Web page prompt")
+        });
         let mut subscriptions = Vec::new();
-        subscriptions.push(cx.subscribe(&address, |this, input, event: &InputEvent, cx| {
-            if *event == InputEvent::Submit {
-                let text = input.read(cx).text().to_string();
-                this.navigate_active(&text, cx);
-            }
+        subscriptions.push(
+            cx.subscribe(&address, |this, input, event: &InputEvent, cx| {
+                if *event == InputEvent::Submit {
+                    let text = input.read(cx).text().to_string();
+                    this.navigate_active(&text, cx);
+                }
+            }),
+        );
+        subscriptions.push(
+            cx.subscribe(&find_input, |this, input, event: &InputEvent, cx| {
+                if *event == InputEvent::Changed || *event == InputEvent::Submit {
+                    let query = input.read(cx).text().to_string();
+                    this.find_in_page(&query);
+                }
+            }),
+        );
+        subscriptions.push(
+            cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
+                if *event == InputEvent::Submit {
+                    let query = input.read(cx).text().to_string();
+                    this.execute_palette_query(&query, cx);
+                }
+            }),
+        );
+        subscriptions.push(cx.on_release(|this, _| {
+            this.save_session();
+            this.profile.mark_clean_shutdown();
         }));
-        subscriptions.push(cx.subscribe(&find_input, |this, input, event: &InputEvent, cx| {
-            if *event == InputEvent::Changed || *event == InputEvent::Submit {
-                let query = input.read(cx).text().to_string();
-                this.find_in_page(&query);
-            }
-        }));
-        subscriptions.push(cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
-            if *event == InputEvent::Submit {
-                let query = input.read(cx).text().to_string();
-                this.execute_palette_query(&query, cx);
-            }
-        }));
-        subscriptions.push(cx.on_release(|this, _| this.save_session()));
 
         let mut view = Self {
             profile,
@@ -186,6 +239,7 @@ impl BrowserView {
             address,
             palette_input,
             find_input,
+            prompt_input,
             web_focus: cx.focus_handle().tab_stop(true),
             frame_cache: HashMap::new(),
             show_palette: false,
@@ -195,16 +249,28 @@ impl BrowserView {
             show_settings: false,
             find_visible: false,
             find_matches: None,
+            find_result: Rc::new(RefCell::new(None)),
             status: String::new(),
             content_size: (1024, 768),
+            pane_sizes: HashMap::new(),
+            panes: Vec::new(),
             _glance: None,
             split_selection: Vec::new(),
+            permission_request: None,
+            embedder_controls: HashMap::new(),
             _subscriptions: subscriptions,
         };
         if let Some(active) = view.state.active_tab {
-            let url = view.state.tab(active).map(|tab| tab.url.clone()).unwrap_or_else(|| "about:blank".into());
+            let url = view
+                .state
+                .tab(active)
+                .map(|tab| tab.url.clone())
+                .unwrap_or_else(|| "about:blank".into());
             view.create_engine_tab(active, &url);
+            view.address.update(cx, |input, cx| input.set_text(url, cx));
         }
+        let focus = view.web_focus.clone();
+        focus.focus(window, cx);
         view
     }
 
@@ -220,7 +286,9 @@ impl BrowserView {
 
     fn pump_engine(&mut self, cx: &mut Context<Self>) {
         let shared = {
-            let Some(engine) = &mut self.engine else { return };
+            let Some(engine) = &mut self.engine else {
+                return;
+            };
             engine.spin();
             engine.shared()
         };
@@ -229,12 +297,45 @@ impl BrowserView {
         for event in events {
             self.handle_engine_event(event, cx);
         }
-        if let Some(active) = self.state.active_tab {
-            if let Some(frame) = shared.frame(active) {
-                let old = self.frame_cache.get(&active).map(|image| image.id);
+        if self.permission_request.is_none()
+            && let Some(active) = self.state.active_tab
+        {
+            self.permission_request = shared
+                .take_permission_request(active)
+                .map(|(feature, request)| (active, feature, request));
+            if self.permission_request.is_some() {
+                changed = true;
+            }
+        }
+        for (tab, control) in shared.drain_controls() {
+            if let servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Prompt(prompt)) =
+                &control
+            {
+                let value = prompt.current_value().to_string();
+                self.prompt_input
+                    .update(cx, |input, cx| input.set_text(value, cx));
+            }
+            match control {
+                servo::EmbedderControl::InputMethod(_) => {}
+                servo::EmbedderControl::Tooltip(tooltip) => {
+                    self.status = tooltip.text;
+                }
+                control => {
+                    self.embedder_controls.entry(tab).or_default().push(control);
+                    changed = true;
+                }
+            }
+        }
+        if let Some(matches) = self.find_result.borrow_mut().take() {
+            self.find_matches = Some(matches);
+            changed = true;
+        }
+        for tab in &self.state.tabs {
+            if let Some(frame) = shared.frame(tab.id) {
+                let old = self.frame_cache.get(&tab.id).map(|image| image.id);
                 let render = render_image(frame);
                 if old != Some(render.id) {
-                    self.frame_cache.insert(active, render);
+                    self.frame_cache.insert(tab.id, render);
                     changed = true;
                 }
             }
@@ -252,10 +353,13 @@ impl BrowserView {
                     item.url = url.clone();
                 }
                 if self.state.active_tab == Some(tab) {
-                    self.address.update(cx, |input, cx| input.set_text(url.clone(), cx));
+                    self.address
+                        .update(cx, |input, cx| input.set_text(url.clone(), cx));
                 }
                 if !matches!(url.as_str(), "about:blank" | "about:srcdoc") {
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64);
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |time| time.as_secs() as i64);
                     self.state.add_history(url, "", now, private);
                 }
             }
@@ -269,8 +373,12 @@ impl BrowserView {
             EngineEvent::LoadChanged { tab, status } => {
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.load = Some(match status {
-                        EngineLoadStatus::Started | EngineLoadStatus::HeadParsed => LoadState::Loading,
-                        EngineLoadStatus::Complete | EngineLoadStatus::Stopped => LoadState::Complete,
+                        EngineLoadStatus::Started | EngineLoadStatus::HeadParsed => {
+                            LoadState::Loading
+                        }
+                        EngineLoadStatus::Complete | EngineLoadStatus::Stopped => {
+                            LoadState::Complete
+                        }
                     });
                 }
             }
@@ -291,7 +399,7 @@ impl BrowserView {
                 self.state.active_tab = Some(tab);
             }
             EngineEvent::PermissionRequested { feature, .. } => {
-                self.status = format!("Permission requested and denied by default: {feature}");
+                self.status = format!("Permission requested: {feature}");
             }
             EngineEvent::EmbedderControlShown { description, .. } => {
                 self.status = format!("Web control opened: {description}");
@@ -310,10 +418,17 @@ impl BrowserView {
     }
 
     fn create_engine_tab(&mut self, id: TabId, url: &str) {
-        let Some(engine) = &mut self.engine else { return };
+        let Some(engine) = &mut self.engine else {
+            return;
+        };
         let (width, height) = self.content_size;
         if engine.tab(id).is_none()
-            && let Err(error) = engine.create_tab(id, url, dpi::PhysicalSize::new(width.max(1), height.max(1)), 1.0)
+            && let Err(error) = engine.create_tab(
+                id,
+                url,
+                dpi::PhysicalSize::new(width.max(1), height.max(1)),
+                1.0,
+            )
         {
             log::error!("creating engine tab failed: {error:#}");
             self.status = "Could not create web view".into();
@@ -323,7 +438,11 @@ impl BrowserView {
     fn navigate_active(&mut self, input: &str, cx: &mut Context<Self>) {
         let url = normalize_url_or_search(input, &self.state.settings.search_engine);
         if let Some(active) = self.state.active_tab {
-            if self.engine.as_ref().is_some_and(|engine| engine.tab(active).is_some()) {
+            if self
+                .engine
+                .as_ref()
+                .is_some_and(|engine| engine.tab(active).is_some())
+            {
                 if let Some(engine) = &self.engine
                     && let Err(error) = engine.navigate(active, &url)
                 {
@@ -354,14 +473,22 @@ impl BrowserView {
         self.frame_cache.remove(&id);
         self.state.close_tab(id);
         if let Some(active) = self.state.active_tab {
-            let url = self.state.tab(active).map(|tab| tab.url.clone()).unwrap_or_else(|| "about:blank".into());
+            let url = self
+                .state
+                .tab(active)
+                .map(|tab| tab.url.clone())
+                .unwrap_or_else(|| "about:blank".into());
             self.create_engine_tab(active, &url);
         }
     }
 
     fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.state.reopen_closed_tab() {
-            let url = self.state.tab(id).map(|tab| tab.url.clone()).unwrap_or_else(|| "about:blank".into());
+            let url = self
+                .state
+                .tab(id)
+                .map(|tab| tab.url.clone())
+                .unwrap_or_else(|| "about:blank".into());
             self.create_engine_tab(id, &url);
             cx.notify();
         }
@@ -369,11 +496,20 @@ impl BrowserView {
 
     fn select_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
         if self.state.select_tab(id) {
-            let url = self.state.tab(id).map(|tab| tab.url.clone()).unwrap_or_else(|| "about:blank".into());
+            let url = self
+                .state
+                .tab(id)
+                .map(|tab| tab.url.clone())
+                .unwrap_or_else(|| "about:blank".into());
             self.create_engine_tab(id, &url);
             self.address.update(cx, |input, cx| input.set_text(url, cx));
             if let Some(engine) = &self.engine {
-                for tab in self.state.tabs.iter().filter(|tab| tab.workspace == self.state.active_workspace) {
+                for tab in self
+                    .state
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.workspace == self.state.active_workspace)
+                {
                     engine.set_focused(tab.id, tab.id == id);
                 }
             }
@@ -382,11 +518,20 @@ impl BrowserView {
     }
 
     fn step_tab(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let tabs: Vec<_> = self.state.ordered_workspace_tabs(self.state.active_workspace).into_iter().map(|tab| tab.id).collect();
+        let tabs: Vec<_> = self
+            .state
+            .ordered_workspace_tabs(self.state.active_workspace)
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect();
         if tabs.is_empty() {
             return;
         }
-        let current = self.state.active_tab.and_then(|active| tabs.iter().position(|id| *id == active)).unwrap_or(0) as isize;
+        let current = self
+            .state
+            .active_tab
+            .and_then(|active| tabs.iter().position(|id| *id == active))
+            .unwrap_or(0) as isize;
         let next = (current + direction).rem_euclid(tabs.len() as isize) as usize;
         self.select_tab(tabs[next], cx);
     }
@@ -405,7 +550,11 @@ impl BrowserView {
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         let dark = !cx.theme().is_dark();
         Theme::set_mode_now(if dark { Mode::Dark } else { Mode::Light }, cx);
-        self.state.settings.theme = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+        self.state.settings.theme = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
         if let Some(engine) = &self.engine {
             engine.theme(dark);
         }
@@ -421,7 +570,12 @@ impl BrowserView {
 
     fn zoom(&mut self, delta: f32, reset: bool, cx: &mut Context<Self>) {
         if let Some(active) = self.state.active_tab {
-            let zoom = if reset { 1.0 } else { self.state.tab(active).map_or(1.0, |tab| tab.zoom) + delta }.clamp(0.3, 5.0);
+            let zoom = if reset {
+                1.0
+            } else {
+                self.state.tab(active).map_or(1.0, |tab| tab.zoom) + delta
+            }
+            .clamp(0.3, 5.0);
             if let Some(tab) = self.state.tab_mut(active) {
                 tab.zoom = zoom;
             }
@@ -434,26 +588,33 @@ impl BrowserView {
 
     fn find_in_page(&mut self, query: &str) {
         self.find_matches = None;
+        *self.find_result.borrow_mut() = None;
         if query.trim().is_empty() {
             return;
         }
-        let escaped = query.replace('\\', "\\\\").replace('\'', "\\'");
+        let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
         let script = format!(
-            "(() => {{ window.__zenFindCount = (document.body?.innerText || '').toLowerCase().split('{}').length - 1; window.__zenFindCount }})()",
-            escaped.to_lowercase()
+            "(() => {{ const q = {quoted}; const hay = (document.body?.innerText || '').toLowerCase(); const needle = q.toLowerCase(); const count = needle ? hay.split(needle).length - 1 : 0; if (window.find) window.find(q, false, false, true, false, false, false); return count; }})()"
         );
+        let result_cell = self.find_result.clone();
         self.active_engine_call(|engine, id| {
-            let query = query.to_string();
             engine.evaluate(id, script, move |result| {
-                log::info!("find in page query len {} completed: {:?}", query.len(), result.is_ok());
+                if let Ok(servo::JSValue::Number(count)) = result {
+                    *result_cell.borrow_mut() = Some(count.max(0.0) as usize);
+                }
             });
         });
-        self.find_matches = Some(0);
     }
 
     fn execute_palette_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let query_lower = query.to_lowercase();
-        if let Some(tab) = self.state.search_tabs(query).first().copied().map(|tab| tab.id) {
+        if let Some(tab) = self
+            .state
+            .search_tabs(query)
+            .first()
+            .copied()
+            .map(|tab| tab.id)
+        {
             self.select_tab(tab, cx);
         } else if query_lower.contains("history") {
             self.show_history = true;
@@ -471,15 +632,59 @@ impl BrowserView {
     }
 
     fn split_active_with_recent(&mut self, layout: SplitLayout, cx: &mut Context<Self>) {
-        let tabs: Vec<_> = self.state.ordered_workspace_tabs(self.state.active_workspace).into_iter().map(|tab| tab.id).collect();
-        if tabs.len() < 2 {
+        let workspace_tabs: Vec<_> = self
+            .state
+            .ordered_workspace_tabs(self.state.active_workspace)
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect();
+        if workspace_tabs.len() < 2 {
             self.status = "Split view needs at least two tabs".into();
             cx.notify();
             return;
         }
-        let count = if layout == SplitLayout::Grid { tabs.len().min(4) } else { 2 };
-        let selected = tabs[..count].to_vec();
+        let mut selected: Vec<TabId> = self
+            .split_selection
+            .iter()
+            .copied()
+            .filter(|id| workspace_tabs.contains(id))
+            .collect();
+        if let Some(active) = self
+            .state
+            .active_tab
+            .filter(|active| workspace_tabs.contains(active))
+            && !selected.contains(&active)
+        {
+            selected.insert(0, active);
+        }
+        if selected.len() < 2
+            && let Some(active) = self.state.active_tab
+        {
+            selected = workspace_tabs
+                .iter()
+                .copied()
+                .filter(|id| *id == active || !selected.contains(id))
+                .take(if layout == SplitLayout::Grid { 4 } else { 2 })
+                .collect();
+            if !selected.contains(&active) {
+                selected.insert(0, active);
+                selected.truncate(if layout == SplitLayout::Grid { 4 } else { 2 });
+            }
+        }
+        selected.truncate(if layout == SplitLayout::Grid { 4 } else { 2 });
+        if selected.len() < 2 {
+            self.status = "Select at least two tabs for split view".into();
+            cx.notify();
+            return;
+        }
+        for id in &selected {
+            if let Some(tab) = self.state.tab(*id) {
+                let url = tab.url.clone();
+                self.create_engine_tab(*id, &url);
+            }
+        }
         if self.state.split_tabs(selected, layout).is_some() {
+            self.split_selection.clear();
             self.status = "Split view enabled".into();
         }
         cx.notify();
@@ -495,34 +700,49 @@ impl BrowserView {
     }
 
     fn sidebar_visible(&self) -> bool {
-        !matches!(self.state.settings.compact, CompactMode::HideSidebar | CompactMode::HideBoth)
+        !matches!(
+            self.state.settings.compact,
+            CompactMode::HideSidebar | CompactMode::HideBoth
+        )
     }
 
     fn toolbar_visible(&self) -> bool {
-        !matches!(self.state.settings.compact, CompactMode::HideToolbar | CompactMode::HideBoth)
+        !matches!(
+            self.state.settings.compact,
+            CompactMode::HideToolbar | CompactMode::HideBoth
+        )
     }
 
     fn content_origin(&self) -> (f32, f32) {
-        let x = if self.sidebar_visible() && !self.state.settings.sidebar_right { SIDEBAR_WIDTH } else { 0.0 };
-        let y = if self.toolbar_visible() { TOOLBAR_HEIGHT } else { 0.0 } + if self.find_visible { FIND_HEIGHT } else { 0.0 };
+        let x = if self.sidebar_visible() && !self.state.settings.sidebar_right {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
+        let y = if self.toolbar_visible() {
+            TOOLBAR_HEIGHT
+        } else {
+            0.0
+        } + if self.find_visible { FIND_HEIGHT } else { 0.0 };
         (x, y)
     }
 
     fn content_rect(&self, viewport: gpui::Size<gpui::Pixels>) -> (f32, f32, f32, f32) {
         let (x, y) = self.content_origin();
-        let sidebar = if self.sidebar_visible() { SIDEBAR_WIDTH } else { 0.0 };
+        let sidebar = if self.sidebar_visible() {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         let width = (f32::from(viewport.width) - sidebar).max(1.0);
         let height = (f32::from(viewport.height) - y).max(1.0);
         (x, y, width, height)
     }
 
-    fn web_point(&self, position: gpui::Point<gpui::Pixels>) -> servo::WebViewPoint {
-        let (x, y) = self.content_origin();
-        servo::WebViewPoint::Page(euclid::Point2D::new((f32::from(position.x) - x).max(0.0), (f32::from(position.y) - y).max(0.0)))
-    }
-
     fn forward_key(&self, key: &gpui::Keystroke, down: bool) {
-        let Some(active) = self.state.active_tab else { return };
+        let Some(active) = self.state.active_tab else {
+            return;
+        };
         let key_text = key.key_char.as_deref().unwrap_or(&key.key);
         let mapped = match key.key.as_str() {
             "enter" => "Enter",
@@ -544,15 +764,29 @@ impl BrowserView {
         let key_value = if mapped.chars().count() == 1 {
             servo::Key::Character(mapped.into())
         } else {
-            mapped.parse::<servo::Key>().unwrap_or_else(|_| servo::Key::Character(mapped.into()))
+            mapped
+                .parse::<servo::Key>()
+                .unwrap_or_else(|_| servo::Key::Character(mapped.into()))
         };
         let mut modifiers = servo::Modifiers::empty();
-        if key.modifiers.control { modifiers |= servo::Modifiers::CONTROL; }
-        if key.modifiers.alt { modifiers |= servo::Modifiers::ALT; }
-        if key.modifiers.shift { modifiers |= servo::Modifiers::SHIFT; }
-        if key.modifiers.platform { modifiers |= servo::Modifiers::META; }
+        if key.modifiers.control {
+            modifiers |= servo::Modifiers::CONTROL;
+        }
+        if key.modifiers.alt {
+            modifiers |= servo::Modifiers::ALT;
+        }
+        if key.modifiers.shift {
+            modifiers |= servo::Modifiers::SHIFT;
+        }
+        if key.modifiers.platform {
+            modifiers |= servo::Modifiers::META;
+        }
         let event = servo::KeyboardEvent::new_without_event(
-            if down { servo::KeyState::Down } else { servo::KeyState::Up },
+            if down {
+                servo::KeyState::Down
+            } else {
+                servo::KeyState::Up
+            },
             key_value,
             servo::Code::Unidentified,
             servo::Location::Standard,
@@ -565,18 +799,127 @@ impl BrowserView {
         }
     }
 
-    fn resize_engine_content(&mut self, width: f32, height: f32, scale: f32) {
-        let physical = ((width * scale).round().max(1.0) as u32, (height * scale).round().max(1.0) as u32);
-        if self.content_size == physical {
-            return;
-        }
+    fn resize_engine_content(&mut self, width: f32, height: f32, panes: &[Pane], scale: f32) {
+        let physical = (
+            (width * scale).round().max(1.0) as u32,
+            (height * scale).round().max(1.0) as u32,
+        );
         self.content_size = physical;
+        let scale_key = (scale * 1000.0).round() as u32;
         if let Some(engine) = &self.engine {
-            for tab in &self.state.tabs {
-                engine.resize(tab.id, dpi::PhysicalSize::new(physical.0, physical.1));
-                engine.set_scale(tab.id, scale);
+            for pane in panes {
+                let size = (
+                    (pane.width * scale).round().max(1.0) as u32,
+                    (pane.height * scale).round().max(1.0) as u32,
+                );
+                let key = (size.0, size.1, scale_key);
+                if self.pane_sizes.get(&pane.tab) != Some(&key) {
+                    self.pane_sizes.insert(pane.tab, key);
+                    engine.resize(pane.tab, dpi::PhysicalSize::new(size.0, size.1));
+                    engine.set_scale(pane.tab, scale);
+                }
             }
         }
+    }
+
+    fn layout_panes(&self, width: f32, height: f32) -> Vec<Pane> {
+        let Some(active) = self.state.active_tab else {
+            return Vec::new();
+        };
+        let Some(group) = self.state.split_for_tab(active) else {
+            return vec![Pane {
+                tab: active,
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            }];
+        };
+        let tabs: Vec<_> = group
+            .tabs
+            .iter()
+            .copied()
+            .filter(|id| self.state.tab(*id).is_some())
+            .take(4)
+            .collect();
+        if tabs.len() < 2 {
+            return vec![Pane {
+                tab: active,
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            }];
+        }
+        let gap = 4.0;
+        let mut panes = Vec::new();
+        match group.layout {
+            SplitLayout::Horizontal => {
+                let each = (width - gap * (tabs.len() - 1) as f32) / tabs.len() as f32;
+                for (index, tab) in tabs.iter().enumerate() {
+                    panes.push(Pane {
+                        tab: *tab,
+                        x: index as f32 * (each + gap),
+                        y: 0.0,
+                        width: each.max(1.0),
+                        height,
+                    });
+                }
+            }
+            SplitLayout::Vertical => {
+                let each = (height - gap * (tabs.len() - 1) as f32) / tabs.len() as f32;
+                for (index, tab) in tabs.iter().enumerate() {
+                    panes.push(Pane {
+                        tab: *tab,
+                        x: 0.0,
+                        y: index as f32 * (each + gap),
+                        width,
+                        height: each.max(1.0),
+                    });
+                }
+            }
+            SplitLayout::Grid => {
+                let columns = if tabs.len() > 2 { 2 } else { 1 };
+                let rows = tabs.len().div_ceil(columns);
+                let cell_w = (width - gap * (columns - 1) as f32) / columns as f32;
+                let cell_h = (height - gap * (rows - 1) as f32) / rows as f32;
+                for (index, tab) in tabs.iter().enumerate() {
+                    let column = index % columns;
+                    let row = index / columns;
+                    panes.push(Pane {
+                        tab: *tab,
+                        x: column as f32 * (cell_w + gap),
+                        y: row as f32 * (cell_h + gap),
+                        width: cell_w.max(1.0),
+                        height: cell_h.max(1.0),
+                    });
+                }
+            }
+        }
+        panes
+    }
+
+    fn web_target(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+    ) -> Option<(TabId, servo::WebViewPoint)> {
+        let (origin_x, origin_y) = self.content_origin();
+        let x = f32::from(position.x) - origin_x;
+        let y = f32::from(position.y) - origin_y;
+        let pane = self
+            .panes
+            .iter()
+            .find(|pane| {
+                x >= pane.x && y >= pane.y && x < pane.x + pane.width && y < pane.y + pane.height
+            })
+            .or(self.panes.first())?;
+        Some((
+            pane.tab,
+            servo::WebViewPoint::Page(euclid::Point2D::new(
+                (x - pane.x).max(0.0),
+                (y - pane.y).max(0.0),
+            )),
+        ))
     }
 
     fn button(
@@ -596,7 +939,10 @@ impl BrowserView {
     fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let can_back = self.state.active_tab.is_some();
-        let loading = self.state.active_tab().is_some_and(|tab| matches!(tab.load, Some(LoadState::Loading)));
+        let loading = self
+            .state
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.load, Some(LoadState::Loading)));
         div()
             .h(px(TOOLBAR_HEIGHT))
             .w_full()
@@ -607,74 +953,140 @@ impl BrowserView {
             .bg(theme.colors.surface)
             .border_b_1()
             .border_color(theme.colors.border)
-            .child(Self::button("back", IconName::ArrowLeft, "Back", !can_back, {
-                cx.listener(|this, _, _, cx| {
-                    this.active_engine_call(|engine, id| { engine.go_back(id); });
-                    cx.notify();
-                })
-            }))
-            .child(Self::button("forward", IconName::ArrowRight, "Forward", false, {
-                cx.listener(|this, _, _, cx| {
-                    this.active_engine_call(|engine, id| { engine.go_forward(id); });
-                    cx.notify();
-                })
-            }))
-            .child(Self::button("reload-stop", if loading { IconName::X } else { IconName::RotateCw }, if loading { "Stop" } else { "Reload" }, false, {
-                cx.listener(move |this, _, _, cx| {
-                    if loading {
-                        this.active_engine_call(|engine, id| { engine.stop(id); });
-                    } else {
-                        this.active_engine_call(|engine, id| { engine.reload(id); });
-                    }
-                    cx.notify();
-                })
-            }))
+            .child(Self::button(
+                "back",
+                IconName::ArrowLeft,
+                "Back",
+                !can_back,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        this.active_engine_call(|engine, id| {
+                            engine.go_back(id);
+                        });
+                        cx.notify();
+                    })
+                },
+            ))
+            .child(Self::button(
+                "forward",
+                IconName::ArrowRight,
+                "Forward",
+                false,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        this.active_engine_call(|engine, id| {
+                            engine.go_forward(id);
+                        });
+                        cx.notify();
+                    })
+                },
+            ))
+            .child(Self::button(
+                "reload-stop",
+                if loading {
+                    IconName::X
+                } else {
+                    IconName::RotateCw
+                },
+                if loading { "Stop" } else { "Reload" },
+                false,
+                {
+                    cx.listener(move |this, _, _, cx| {
+                        if loading {
+                            this.active_engine_call(|engine, id| {
+                                engine.stop(id);
+                            });
+                        } else {
+                            this.active_engine_call(|engine, id| {
+                                engine.reload(id);
+                            });
+                        }
+                        cx.notify();
+                    })
+                },
+            ))
             .child(div().flex_1().child(Input::new(&self.address).clearable()))
-            .child(Self::button("bookmark", IconName::Star, "Bookmark", false, {
-                cx.listener(|this, _, _, cx| {
-                    if let Some(active) = this.state.active_tab {
-                        this.state.toggle_bookmark(active);
-                    }
-                    cx.notify();
-                })
-            }))
-            .child(Self::button("palette", IconName::Command, "Command palette", false, {
-                cx.listener(|this, _, window, cx| {
-                    this.show_palette = !this.show_palette;
-                    let focus = this.palette_input.read(cx).focus().clone();
-                    window.focus(&focus, cx);
-                    cx.notify();
-                })
-            }))
-            .child(Self::button("history", IconName::History, "History", false, {
-                cx.listener(|this, _, _, cx| {
-                    this.show_history = !this.show_history;
-                    this.show_downloads = false;
-                    this.show_bookmarks = false;
-                    cx.notify();
-                })
-            }))
-            .child(Self::button("downloads", IconName::Download, "Downloads", false, {
-                cx.listener(|this, _, _, cx| {
-                    this.show_downloads = !this.show_downloads;
-                    this.show_history = false;
-                    this.show_bookmarks = false;
-                    cx.notify();
-                })
-            }))
-            .child(Self::button("theme", IconName::Moon, "Toggle light/dark", false, {
-                cx.listener(|this, _, _, cx| this.toggle_theme(cx))
-            }))
-            .child(Self::button("settings", IconName::Settings, "Settings", false, {
-                cx.listener(|this, _, _, cx| {
-                    this.show_settings = !this.show_settings;
-                    cx.notify();
-                })
-            }))
+            .child(Self::button(
+                "bookmark",
+                IconName::Star,
+                "Bookmark",
+                false,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(active) = this.state.active_tab {
+                            this.state.toggle_bookmark(active);
+                        }
+                        cx.notify();
+                    })
+                },
+            ))
+            .child(Self::button(
+                "palette",
+                IconName::Command,
+                "Command palette",
+                false,
+                {
+                    cx.listener(|this, _, window, cx| {
+                        this.show_palette = !this.show_palette;
+                        let focus = this.palette_input.read(cx).focus().clone();
+                        window.focus(&focus, cx);
+                        cx.notify();
+                    })
+                },
+            ))
+            .child(Self::button(
+                "history",
+                IconName::History,
+                "History",
+                false,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        this.show_history = !this.show_history;
+                        this.show_downloads = false;
+                        this.show_bookmarks = false;
+                        cx.notify();
+                    })
+                },
+            ))
+            .child(Self::button(
+                "downloads",
+                IconName::Download,
+                "Downloads",
+                false,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        this.show_downloads = !this.show_downloads;
+                        this.show_history = false;
+                        this.show_bookmarks = false;
+                        cx.notify();
+                    })
+                },
+            ))
+            .child(Self::button(
+                "theme",
+                IconName::Moon,
+                "Toggle light/dark",
+                false,
+                { cx.listener(|this, _, _, cx| this.toggle_theme(cx)) },
+            ))
+            .child(Self::button(
+                "settings",
+                IconName::Settings,
+                "Settings",
+                false,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        this.show_settings = !this.show_settings;
+                        cx.notify();
+                    })
+                },
+            ))
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let sidebar_owner = cx.entity_id();
+        let accent = theme.colors.accent;
         let column = div()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
@@ -685,206 +1097,552 @@ impl BrowserView {
             .when(!self.state.settings.sidebar_right, |el| el.border_r_1())
             .when(self.state.settings.sidebar_right, |el| el.border_l_1())
             .child(
-                div().flex().items_center().justify_between().px_3().h(px(52.0))
-                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Zen"))
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .h(px(52.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Zen"),
+                    )
                     .child(Self::button("new-tab", IconName::Plus, "New tab", false, {
                         cx.listener(|this, _, _, cx| this.new_tab("about:blank", false, cx))
-                    }))
+                    })),
             )
             .child(
-                div().id("workspace-strip").px_2().pb_2().flex().gap_1().children(
-                    self.state.workspaces.iter().map(|workspace| {
-                        let active = workspace.id == self.state.active_workspace;
-                        div()
-                            .id(("workspace", uuid_key(&workspace.id.0)))
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .bg(if active { theme.colors.hover } else { gpui::transparent_black() })
-                            .border_1()
-                            .border_color(if active { theme.colors.accent } else { theme.colors.border })
-                            .child(format!("{} {}", workspace.icon, workspace.name))
-                            .on_mouse_down(MouseButton::Left, cx.listener({
-                                let id = workspace.id;
-                                move |this, _, _, cx| {
-                                    this.state.select_workspace(id);
-                                    if let Some(active) = this.state.active_tab {
-                                        this.select_tab(active, cx);
-                                    }
-                                    cx.notify();
-                                }
-                            }))
-                    }).collect::<Vec<_>>()
-                )
+                div()
+                    .id("workspace-strip")
+                    .px_2()
+                    .pb_2()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .children(
+                        self.state
+                            .workspaces
+                            .iter()
+                            .map(|workspace| {
+                                let active = workspace.id == self.state.active_workspace;
+                                div()
+                                    .id(("workspace", uuid_key(&workspace.id.0)))
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(if active {
+                                        theme.colors.hover
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .border_1()
+                                    .border_color(if active {
+                                        theme.colors.accent
+                                    } else {
+                                        theme.colors.border
+                                    })
+                                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                                        if drag.owner == sidebar_owner {
+                                            style.border_color(accent)
+                                        } else {
+                                            style
+                                        }
+                                    })
+                                    .on_drop(cx.listener({
+                                        let workspace_id = workspace.id;
+                                        move |this, drag: &BrowserTabDrag, _, cx| {
+                                            if drag.owner == sidebar_owner {
+                                                this.state
+                                                    .move_tab_to_workspace(drag.tab, workspace_id);
+                                                cx.notify();
+                                            }
+                                        }
+                                    }))
+                                    .child(format!("{} {}", workspace.icon, workspace.name))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener({
+                                            let id = workspace.id;
+                                            move |this, _, _, cx| {
+                                                this.state.select_workspace(id);
+                                                if let Some(active) = this.state.active_tab {
+                                                    this.select_tab(active, cx);
+                                                }
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .child(Self::button(
+                        "new-workspace",
+                        IconName::Plus,
+                        "New workspace",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                let colors =
+                                    ["#8b5cf6", "#0ea5e9", "#22c55e", "#f97316", "#ec4899"];
+                                let icons = ["◐", "◑", "◒", "◓", "◇"];
+                                let index = this.state.workspaces.len();
+                                this.state.add_workspace(
+                                    format!("Space {}", index + 1),
+                                    colors[index % colors.len()],
+                                    icons[index % icons.len()],
+                                );
+                                cx.notify();
+                            })
+                        },
+                    )),
             )
             .child(
-                div().flex_1().id("tab-list").overflow_scroll().px_2().pb_2().flex().flex_col().gap_1().children(
-                    self.state.ordered_workspace_tabs(self.state.active_workspace).into_iter().map(|tab| {
-                        let id = tab.id;
-                        let active = self.state.active_tab == Some(id);
-                        let title = tab.display_title().to_string();
-                        let url = tab.url.clone();
-                        let pinned = tab.pinned;
-                        let essential = tab.essential;
-                        let load = tab.load.clone();
-                        div()
-                            .id(("tab", uuid_key(&id.0)))
-                            .group("tab-row")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .rounded_lg()
-                            .px_2()
-                            .py(if pinned { px(1.) } else { px(2.) })
-                            .bg(if active { theme.colors.hover } else { gpui::transparent_black() })
-                            .hover(|el| el.bg(theme.colors.hover.opacity(0.65)))
-                            .border_1()
-                            .border_color(if active { theme.colors.border_strong } else { gpui::transparent_black() })
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                if event.modifiers.shift {
-                                    if this.split_selection.contains(&id) {
-                                        this.split_selection.retain(|item| *item != id);
-                                    } else if this.split_selection.len() < 4 {
-                                        this.split_selection.push(id);
-                                    }
-                                } else {
-                                    this.select_tab(id, cx);
+                div()
+                    .flex_1()
+                    .id("tab-list")
+                    .overflow_scroll()
+                    .px_2()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children({
+                        let owner = sidebar_owner;
+                        self.state
+                            .ordered_workspace_tabs(self.state.active_workspace)
+                            .into_iter()
+                            .map(|tab| {
+                                let id = tab.id;
+                                let active = self.state.active_tab == Some(id);
+                                let title = tab.display_title().to_string();
+                                let url = tab.url.clone();
+                                let pinned = tab.pinned;
+                                let essential = tab.essential;
+                                let load = tab.load.clone();
+                                div()
+                                    .id(("tab", uuid_key(&id.0)))
+                                    .group("tab-row")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .rounded_lg()
+                                    .px_2()
+                                    .py(if pinned { px(1.) } else { px(2.) })
+                                    .bg(if active {
+                                        theme.colors.hover
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .hover(|el| el.bg(theme.colors.hover.opacity(0.65)))
+                                    .border_1()
+                                    .border_color(if active {
+                                        theme.colors.border_strong
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .on_drag(BrowserTabDrag { owner, tab: id }, {
+                                        let ghost_title = title.clone();
+                                        move |_, _, _, cx| {
+                                            DragGhost::new(ghost_title.clone().into(), None, cx)
+                                        }
+                                    })
+                                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                                        if drag.owner == owner {
+                                            style.border_color(accent)
+                                        } else {
+                                            style
+                                        }
+                                    })
+                                    .on_drop(cx.listener(
+                                        move |this, drag: &BrowserTabDrag, _, cx| {
+                                            if drag.owner == owner && drag.tab != id {
+                                                this.state.move_tab_before(drag.tab, id);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            if event.modifiers.shift {
+                                                if this.split_selection.contains(&id) {
+                                                    this.split_selection.retain(|item| *item != id);
+                                                } else if this.split_selection.len() < 4 {
+                                                    this.split_selection.push(id);
+                                                }
+                                            } else {
+                                                this.select_tab(id, cx);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .size(px(16.))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .child(if essential {
+                                                "◆"
+                                            } else if pinned {
+                                                "●"
+                                            } else if matches!(load, Some(LoadState::Loading)) {
+                                                "…"
+                                            } else {
+                                                "○"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(title),
+                                            )
+                                            .when(!pinned, |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.colors.fg_muted)
+                                                        .whitespace_nowrap()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .child(url),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .invisible()
+                                            .group_hover("tab-row", |el| el.visible())
+                                            .child(Self::button(
+                                                ("close-tab", uuid_key(&id.0)),
+                                                IconName::X,
+                                                "Close tab",
+                                                false,
+                                                {
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.close_tab(id);
+                                                        cx.notify();
+                                                    })
+                                                },
+                                            )),
+                                    )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+            )
+            .child(
+                div()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(theme.colors.border)
+                    .flex()
+                    .gap_1()
+                    .child(Self::button(
+                        "pin",
+                        IconName::Pin,
+                        "Pin active tab",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(active) = this.state.active_tab {
+                                    this.state.toggle_pinned(active);
                                 }
                                 cx.notify();
-                            }))
-                            .child(
-                                div().size(px(16.)).flex_none().flex().items_center().justify_center().text_xs().child(
-                                    if essential { "◆" } else if pinned { "●" } else if matches!(load, Some(LoadState::Loading)) { "…" } else { "○" }
-                                )
-                            )
-                            .child(
-                                div().flex_1().min_w_0().flex().flex_col()
-                                    .child(div().text_sm().whitespace_nowrap().overflow_hidden().text_ellipsis().child(title))
-                                    .when(!pinned, |el| el.child(div().text_xs().text_color(theme.colors.fg_muted).whitespace_nowrap().overflow_hidden().text_ellipsis().child(url)))
-                            )
-                            .child(
-                                div().invisible().group_hover("tab-row", |el| el.visible()).child(
-                                    Self::button(("close-tab", uuid_key(&id.0)), IconName::X, "Close tab", false, {
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.close_tab(id);
-                                            cx.notify();
-                                        })
-                                    })
-                                )
-                            )
-                    }).collect::<Vec<_>>()
-                )
-            )
-            .child(
-                div().p_2().border_t_1().border_color(theme.colors.border).flex().gap_1()
-                    .child(Self::button("pin", IconName::Pin, "Pin active tab", false, {
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(active) = this.state.active_tab { this.state.toggle_pinned(active); }
-                            cx.notify();
-                        })
-                    }))
-                    .child(Self::button("split-h", IconName::Columns2, "Split horizontally", false, {
-                        cx.listener(|this, _, _, cx| this.split_active_with_recent(SplitLayout::Horizontal, cx))
-                    }))
-                    .child(Self::button("split-grid", IconName::LayoutGrid, "Grid split", false, {
-                        cx.listener(|this, _, _, cx| this.split_active_with_recent(SplitLayout::Grid, cx))
-                    }))
-                    .child(Self::button("compact", IconName::PanelLeft, "Compact mode", false, {
-                        cx.listener(|this, _, _, cx| this.toggle_compact(cx))
-                    }))
-                    .child(Self::button("bookmarks", IconName::BookOpen, "Bookmarks", false, {
-                        cx.listener(|this, _, _, cx| {
-                            this.show_bookmarks = !this.show_bookmarks;
-                            this.show_history = false;
-                            this.show_downloads = false;
-                            cx.notify();
-                        })
-                    }))
+                            })
+                        },
+                    ))
+                    .child(Self::button(
+                        "essential",
+                        IconName::Sparkles,
+                        "Essential tab",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(active) = this.state.active_tab {
+                                    this.state.toggle_essential(active);
+                                }
+                                cx.notify();
+                            })
+                        },
+                    ))
+                    .child(Self::button(
+                        "split-h",
+                        IconName::Columns2,
+                        "Split horizontally",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                this.split_active_with_recent(SplitLayout::Horizontal, cx)
+                            })
+                        },
+                    ))
+                    .child(Self::button(
+                        "split-v",
+                        IconName::Rows2,
+                        "Split vertically",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                this.split_active_with_recent(SplitLayout::Vertical, cx)
+                            })
+                        },
+                    ))
+                    .child(Self::button(
+                        "split-grid",
+                        IconName::LayoutGrid,
+                        "Grid split",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                this.split_active_with_recent(SplitLayout::Grid, cx)
+                            })
+                        },
+                    ))
+                    .child(Self::button(
+                        "compact",
+                        IconName::PanelLeft,
+                        "Compact mode",
+                        false,
+                        { cx.listener(|this, _, _, cx| this.toggle_compact(cx)) },
+                    ))
+                    .child(Self::button(
+                        "bookmarks",
+                        IconName::BookOpen,
+                        "Bookmarks",
+                        false,
+                        {
+                            cx.listener(|this, _, _, cx| {
+                                this.show_bookmarks = !this.show_bookmarks;
+                                this.show_history = false;
+                                this.show_downloads = false;
+                                cx.notify();
+                            })
+                        },
+                    )),
             );
         column
     }
 
-    fn render_web_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render_web_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (colors, font_family) = {
+            let theme = cx.theme();
+            (theme.colors.clone(), theme.font_family.clone())
+        };
         let viewport = window.viewport_size();
         let (_, _, width, height) = self.content_rect(viewport);
-        self.resize_engine_content(width, height, window.scale_factor());
+        let panes = self.layout_panes(width, height);
+        self.resize_engine_content(width, height, &panes, window.scale_factor());
+        self.panes = panes.clone();
         let active = self.state.active_tab;
-        let image = active.and_then(|id| self.frame_cache.get(&id).cloned());
-        let title = self.state.active_tab().map(|tab| tab.display_title().to_string()).unwrap_or_else(|| "No tab".into());
-        let load = self.state.active_tab().and_then(|tab| tab.load.clone());
         let engine_error = self.engine_error.clone();
+        let panes_empty = panes.is_empty();
+        let pane_elements: Vec<_> = panes
+            .iter()
+            .map(|pane| {
+                let image = self.frame_cache.get(&pane.tab).cloned();
+                let tab = self.state.tab(pane.tab);
+                let title = tab
+                    .map(|tab| tab.display_title().to_string())
+                    .unwrap_or_else(|| "Missing tab".into());
+                let load = tab.and_then(|tab| tab.load.clone());
+                let is_active = active == Some(pane.tab);
+                let body = if let Some(image) = image {
+                    div()
+                        .size_full()
+                        .child(
+                            img(ImageSource::Render(image))
+                                .id(("web-frame", uuid_key(&pane.tab.0)))
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Fill),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(match load {
+                                    Some(LoadState::Loading) => format!("Loading {title}"),
+                                    Some(LoadState::Failed(error)) => format!("Failed: {error}"),
+                                    Some(LoadState::Crashed(error)) => format!("Crashed: {error}"),
+                                    _ => engine_error
+                                        .clone()
+                                        .unwrap_or_else(|| format!("Open a page — {title}")),
+                                }),
+                        )
+                        .into_any_element()
+                };
+                div()
+                    .absolute()
+                    .left(px(pane.x))
+                    .top(px(pane.y))
+                    .w(px(pane.width))
+                    .h(px(pane.height))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(if is_active {
+                        colors.accent
+                    } else {
+                        colors.border
+                    })
+                    .bg(colors.surface)
+                    .child(body)
+                    .into_any_element()
+            })
+            .collect();
         div()
             .id("web-content")
+            .relative()
             .flex_1()
             .size_full()
-            .bg(theme.colors.bg)
+            .bg(colors.bg)
+            .font_family(font_family)
             .track_focus(&self.web_focus)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                window.focus(&this.web_focus.clone(), cx);
-                let point = this.web_point(event.position);
-                this.active_engine_call(|engine, id| {
-                    engine.input(id, servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                        servo::MouseButtonAction::Down,
-                        servo::MouseButton::Primary,
-                        point,
-                    )));
-                });
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, _| {
-                let point = this.web_point(event.position);
-                this.active_engine_call(|engine, id| {
-                    engine.input(id, servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                        servo::MouseButtonAction::Up,
-                        servo::MouseButton::Primary,
-                        point,
-                    )));
-                });
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, _, _| {
-                let point = this.web_point(event.position);
-                this.active_engine_call(|engine, id| {
-                    engine.input(id, servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                        servo::MouseButtonAction::Down,
-                        servo::MouseButton::Secondary,
-                        point,
-                    )));
-                });
-            }))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, event: &MouseUpEvent, _, _| {
-                let point = this.web_point(event.position);
-                this.active_engine_call(|engine, id| {
-                    engine.input(id, servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                        servo::MouseButtonAction::Up,
-                        servo::MouseButton::Secondary,
-                        point,
-                    )));
-                });
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.web_focus.clone(), cx);
+                    if let Some((target, point)) = this.web_target(event.position) {
+                        if this.state.active_tab != Some(target) {
+                            this.select_tab(target, cx);
+                        }
+                        if let Some(engine) = &this.engine {
+                            engine.input(
+                                target,
+                                servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                    servo::MouseButtonAction::Down,
+                                    servo::MouseButton::Primary,
+                                    point,
+                                )),
+                            );
+                        }
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    if let Some((target, point)) = this.web_target(event.position)
+                        && let Some(engine) = &this.engine
+                    {
+                        engine.input(
+                            target,
+                            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                servo::MouseButtonAction::Up,
+                                servo::MouseButton::Primary,
+                                point,
+                            )),
+                        );
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if let Some((target, point)) = this.web_target(event.position) {
+                        if this.state.active_tab != Some(target) {
+                            this.select_tab(target, cx);
+                        }
+                        if let Some(engine) = &this.engine {
+                            engine.input(
+                                target,
+                                servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                    servo::MouseButtonAction::Down,
+                                    servo::MouseButton::Secondary,
+                                    point,
+                                )),
+                            );
+                        }
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    if let Some((target, point)) = this.web_target(event.position)
+                        && let Some(engine) = &this.engine
+                    {
+                        engine.input(
+                            target,
+                            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                servo::MouseButtonAction::Up,
+                                servo::MouseButton::Secondary,
+                                point,
+                            )),
+                        );
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                let point = this.web_point(event.position);
-                this.active_engine_call(|engine, id| {
-                    engine.input(id, servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point)));
-                });
+                if let Some((target, point)) = this.web_target(event.position)
+                    && let Some(engine) = &this.engine
+                {
+                    engine.input(
+                        target,
+                        servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point)),
+                    );
+                }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
-                let point = this.web_point(event.position);
+                let Some((target, point)) = this.web_target(event.position) else {
+                    return;
+                };
                 let (x, y) = match event.delta {
-                    ScrollDelta::Pixels(delta) => (f32::from(delta.x) as f64, f32::from(delta.y) as f64),
+                    ScrollDelta::Pixels(delta) => {
+                        (f32::from(delta.x) as f64, f32::from(delta.y) as f64)
+                    }
                     ScrollDelta::Lines(delta) => (delta.x as f64 * 48.0, delta.y as f64 * 48.0),
                 };
                 let mut modifiers = servo::Modifiers::empty();
-                if event.modifiers.shift { modifiers |= servo::Modifiers::SHIFT; }
-                if event.modifiers.control { modifiers |= servo::Modifiers::CONTROL; }
-                if event.modifiers.alt { modifiers |= servo::Modifiers::ALT; }
-                this.active_engine_call(|engine, id| {
-                    engine.input(id, servo::InputEvent::Wheel(servo::WheelEvent::new(
-                        servo::WheelDelta { x, y, z: 0.0, mode: servo::WheelMode::DeltaPixel },
-                        point,
-                        modifiers,
-                    )));
-                });
+                if event.modifiers.shift {
+                    modifiers |= servo::Modifiers::SHIFT;
+                }
+                if event.modifiers.control {
+                    modifiers |= servo::Modifiers::CONTROL;
+                }
+                if event.modifiers.alt {
+                    modifiers |= servo::Modifiers::ALT;
+                }
+                if let Some(engine) = &this.engine {
+                    engine.input(
+                        target,
+                        servo::InputEvent::Wheel(servo::WheelEvent::new(
+                            servo::WheelDelta {
+                                x,
+                                y,
+                                z: 0.0,
+                                mode: servo::WheelMode::DeltaPixel,
+                            },
+                            point,
+                            modifiers,
+                        )),
+                    );
+                }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
                 this.forward_key(&event.keystroke, true);
@@ -892,24 +1650,22 @@ impl BrowserView {
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 this.forward_key(&event.keystroke, false);
             }))
-            .child(
-                if let Some(image) = image {
-                    div().size_full().child(img(ImageSource::Render(image.clone())).id("web-frame").size_full().object_fit(gpui::ObjectFit::Fill)).into_any_element()
-                } else {
-                    div().size_full().flex().items_center().justify_center().flex_col().gap_3().child(
-                        div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(
-                            engine_error.unwrap_or_else(|| match load {
-                                Some(LoadState::Loading) => format!("Loading {title}"),
-                                Some(LoadState::Failed(error)) => format!("Failed: {error}"),
-                                Some(LoadState::Crashed(error)) => format!("Crashed: {error}"),
-                                _ => format!("Open a page — {title}"),
-                            })
-                        )
-                    ).child(
-                        div().text_sm().text_color(theme.colors.fg_muted).child("Servo renders web content offscreen into this native GPUI view; first frame appears after navigation.")
-                    ).into_any_element()
-                }
-            )
+            .children(pane_elements)
+            .when(panes_empty, |el| {
+                el.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(colors.fg_muted)
+                                .child("No open tab"),
+                        ),
+                )
+            })
     }
 
     fn render_find_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -924,29 +1680,62 @@ impl BrowserView {
             .bg(theme.colors.surface)
             .border_b_1()
             .border_color(theme.colors.border)
-            .child(div().w(px(360.)).child(Input::new(&self.find_input).clearable()))
-            .child(div().text_sm().text_color(theme.colors.fg_muted).child(
-                self.find_matches.map_or("Type to search page text".into(), |count| format!("{count} matches (Servo highlight API unavailable)"))
+            .child(
+                div()
+                    .w(px(360.))
+                    .child(Input::new(&self.find_input).clearable()),
+            )
+            .child(
+                div().text_sm().text_color(theme.colors.fg_muted).child(
+                    self.find_matches
+                        .map_or("Type to search page text".into(), |count| {
+                            format!("{count} matches")
+                        }),
+                ),
+            )
+            .child(Self::button(
+                "close-find",
+                IconName::X,
+                "Close find",
+                false,
+                {
+                    cx.listener(|this, _, _, cx| {
+                        this.find_visible = false;
+                        cx.notify();
+                    })
+                },
             ))
-            .child(Self::button("close-find", IconName::X, "Close find", false, {
-                cx.listener(|this, _, _, cx| {
-                    this.find_visible = false;
-                    cx.notify();
-                })
-            }))
     }
 
     fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut rows: Vec<(String, String)> = Vec::new();
         let title = if self.show_history {
-            rows.extend(self.state.history.iter().rev().take(100).map(|entry| (entry.title.clone(), entry.url.clone())));
+            rows.extend(
+                self.state
+                    .history
+                    .iter()
+                    .rev()
+                    .take(100)
+                    .map(|entry| (entry.title.clone(), entry.url.clone())),
+            );
             "History"
         } else if self.show_downloads {
-            rows.extend(self.state.downloads.iter().rev().map(|download| (format!("{:?} — {} bytes", download.state, download.received), download.url.clone())));
+            rows.extend(self.state.downloads.iter().rev().map(|download| {
+                (
+                    format!("{:?} — {} bytes", download.state, download.received),
+                    download.url.clone(),
+                )
+            }));
             "Downloads"
         } else {
-            rows.extend(self.state.bookmarks.iter().rev().map(|bookmark| (bookmark.title.clone(), bookmark.url.clone())));
+            rows.extend(
+                self.state
+                    .bookmarks
+                    .iter()
+                    .rev()
+                    .map(|bookmark| (bookmark.title.clone(), bookmark.url.clone())),
+            );
             "Bookmarks"
         };
         div()
@@ -966,32 +1755,55 @@ impl BrowserView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().items_center().justify_between().child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title)).child(
-                Self::button("close-panel", IconName::X, "Close panel", false, cx.listener(|this, _, _, cx| {
-                    this.show_history = false;
-                    this.show_downloads = false;
-                    this.show_bookmarks = false;
-                    cx.notify();
-                }))
-            ))
-            .children(rows.into_iter().enumerate().map(|(index, (title, url))| {
+            .child(
                 div()
-                    .id(("panel-row", index))
-                    .p_2()
-                    .rounded_md()
-                    .hover(|el| el.bg(theme.colors.hover))
-                    .on_mouse_down(MouseButton::Left, cx.listener({
-                        let url = url.clone();
-                        move |this, _, _, cx| {
-                        this.navigate_active(&url, cx);
-                        this.show_history = false;
-                        this.show_downloads = false;
-                        this.show_bookmarks = false;
-                    }
-                    }))
-                    .child(div().text_sm().child(if title.is_empty() { url.clone() } else { title }))
-                    .child(div().text_xs().text_color(theme.colors.fg_muted).child(url))
-            }).collect::<Vec<_>>())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .child(Self::button(
+                        "close-panel",
+                        IconName::X,
+                        "Close panel",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_history = false;
+                            this.show_downloads = false;
+                            this.show_bookmarks = false;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, (title, url))| {
+                        div()
+                            .id(("panel-row", index))
+                            .p_2()
+                            .rounded_md()
+                            .hover(|el| el.bg(theme.colors.hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener({
+                                    let url = url.clone();
+                                    move |this, _, _, cx| {
+                                        this.navigate_active(&url, cx);
+                                        this.show_history = false;
+                                        this.show_downloads = false;
+                                        this.show_bookmarks = false;
+                                    }
+                                }),
+                            )
+                            .child(div().text_sm().child(if title.is_empty() {
+                                url.clone()
+                            } else {
+                                title
+                            }))
+                            .child(div().text_xs().text_color(theme.colors.fg_muted).child(url))
+                    })
+                    .collect::<Vec<_>>(),
+            )
     }
 
     fn render_palette(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1014,21 +1826,506 @@ impl BrowserView {
             .flex_col()
             .gap_2()
             .child(Input::new(&self.palette_input).clearable())
-            .children(results.into_iter().take(12).map(|tab| {
-                let id = tab.id;
+            .children(
+                results
+                    .into_iter()
+                    .take(12)
+                    .map(|tab| {
+                        let id = tab.id;
+                        div()
+                            .id(("palette-tab", uuid_key(&id.0)))
+                            .p_2()
+                            .rounded_md()
+                            .hover(|el| el.bg(theme.colors.hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.select_tab(id, cx);
+                                    this.show_palette = false;
+                                }),
+                            )
+                            .child(div().text_sm().child(tab.display_title().to_string()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.colors.fg_muted)
+                                    .child(tab.url.clone()),
+                            )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .child(div().text_xs().text_color(theme.colors.fg_muted).child(
+                "Enter selects the first result, or navigates/searches when no tab matches.",
+            ))
+    }
+
+    fn respond_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if let Some((_, feature, request)) = self.permission_request.take() {
+            if allow {
+                request.allow();
+                self.status = format!("Permission allowed: {feature}");
+            } else {
+                request.deny();
+                self.status = format!("Permission denied: {feature}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_permission(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let feature = self
+            .permission_request
+            .as_ref()
+            .map(|(_, feature, _)| feature.clone())
+            .unwrap_or_default();
+        let url = self
+            .permission_request
+            .as_ref()
+            .and_then(|(tab, _, _)| self.state.tab(*tab))
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        div()
+            .absolute()
+            .top(px(86.0))
+            .left_1_2()
+            .ml(px(-240.0))
+            .w(px(480.0))
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.overlay)
+            .shadow_lg()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
                 div()
-                    .id(("palette-tab", uuid_key(&id.0)))
-                    .p_2()
-                    .rounded_md()
-                    .hover(|el| el.bg(theme.colors.hover))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        this.select_tab(id, cx);
-                        this.show_palette = false;
-                    }))
-                    .child(div().text_sm().child(tab.display_title().to_string()))
-                    .child(div().text_xs().text_color(theme.colors.fg_muted).child(tab.url.clone()))
-            }).collect::<Vec<_>>())
-            .child(div().text_xs().text_color(theme.colors.fg_muted).child("Enter selects the first result, or navigates/searches when no tab matches."))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(format!("Allow {feature}?")),
+            )
+            .child(div().text_sm().text_color(theme.colors.fg_muted).child(url))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        ely_core::buttons::Button::new("permission-deny", "Deny").on_click(
+                            cx.listener(|this, _, _, cx| this.respond_permission(false, cx)),
+                        ),
+                    )
+                    .child(
+                        ely_core::buttons::Button::new("permission-allow", "Allow")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.respond_permission(true, cx)),
+                            ),
+                    ),
+            )
+    }
+
+    fn take_active_control(&mut self) -> Option<servo::EmbedderControl> {
+        let active = self.state.active_tab?;
+        let controls = self.embedder_controls.get_mut(&active)?;
+        if controls.is_empty() {
+            None
+        } else {
+            Some(controls.remove(0))
+        }
+    }
+
+    fn respond_simple_dialog(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        let Some(servo::EmbedderControl::SimpleDialog(dialog)) = self.take_active_control() else {
+            return;
+        };
+        match dialog {
+            servo::SimpleDialog::Alert(dialog) => dialog.confirm(),
+            servo::SimpleDialog::Confirm(dialog) => {
+                if confirm {
+                    dialog.confirm()
+                } else {
+                    dialog.dismiss()
+                }
+            }
+            servo::SimpleDialog::Prompt(mut dialog) => {
+                if confirm {
+                    let value = self.prompt_input.read(cx).text().to_string();
+                    dialog.set_current_value(&value);
+                    dialog.confirm();
+                } else {
+                    dialog.dismiss();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn dismiss_active_control(&mut self, cx: &mut Context<Self>) {
+        if let Some(control) = self.take_active_control() {
+            match control {
+                servo::EmbedderControl::ContextMenu(menu) => menu.dismiss(),
+                servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Confirm(dialog)) => {
+                    dialog.dismiss()
+                }
+                servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Prompt(dialog)) => {
+                    dialog.dismiss()
+                }
+                servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Alert(dialog)) => {
+                    dialog.confirm()
+                }
+                servo::EmbedderControl::FilePicker(picker) => picker.dismiss(),
+                servo::EmbedderControl::SelectElement(select) => select.submit(),
+                servo::EmbedderControl::ColorPicker(picker) => picker.submit(),
+                servo::EmbedderControl::InputMethod(_) | servo::EmbedderControl::Tooltip(_) => {}
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let active = self.state.active_tab;
+        let control = active.and_then(|active| self.embedder_controls.get(&active)?.first());
+        let content = match control {
+            Some(servo::EmbedderControl::ContextMenu(menu)) => {
+                let rows: Vec<_> = menu
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| match item {
+                        servo::ContextMenuItem::Item {
+                            label,
+                            action,
+                            enabled,
+                        } => {
+                            let label = label.clone();
+                            let action = *action;
+                            let enabled = *enabled;
+                            Some(
+                                div()
+                                    .id(("context-menu-item", index))
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .when(!enabled, |el| el.opacity(0.45))
+                                    .hover(|el| el.bg(colors.hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            if enabled
+                                                && let Some(servo::EmbedderControl::ContextMenu(
+                                                    menu,
+                                                )) = this.take_active_control()
+                                            {
+                                                menu.select(action);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(label)
+                                    .into_any_element(),
+                            )
+                        }
+                        servo::ContextMenuItem::Separator => {
+                            Some(div().h(px(1.0)).bg(colors.border).into_any_element())
+                        }
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .py_1()
+                    .children(rows)
+                    .into_any_element()
+            }
+            Some(servo::EmbedderControl::SimpleDialog(dialog)) => {
+                let (title, message, prompt, cancel) = match dialog {
+                    servo::SimpleDialog::Alert(dialog) => {
+                        ("Web page alert", dialog.message().to_string(), false, false)
+                    }
+                    servo::SimpleDialog::Confirm(dialog) => (
+                        "Web page confirm",
+                        dialog.message().to_string(),
+                        false,
+                        true,
+                    ),
+                    servo::SimpleDialog::Prompt(dialog) => {
+                        ("Web page prompt", dialog.message().to_string(), true, true)
+                    }
+                };
+                div()
+                    .w(px(430.0))
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_sm().child(message))
+                    .when(prompt, |el| el.child(Input::new(&self.prompt_input)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .when(cancel, |el| {
+                                el.child(
+                                    ely_core::buttons::Button::new("dialog-cancel", "Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.respond_simple_dialog(false, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                ely_core::buttons::Button::new("dialog-ok", "OK")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.respond_simple_dialog(true, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Some(servo::EmbedderControl::SelectElement(select)) => {
+                let mut rows = Vec::new();
+                fn add_option_rows(
+                    rows: &mut Vec<gpui::AnyElement>,
+                    options: &[servo::SelectElementOptionOrOptgroup],
+                    theme_colors: ely_core::theme::Palette,
+                    cx: &mut Context<BrowserView>,
+                ) {
+                    for option in options {
+                        match option {
+                            servo::SelectElementOptionOrOptgroup::Option(option) => {
+                                let id = option.id;
+                                let label = option.label.clone();
+                                let disabled = option.is_disabled;
+                                rows.push(
+                                    div()
+                                        .id(("select-option", id))
+                                        .px_3()
+                                        .py_2()
+                                        .text_sm()
+                                        .when(disabled, |el| el.opacity(0.45))
+                                        .hover(|el| el.bg(theme_colors.hover))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                if !disabled
+                                                    && let Some(
+                                                        servo::EmbedderControl::SelectElement(
+                                                            mut select,
+                                                        ),
+                                                    ) = this.take_active_control()
+                                                {
+                                                    select.select(vec![id]);
+                                                    select.submit();
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(label)
+                                        .into_any_element(),
+                                );
+                            }
+                            servo::SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                                rows.push(
+                                    div()
+                                        .px_3()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(theme_colors.fg_muted)
+                                        .child(label.clone())
+                                        .into_any_element(),
+                                );
+                                let nested: Vec<_> = options
+                                    .iter()
+                                    .cloned()
+                                    .map(servo::SelectElementOptionOrOptgroup::Option)
+                                    .collect();
+                                add_option_rows(rows, &nested, theme_colors.clone(), cx);
+                            }
+                        }
+                    }
+                }
+                add_option_rows(&mut rows, select.options(), colors.clone(), cx);
+                div()
+                    .w(px(360.0))
+                    .flex()
+                    .flex_col()
+                    .py_1()
+                    .children(rows)
+                    .into_any_element()
+            }
+            Some(servo::EmbedderControl::ColorPicker(picker)) => {
+                let current = picker.current_color();
+                div()
+                    .w(px(360.0))
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Choose color"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.fg_muted)
+                            .child(current.map_or("No initial color".into(), |color| {
+                                format!(
+                                    "Current: #{:02x}{:02x}{:02x}",
+                                    color.red, color.green, color.blue
+                                )
+                            })),
+                    )
+                    .child(
+                        div().flex().gap_2().children(
+                            [
+                                (
+                                    "Black",
+                                    servo::RgbColor {
+                                        red: 0,
+                                        green: 0,
+                                        blue: 0,
+                                    },
+                                ),
+                                (
+                                    "Red",
+                                    servo::RgbColor {
+                                        red: 220,
+                                        green: 32,
+                                        blue: 32,
+                                    },
+                                ),
+                                (
+                                    "Green",
+                                    servo::RgbColor {
+                                        red: 32,
+                                        green: 150,
+                                        blue: 64,
+                                    },
+                                ),
+                                (
+                                    "Blue",
+                                    servo::RgbColor {
+                                        red: 48,
+                                        green: 96,
+                                        blue: 220,
+                                    },
+                                ),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (label, color))| {
+                                div()
+                                    .id(("color-choice", index))
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .text_sm()
+                                    .hover(|el| el.bg(colors.hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(servo::EmbedderControl::ColorPicker(
+                                                mut picker,
+                                            )) = this.take_active_control()
+                                            {
+                                                picker.select(Some(color));
+                                                picker.submit();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(label)
+                                    .into_any_element()
+                            })
+                            .collect::<Vec<_>>(),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            Some(servo::EmbedderControl::FilePicker(picker)) => div()
+                .w(px(430.0))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Choose file"),
+                )
+                .child(div().text_sm().text_color(colors.fg_muted).child(format!(
+                    "{} selection requested by web content",
+                    if picker.select_directory() {
+                        "Directory"
+                    } else {
+                        "File"
+                    }
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            ely_core::buttons::Button::new("file-cancel", "Cancel").on_click(
+                                cx.listener(|this, _, _, cx| this.dismiss_active_control(cx)),
+                            ),
+                        )
+                        .child(
+                            ely_core::buttons::Button::new("file-open", "Open file picker")
+                                .variant(ButtonVariant::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let Some(servo::EmbedderControl::FilePicker(mut picker)) =
+                                        this.take_active_control()
+                                    else {
+                                        return;
+                                    };
+                                    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                        files: !picker.select_directory(),
+                                        directories: picker.select_directory(),
+                                        multiple: picker.allow_select_multiple(),
+                                        prompt: Some("Choose file for web page".into()),
+                                    });
+                                    cx.spawn(async move |_, _| match receiver.await {
+                                        Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                                            picker.select(&paths);
+                                            picker.submit();
+                                        }
+                                        _ => picker.dismiss(),
+                                    })
+                                    .detach();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+            Some(servo::EmbedderControl::InputMethod(_))
+            | Some(servo::EmbedderControl::Tooltip(_))
+            | None => div().into_any_element(),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.overlay)
+                    .shadow_lg()
+                    .child(content),
+            )
     }
 
     fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1056,8 +2353,8 @@ impl BrowserView {
             ))
             .child(div().text_sm().child(format!("Theme: {:?}; compact: {:?}", settings.theme, settings.compact)))
             .child(div().text_sm().child(format!("Search engine: {}", settings.search_engine)))
-            .child(div().text_sm().child("Permissions camera/microphone/geolocation/notifications are Ask in state, but Servo 0.9 currently receives deny-by-default until an approval UI is implemented."))
-            .child(div().text_sm().text_color(theme.colors.warning).child("Experimental engine security: multiprocess/sandbox are requested; browser security is not production-certified."))
+            .child(div().text_sm().child("Permissions camera/microphone/geolocation/notifications are Ask in state; approval UI is still being implemented, so requests currently deny by default."))
+            .child(div().text_sm().text_color(theme.colors.warning).child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and currently unstable here. Not production-certified."))
             .child(div().flex().gap_2().children([
                 ely_core::buttons::Button::new("clear-data", "Clear data").on_click(cx.listener(|this, _, _, cx| {
                     if let Err(error) = this.profile.clear_profile_data() {
@@ -1101,9 +2398,13 @@ impl Render for BrowserView {
             .flex_row()
             .flex_1()
             .min_h_0()
-            .when(sidebar_visible && !sidebar_right, |el| el.child(self.render_sidebar(cx)))
+            .when(sidebar_visible && !sidebar_right, |el| {
+                el.child(self.render_sidebar(cx))
+            })
             .child(self.render_web_content(window, cx))
-            .when(sidebar_visible && sidebar_right, |el| el.child(self.render_sidebar(cx)));
+            .when(sidebar_visible && sidebar_right, |el| {
+                el.child(self.render_sidebar(cx))
+            });
         div()
             .size_full()
             .flex()
@@ -1113,27 +2414,41 @@ impl Render for BrowserView {
             .font_family(font_family)
             .key_context("ZenBrowser")
             .track_focus(&self.web_focus)
-            .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab("about:blank", false, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewTab, _, cx| this.new_tab("about:blank", false, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                if let Some(active) = this.state.active_tab { this.close_tab(active); }
+                if let Some(active) = this.state.active_tab {
+                    this.close_tab(active);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, _, cx| this.reopen_tab(cx)))
-            .on_action(cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Reload, _, cx| {
-                this.active_engine_call(|engine, id| { engine.reload(id); });
+                this.active_engine_call(|engine, id| {
+                    engine.reload(id);
+                });
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Stop, _, cx| {
-                this.active_engine_call(|engine, id| { engine.stop(id); });
+                this.active_engine_call(|engine, id| {
+                    engine.stop(id);
+                });
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
-                this.active_engine_call(|engine, id| { engine.go_back(id); });
+                this.active_engine_call(|engine, id| {
+                    engine.go_back(id);
+                });
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                this.active_engine_call(|engine, id| { engine.go_forward(id); });
+                this.active_engine_call(|engine, id| {
+                    engine.go_forward(id);
+                });
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
@@ -1149,7 +2464,9 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &ToggleCompact, _, cx| this.toggle_compact(cx)))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
-                if let Some(active) = this.state.active_tab { this.state.toggle_bookmark(active); }
+                if let Some(active) = this.state.active_tab {
+                    this.state.toggle_bookmark(active);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| {
@@ -1173,19 +2490,47 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(0.1, false, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-0.1, false, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0.0, true, cx)))
-            .on_action(cx.listener(|this, _: &SplitHorizontal, _, cx| this.split_active_with_recent(SplitLayout::Horizontal, cx)))
-            .on_action(cx.listener(|this, _: &SplitVertical, _, cx| this.split_active_with_recent(SplitLayout::Vertical, cx)))
-            .on_action(cx.listener(|this, _: &SplitGrid, _, cx| this.split_active_with_recent(SplitLayout::Grid, cx)))
+            .on_action(cx.listener(|this, _: &SplitHorizontal, _, cx| {
+                this.split_active_with_recent(SplitLayout::Horizontal, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitVertical, _, cx| {
+                this.split_active_with_recent(SplitLayout::Vertical, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitGrid, _, cx| {
+                this.split_active_with_recent(SplitLayout::Grid, cx)
+            }))
             .on_action(cx.listener(|this, _: &Unsplit, _, cx| this.unsplit_active(cx)))
             .when(toolbar_visible, |el| el.child(self.render_toolbar(cx)))
             .when(self.find_visible, |el| el.child(self.render_find_bar(cx)))
             .child(content)
             .child(
-                div().h(px(22.)).w_full().px_2().flex().items_center().text_xs().text_color(colors.fg_muted).bg(colors.surface).child(self.status.clone())
+                div()
+                    .h(px(22.))
+                    .w_full()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(colors.fg_muted)
+                    .bg(colors.surface)
+                    .child(self.status.clone()),
             )
-            .when(self.show_history || self.show_downloads || self.show_bookmarks, |el| el.child(self.render_panel(cx)))
+            .when(
+                self.show_history || self.show_downloads || self.show_bookmarks,
+                |el| el.child(self.render_panel(cx)),
+            )
             .when(self.show_palette, |el| el.child(self.render_palette(cx)))
             .when(self.show_settings, |el| el.child(self.render_settings(cx)))
+            .when(self.permission_request.is_some(), |el| {
+                el.child(self.render_permission(cx))
+            })
+            .when(
+                self.state
+                    .active_tab
+                    .and_then(|active| self.embedder_controls.get(&active))
+                    .is_some_and(|controls| !controls.is_empty()),
+                |el| el.child(self.render_controls(cx)),
+            )
     }
 }
 
@@ -1197,8 +2542,12 @@ fn render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(rgba.width(), rgba.height(), rgba.into_raw())
-        .unwrap_or_else(|| image::ImageBuffer::new(1, 1));
+    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+        rgba.width(),
+        rgba.height(),
+        rgba.into_raw(),
+    )
+    .unwrap_or_else(|| image::ImageBuffer::new(1, 1));
     Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buffer), 1)))
 }
 
@@ -1232,6 +2581,9 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-pub fn wake_channel() -> (futures::channel::mpsc::UnboundedSender<()>, UnboundedReceiver<()>) {
+pub fn wake_channel() -> (
+    futures::channel::mpsc::UnboundedSender<()>,
+    UnboundedReceiver<()>,
+) {
     unbounded()
 }

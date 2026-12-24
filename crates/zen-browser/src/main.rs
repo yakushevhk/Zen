@@ -1,5 +1,8 @@
 use anyhow::{Context as _, Result};
-use gpui::{App, AppContext, TaskExt, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, px, size,
+};
 use zen_profiles::Profile;
 use zen_state::BrowserState;
 use zen_ui::{BrowserView, bind_keys};
@@ -17,18 +20,34 @@ fn main() -> Result<()> {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let private = args.iter().any(|arg| arg == "--private");
-    let initial_url = args.iter().skip(1).find(|arg| !arg.starts_with('-')).cloned();
-    let profile = if private { Profile::private()? } else { Profile::open("default")? };
+    let initial_url = args
+        .iter()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        .cloned();
+    let profile = if private {
+        Profile::private()?
+    } else {
+        Profile::open("default")?
+    };
     let crashed = profile.mark_started().unwrap_or(false);
-    let mut state = if !private { profile.load_session()?.unwrap_or_default() } else { BrowserState::default() };
-    if !state.settings.restore_session || crashed {
+    let mut state = if !private {
+        profile.load_session()?.unwrap_or_default()
+    } else {
+        BrowserState::default()
+    };
+    let _previous_crash = crashed;
+    if !state.settings.restore_session {
         state.tabs.clear();
         state.active_tab = None;
     }
     if let Some(url) = initial_url {
         state.tabs.clear();
         state.active_tab = None;
-        state.new_tab(zen_state::normalize_url_or_search(&url, &state.settings.search_engine), private);
+        state.new_tab(
+            zen_state::normalize_url_or_search(&url, &state.settings.search_engine),
+            private,
+        );
     }
 
     gpui_platform::application()
@@ -46,7 +65,11 @@ fn main() -> Result<()> {
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(move |_: &NewWindow, cx| {
-                let profile = if private { Profile::private() } else { Profile::open("default") };
+                let profile = if private {
+                    Profile::private()
+                } else {
+                    Profile::open("default")
+                };
                 match profile {
                     Ok(profile) => open_window(profile, BrowserState::default(), private, cx),
                     Err(error) => log::error!("failed to open additional window: {error:#}"),
@@ -89,7 +112,11 @@ fn open_window(profile: Profile, state: BrowserState, private: bool, cx: &mut Ap
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some(if private { "Zen Private".into() } else { "Zen".into() }),
+                title: Some(if private {
+                    "Zen Private".into()
+                } else {
+                    "Zen".into()
+                }),
                 appears_transparent: true,
                 ..Default::default()
             }),

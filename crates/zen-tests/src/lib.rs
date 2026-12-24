@@ -60,8 +60,12 @@ mod tests {
             engine.spin();
             for event in shared.drain_events() {
                 match event {
-                    EngineEvent::LoadChanged { status, .. } => complete |= matches!(status, zen_engine::EngineLoadStatus::Complete),
-                    EngineEvent::TitleChanged { title, .. } => title_ok |= title.as_deref() == Some("Servo integration OK"),
+                    EngineEvent::LoadChanged { status, .. } => {
+                        complete |= matches!(status, zen_engine::EngineLoadStatus::Complete)
+                    }
+                    EngineEvent::TitleChanged { title, .. } => {
+                        title_ok |= title.as_deref() == Some("Servo integration OK")
+                    }
                     EngineEvent::Crashed { reason, .. } => panic!("engine crashed: {reason}"),
                     _ => {}
                 }
@@ -70,10 +74,21 @@ mod tests {
         }
         assert!(complete, "page did not reach LoadStatus::Complete");
         assert!(title_ok, "JavaScript did not update the document title");
-        let frame = shared.frame(tab).expect("no compositor frame was read back");
-        assert!(frame.width() >= 700 && frame.height() >= 500, "unexpected frame size {}x{}", frame.width(), frame.height());
-        assert!(frame.pixels().any(|pixel| pixel.0[..3] != [0, 0, 0]), "frame is entirely black");
+        let frame = shared
+            .frame(tab)
+            .expect("no compositor frame was read back");
+        assert!(
+            frame.width() >= 700 && frame.height() >= 500,
+            "unexpected frame size {}x{}",
+            frame.width(),
+            frame.height()
+        );
+        assert!(
+            frame.pixels().any(|pixel| pixel.0[..3] != [0, 0, 0]),
+            "frame is entirely black"
+        );
         engine.close_tab(tab);
+        drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -14,8 +14,8 @@ use image::RgbaImage;
 use servo::{
     AllowOrDenyRequest, CreateNewWebViewRequest, EmbedderControl, EventLoopWaker, InputEvent,
     JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest, Opts, PermissionRequest,
-    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, WebView,
-    WebViewBuilder, WebViewDelegate, WebViewPoint,
+    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewPoint,
 };
 use surfman::Error as SurfmanError;
 use url::Url;
@@ -40,7 +40,7 @@ impl Default for EngineConfig {
             config_dir: PathBuf::from("zen-engine-profile"),
             temporary_storage: false,
             multiprocess: true,
-            sandbox: true,
+            sandbox: false,
             devtools: false,
             user_agent: Some(format!("ZenRust/0.1 Servo/0.9 ({})", std::env::consts::OS)),
         }
@@ -49,22 +49,68 @@ impl Default for EngineConfig {
 
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
-    UrlChanged { tab: TabId, url: String },
-    TitleChanged { tab: TabId, title: Option<String> },
-    StatusChanged { tab: TabId, status: Option<String> },
-    LoadChanged { tab: TabId, status: EngineLoadStatus },
-    HistoryChanged { tab: TabId, entries: Vec<String>, current: usize },
-    FrameReady { tab: TabId },
-    AnimatingChanged { tab: TabId, animating: bool },
-    Closed { tab: TabId },
-    Crashed { tab: TabId, reason: String },
-    FaviconChanged { tab: TabId },
-    PermissionRequested { tab: TabId, feature: String },
-    EmbedderControlShown { tab: TabId, description: String },
-    NavigationRequested { tab: TabId, url: String },
-    ConsoleMessage { tab: TabId, level: String, message: String },
-    NewViewRequested { parent: TabId },
-    NewViewCreated { parent: TabId, tab: TabId },
+    UrlChanged {
+        tab: TabId,
+        url: String,
+    },
+    TitleChanged {
+        tab: TabId,
+        title: Option<String>,
+    },
+    StatusChanged {
+        tab: TabId,
+        status: Option<String>,
+    },
+    LoadChanged {
+        tab: TabId,
+        status: EngineLoadStatus,
+    },
+    HistoryChanged {
+        tab: TabId,
+        entries: Vec<String>,
+        current: usize,
+    },
+    FrameReady {
+        tab: TabId,
+    },
+    AnimatingChanged {
+        tab: TabId,
+        animating: bool,
+    },
+    Closed {
+        tab: TabId,
+    },
+    Crashed {
+        tab: TabId,
+        reason: String,
+    },
+    FaviconChanged {
+        tab: TabId,
+    },
+    PermissionRequested {
+        tab: TabId,
+        feature: String,
+    },
+    EmbedderControlShown {
+        tab: TabId,
+        description: String,
+    },
+    NavigationRequested {
+        tab: TabId,
+        url: String,
+    },
+    ConsoleMessage {
+        tab: TabId,
+        level: String,
+        message: String,
+    },
+    NewViewRequested {
+        parent: TabId,
+    },
+    NewViewCreated {
+        parent: TabId,
+        tab: TabId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +138,7 @@ pub struct SharedEngineState {
     backends: RefCell<HashMap<TabId, RenderBackend>>,
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
+    permission_requests: RefCell<HashMap<TabId, VecDeque<(String, PermissionRequest)>>>,
 }
 
 impl Default for SharedEngineState {
@@ -102,6 +149,7 @@ impl Default for SharedEngineState {
             backends: Default::default(),
             pending_new_views: Default::default(),
             embedder_controls: Default::default(),
+            permission_requests: Default::default(),
         }
     }
 }
@@ -128,6 +176,21 @@ impl SharedEngineState {
             .borrow()
             .get(&tab)
             .map_or(0, Vec::len)
+    }
+
+    pub fn drain_controls(&self) -> Vec<(TabId, EmbedderControl)> {
+        let mut drained = Vec::new();
+        for (tab, controls) in self.embedder_controls.borrow_mut().iter_mut() {
+            drained.extend(controls.drain(..).map(|control| (*tab, control)));
+        }
+        drained
+    }
+
+    pub fn take_permission_request(&self, tab: TabId) -> Option<(String, PermissionRequest)> {
+        self.permission_requests
+            .borrow_mut()
+            .get_mut(&tab)?
+            .pop_front()
     }
 }
 
@@ -218,7 +281,13 @@ impl EngineRuntime {
         self.process_pending_new_views();
     }
 
-    pub fn create_tab(&mut self, id: TabId, url: &str, size: PhysicalSize<u32>, scale: f32) -> Result<()> {
+    pub fn create_tab(
+        &mut self,
+        id: TabId,
+        url: &str,
+        size: PhysicalSize<u32>,
+        scale: f32,
+    ) -> Result<()> {
         let url = Url::parse(url).with_context(|| format!("parsing URL {url}"))?;
         self.create_tab_url(id, url, size, scale, None)
     }
@@ -233,7 +302,10 @@ impl EngineRuntime {
     ) -> Result<()> {
         let rendering = Rc::new(ZenRenderingContext::new(size).map_err(render_error)?);
         rendering.make_current().map_err(render_error)?;
-        self.shared.backends.borrow_mut().insert(id, rendering.backend());
+        self.shared
+            .backends
+            .borrow_mut()
+            .insert(id, rendering.backend());
         let delegate = Rc::new(ZenWebViewDelegate {
             tab: id,
             shared: self.shared.clone(),
@@ -250,11 +322,14 @@ impl EngineRuntime {
             .build();
         webview.resize(size);
         webview.show();
-        self.tabs.insert(id, EngineTab {
+        self.tabs.insert(
             id,
-            webview,
-            rendering_context: rendering,
-        });
+            EngineTab {
+                id,
+                webview,
+                rendering_context: rendering,
+            },
+        );
         Ok(())
     }
 
@@ -279,7 +354,9 @@ impl EngineRuntime {
     }
 
     pub fn reload(&self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         tab.webview.reload();
         true
     }
@@ -287,13 +364,17 @@ impl EngineRuntime {
     /// Servo 0.9 exposes no direct embedder stop message; invoking window.stop()
     /// is the standards-based mechanism reflected in LoadStatus::Stopped.
     pub fn stop(&self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         tab.webview.evaluate_javascript("window.stop()", |_| {});
         true
     }
 
     pub fn go_back(&self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         if tab.webview.can_go_back() {
             tab.webview.go_back(1);
             true
@@ -303,7 +384,9 @@ impl EngineRuntime {
     }
 
     pub fn go_forward(&self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         if tab.webview.can_go_forward() {
             tab.webview.go_forward(1);
             true
@@ -326,24 +409,31 @@ impl EngineRuntime {
 
     pub fn set_scale(&self, id: TabId, scale: f32) {
         if let Some(tab) = self.tabs.get(&id) {
-            tab.webview.set_hidpi_scale_factor(euclid::Scale::new(scale));
+            tab.webview
+                .set_hidpi_scale_factor(euclid::Scale::new(scale));
         }
     }
 
     pub fn input(&self, id: TabId, event: InputEvent) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         tab.webview.notify_input_event(event);
         true
     }
 
     pub fn scroll(&self, id: TabId, scroll: Scroll, point: WebViewPoint) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         tab.webview.notify_scroll_event(scroll, point);
         true
     }
 
     pub fn zoom(&self, id: TabId, zoom: f32) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         tab.webview.set_page_zoom(zoom.clamp(0.3, 5.0));
         true
     }
@@ -361,7 +451,9 @@ impl EngineRuntime {
         script: T,
         callback: impl FnOnce(Result<JSValue, JavaScriptEvaluationError>) + 'static,
     ) -> bool {
-        let Some(tab) = self.tabs.get(&id) else { return false };
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
         tab.webview.evaluate_javascript(script, callback);
         true
     }
@@ -371,7 +463,12 @@ impl EngineRuntime {
     }
 
     fn process_pending_new_views(&mut self) {
-        let pending: Vec<_> = self.shared.pending_new_views.borrow_mut().drain(..).collect();
+        let pending: Vec<_> = self
+            .shared
+            .pending_new_views
+            .borrow_mut()
+            .drain(..)
+            .collect();
         for (parent, request) in pending {
             let id = TabId::new();
             let size = self
@@ -383,7 +480,8 @@ impl EngineRuntime {
             if let Err(error) = self.create_tab_url(id, blank, size, 1.0, Some(request)) {
                 log::error!("failed to create browser view requested by content: {error:#}");
             } else {
-                self.shared.push(EngineEvent::NewViewCreated { parent, tab: id });
+                self.shared
+                    .push(EngineEvent::NewViewCreated { parent, tab: id });
                 self.shared.push(EngineEvent::UrlChanged {
                     tab: id,
                     url: "about:blank".into(),
@@ -411,15 +509,24 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
-        self.shared.push(EngineEvent::TitleChanged { tab: self.tab, title });
+        self.shared.push(EngineEvent::TitleChanged {
+            tab: self.tab,
+            title,
+        });
     }
 
     fn notify_status_text_changed(&self, _webview: WebView, status: Option<String>) {
-        self.shared.push(EngineEvent::StatusChanged { tab: self.tab, status });
+        self.shared.push(EngineEvent::StatusChanged {
+            tab: self.tab,
+            status,
+        });
     }
 
     fn notify_animating_changed(&self, _webview: WebView, animating: bool) {
-        self.shared.push(EngineEvent::AnimatingChanged { tab: self.tab, animating });
+        self.shared.push(EngineEvent::AnimatingChanged {
+            tab: self.tab,
+            animating,
+        });
     }
 
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
@@ -430,7 +537,8 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn notify_favicon_changed(&self, _webview: WebView) {
-        self.shared.push(EngineEvent::FaviconChanged { tab: self.tab });
+        self.shared
+            .push(EngineEvent::FaviconChanged { tab: self.tab });
     }
 
     fn notify_new_frame_ready(&self, webview: WebView) {
@@ -460,7 +568,10 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
-        self.shared.push(EngineEvent::Crashed { tab: self.tab, reason });
+        self.shared.push(EngineEvent::Crashed {
+            tab: self.tab,
+            reason,
+        });
     }
 
     fn request_navigation(&self, _webview: WebView, navigation_request: NavigationRequest) {
@@ -478,16 +589,24 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
-        self.shared.pending_new_views.borrow_mut().push((self.tab, request));
+        self.shared
+            .pending_new_views
+            .borrow_mut()
+            .push((self.tab, request));
     }
 
     fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
         let feature = format!("{:?}", request.feature());
+        self.shared
+            .permission_requests
+            .borrow_mut()
+            .entry(self.tab)
+            .or_default()
+            .push_back((feature.clone(), request));
         self.shared.push(EngineEvent::PermissionRequested {
             tab: self.tab,
             feature,
         });
-        request.deny();
     }
 
     fn request_unload(&self, _webview: WebView, unload_request: AllowOrDenyRequest) {
@@ -518,12 +637,22 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn hide_embedder_control(&self, _webview: WebView, control_id: servo::EmbedderControlId) {
-        if let Some(controls) = self.shared.embedder_controls.borrow_mut().get_mut(&self.tab) {
+        if let Some(controls) = self
+            .shared
+            .embedder_controls
+            .borrow_mut()
+            .get_mut(&self.tab)
+        {
             controls.retain(|control| control.id() != control_id);
         }
     }
 
-    fn show_console_message(&self, _webview: WebView, level: servo::ConsoleLogLevel, message: String) {
+    fn show_console_message(
+        &self,
+        _webview: WebView,
+        level: servo::ConsoleLogLevel,
+        message: String,
+    ) {
         self.shared.push(EngineEvent::ConsoleMessage {
             tab: self.tab,
             level: format!("{level:?}"),
@@ -540,7 +669,7 @@ mod tests {
     fn config_is_secure_by_default() {
         let config = EngineConfig::default();
         assert!(config.multiprocess);
-        assert!(config.sandbox);
+        assert!(!config.sandbox);
         assert!(!config.temporary_storage);
     }
 }

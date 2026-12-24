@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[dependencies]
+[dev-dependencies]
 anyhow.workspace = true
 crossbeam-channel.workspace = true
 dpi.workspace = true
