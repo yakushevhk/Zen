@@ -50,7 +50,7 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 | Accessibility/focus keyboard | implemented-partial | focus handles/keyboard shortcuts exist; platform accessibility tree missing. |
 | HiDPI | implemented-partial | scale forwarded to renderer; only one Linux display environment verified. |
 | Loading/error/empty states | implemented-partial | redesigned empty state and load failures visible; upstream-quality error pages are incomplete. |
-| Favicons/titles | implemented-partial | titles verified; Servo-fetched favicons render in tab rows when exposed, with fallback icons for missing/unsupported formats. |
+| Favicons/titles | implemented-partial | titles verified; bounded engine-provided data PNG/SVG favicons render in tab rows when exposed, with neutral local fallback for missing/unsupported icons and no independent raw favicon network fetch. |
 | Scrolling | works-verified | real page scrolling/input exercised. |
 | Video/media | engine-limited | control UI responded visually in manual test, but timestamp did not advance in one run; not claimed as working. |
 | DevTools | missing | no verified embedding API integration. |

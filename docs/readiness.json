@@ -307,16 +307,39 @@
       "id": "P0-H",
       "feature": "Favicon provenance and font/rendering correctness",
       "area": "p0",
-      "status": "NOT-STARTED",
-      "current_result": "Owner audit reproduced/identified risk in baseline; remediation not started in this branch yet.",
-      "target": "",
-      "acceptance": "",
-      "code_paths": [],
-      "tests": [],
-      "evidence": [],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "implement in P0 order"
+      "status": "PARTIAL",
+      "current_result": "Independent raw favicon HTTP/network fallback is removed. Tab icons use loading state, bounded engine-provided favicon RGBA, or a neutral local glyph. Engine favicon conversion now rejects malformed lengths, oversized dimensions/bytes and unsupported channel layouts while converting RGBA/BGRA/RGB/K/KA safely. Data PNG favicon regression emits one bounded event; typed and typeless SVG favicons now rasterize through a narrow vendored Servo completion fix and each emit one 250x250 bounded RGBA event; missing favicon emits zero and falls back locally. Multilingual Russian/CJK/Korean/Arabic/emoji render with host fontconfig Noto fonts; U+3002 tofu is fixed by a narrow vendored Linux CJK punctuation fallback patch, with before/after visual evidence. MDN black-square icons remain an engine rendering gap.",
+      "target": "No privileged or profile-bypassing favicon fetch, bounded decode/render data, real data/SVG/fallback behavior, truthful multilingual rendering and documented font provenance.",
+      "acceptance": "data/SVG/no-type-SVG favicon events pass; missing favicon zero; malformed/oversized conversion rejected; multilingual GUI evidence has no tofu for tested scripts/emoji; remaining unsupported web platform feature identified exactly.",
+      "code_paths": [
+        "crates/zen-engine/src/lib.rs:316",
+        "crates/zen-engine/src/lib.rs:319",
+        "crates/zen-engine/src/lib.rs:328",
+        "crates/zen-engine/src/lib.rs:847",
+        "crates/zen-ui/src/lib.rs:876",
+        "crates/zen-ui/src/lib.rs:1702",
+        "vendor/servo-script/dom/document/favicon.rs:193",
+        "vendor/servo-script/dom/window/window.rs:848",
+        "vendor/servo-script/dom/window/window.rs:859",
+        "vendor/servo-fonts/platform/mod.rs:83",
+        "docs/ARCHITECTURE.md:32",
+        "README.md:8"
+      ],
+      "tests": [
+        "zen-tests::tests::servo_favicon_data_svg_and_missing_fallback_behavior",
+        "zen-engine::tests::favicon_conversion_bounds_dimensions_bytes_and_formats",
+        "GUI multilingual fixture before/after",
+        "GUI MDN icon rendering audit"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0h-favicon-test.txt",
+        "docs/evidence/ready-p0h-multilingual-fonts-before.png",
+        "docs/evidence/ready-p0h-multilingual-fonts.png",
+        "docs/evidence/ready-p0h-mdn-icons.png"
+      ],
+      "verified_sha": "ccb3758762981a5c384e66c5822819c403ab4291",
+      "external_constraints": "MDN black-square icons are consistent with Servo layout 0.9.0 lacking CSS mask-image support; upstream style_ext.rs notes mask-image/mask-border-source unsupported at lines 716-724. Font rendering depends on host fontconfig/system fonts; verified VM uses legally redistributable Noto packages rather than bundled font binaries.",
+      "next_step": "Track or implement upstream Servo mask-image support; broaden favicon format/matrix tests without reintroducing independent network fetches."
     },
     {
       "id": "P0-I",
@@ -1048,7 +1071,7 @@
       "feature": "Favicons/titles",
       "area": "parity",
       "status": "PARTIAL",
-      "current_result": "titles verified; Servo-fetched favicons render in tab rows when exposed, with fallback icons for missing/unsupported formats.",
+      "current_result": "titles verified; bounded engine-provided data PNG and SVG favicons render in tab rows when exposed, missing/unsupported favicons use neutral local fallback; no independent raw favicon network fetch.",
       "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
       "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
       "code_paths": [],
