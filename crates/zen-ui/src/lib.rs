@@ -133,6 +133,7 @@ impl BrowserView {
         profile: Profile,
         mut state: BrowserState,
         private: bool,
+        preload_tabs: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -302,6 +303,17 @@ impl BrowserView {
                 .unwrap_or_else(|| "about:blank".into());
             view.create_engine_tab(active, &url);
             view.address.update(cx, |input, cx| input.set_text(url, cx));
+        }
+        if preload_tabs {
+            let tabs = view
+                .state
+                .tabs
+                .iter()
+                .map(|tab| (tab.id, tab.url.clone()))
+                .collect::<Vec<_>>();
+            for (tab, url) in tabs {
+                view.create_engine_tab(tab, &url);
+            }
         }
         let focus = view.web_focus.clone();
         focus.focus(window, cx);

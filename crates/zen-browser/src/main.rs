@@ -20,11 +20,24 @@ fn main() -> Result<()> {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let private = args.iter().any(|arg| arg == "--private");
+    let benchmark_tabs = args
+        .iter()
+        .position(|arg| arg == "--benchmark-tabs")
+        .and_then(|index| args.get(index + 1))
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
     let initial_url = args
         .iter()
+        .enumerate()
         .skip(1)
-        .find(|arg| !arg.starts_with('-'))
-        .cloned();
+        .filter(|(index, arg)| {
+            !arg.starts_with('-')
+                && !args
+                    .get(index.saturating_sub(1))
+                    .is_some_and(|previous| previous == "--benchmark-tabs")
+        })
+        .map(|(_, arg)| arg.clone())
+        .next();
     let profile = if private {
         Profile::private()?
     } else {
@@ -49,6 +62,20 @@ fn main() -> Result<()> {
             private,
         );
     }
+    let preload_tabs = benchmark_tabs > 0;
+    if preload_tabs {
+        let url = state
+            .tabs
+            .last()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_else(|| "about:blank".into());
+        state.tabs.clear();
+        state.active_tab = None;
+        for _ in 0..benchmark_tabs {
+            state.new_tab(&url, private);
+        }
+        state.active_tab = state.tabs.last().map(|tab| tab.id);
+    }
 
     gpui_platform::application()
         .with_assets(ely_core::Assets)
@@ -62,18 +89,20 @@ fn main() -> Result<()> {
             cx.bind_keys([
                 KeyBinding::new("ctrl-q", Quit, None),
                 KeyBinding::new("ctrl-shift-w", NewWindow, None),
+                KeyBinding::new("ctrl-n", NewWindow, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(move |_: &NewWindow, cx| {
-                let profile = if private {
-                    Profile::private()
-                } else {
-                    Profile::open("default")
-                };
-                match profile {
-                    Ok(profile) => open_window(profile, BrowserState::default(), private, cx),
-                    Err(error) => log::error!("failed to open additional window: {error:#}"),
+            cx.on_action(move |_: &NewWindow, _| match std::env::current_exe() {
+                Ok(exe) => {
+                    let mut command = std::process::Command::new(exe);
+                    if private {
+                        command.arg("--private");
+                    }
+                    if let Err(error) = command.spawn() {
+                        log::error!("failed to spawn additional window process: {error:#}");
+                    }
                 }
+                Err(error) => log::error!("failed to locate browser executable: {error:#}"),
             });
             cx.set_menus(vec![
                 Menu {
@@ -101,12 +130,18 @@ fn main() -> Result<()> {
                 }
             })
             .detach();
-            open_window(profile, state, private, cx);
+            open_window(profile, state, private, preload_tabs, cx);
         });
     Ok(())
 }
 
-fn open_window(profile: Profile, state: BrowserState, private: bool, cx: &mut App) {
+fn open_window(
+    profile: Profile,
+    state: BrowserState,
+    private: bool,
+    preload_tabs: bool,
+    cx: &mut App,
+) {
     let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
     let opening = cx.open_window(
         WindowOptions {
@@ -124,7 +159,9 @@ fn open_window(profile: Profile, state: BrowserState, private: bool, cx: &mut Ap
             inactive_frame_interval: None,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| BrowserView::new(profile, state, private, window, cx)),
+        move |window, cx| {
+            cx.new(|cx| BrowserView::new(profile, state, private, preload_tabs, window, cx))
+        },
     );
     cx.spawn(async move |cx| {
         let window = opening.await.context("zen window failed to open")?;
