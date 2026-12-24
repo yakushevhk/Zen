@@ -122,6 +122,7 @@ pub struct BrowserView {
     permission_request: Option<(TabId, String, servo::PermissionRequest)>,
     address_query: String,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
+    pending_mouse_inputs: std::collections::VecDeque<(TabId, servo::InputEvent)>,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
     _subscriptions: Vec<Subscription>,
@@ -288,6 +289,7 @@ impl BrowserView {
             permission_request: None,
             address_query: String::new(),
             embedder_controls: HashMap::new(),
+            pending_mouse_inputs: std::collections::VecDeque::new(),
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
             _subscriptions: subscriptions,
@@ -314,6 +316,10 @@ impl BrowserView {
         if let Err(error) = self.profile.save_session(&self.state) {
             log::error!("session save failed: {error:#}");
         }
+    }
+
+    fn queue_mouse_input(&mut self, tab: TabId, event: servo::InputEvent) {
+        self.pending_mouse_inputs.push_back((tab, event));
     }
 
     fn pump_engine(&mut self, cx: &mut Context<Self>) {
@@ -391,6 +397,21 @@ impl BrowserView {
                 changed = true;
             }
         }
+        if let Some((tab, input)) = self.pending_mouse_inputs.pop_front() {
+            let select_opening_click_release = matches!(
+                &input,
+                servo::InputEvent::MouseButton(event)
+                    if event.action == servo::MouseButtonAction::Up
+                        && event.button == servo::MouseButton::Primary
+            ) && self
+                .embedder_controls
+                .get(&tab)
+                .and_then(|controls| controls.first())
+                .is_some_and(|control| matches!(control, servo::EmbedderControl::SelectElement(_)));
+            if !select_opening_click_release && let Some(engine) = &self.engine {
+                engine.input(tab, input);
+            }
+        }
         if changed {
             cx.notify();
         }
@@ -463,6 +484,12 @@ impl BrowserView {
                         }
                     }
                 }
+            }
+            EngineEvent::EmbedderControlHidden { tab, control } => {
+                if let Some(controls) = self.embedder_controls.get_mut(&tab) {
+                    controls.retain(|item| item.id() != control);
+                }
+                self.status = "Web control closed".into();
             }
             EngineEvent::PermissionRequested { feature, .. } => {
                 self.status = format!("Permission requested: {feature}");
@@ -1729,10 +1756,8 @@ impl BrowserView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, _| {
-                    if let Some((target, point)) = this.web_target(event.position)
-                        && let Some(engine) = &this.engine
-                    {
-                        engine.input(
+                    if let Some((target, point)) = this.web_target(event.position) {
+                        this.queue_mouse_input(
                             target,
                             servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
                                 servo::MouseButtonAction::Up,

@@ -96,6 +96,10 @@ pub enum EngineEvent {
         tab: TabId,
         description: String,
     },
+    EmbedderControlHidden {
+        tab: TabId,
+        control: servo::EmbedderControlId,
+    },
     NavigationRequested {
         tab: TabId,
         url: String,
@@ -721,6 +725,10 @@ impl WebViewDelegate for ZenWebViewDelegate {
         {
             controls.retain(|control| control.id() != control_id);
         }
+        self.shared.push(EngineEvent::EmbedderControlHidden {
+            tab: self.tab,
+            control: control_id,
+        });
     }
 
     fn show_console_message(
