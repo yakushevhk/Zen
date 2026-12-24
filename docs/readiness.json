@@ -123,16 +123,52 @@
       "id": "P0-C",
       "feature": "Private inheritance and import/export privacy validation",
       "area": "p0",
-      "status": "NOT-STARTED",
-      "current_result": "Owner audit reproduced/identified risk in baseline; remediation not started in this branch yet.",
-      "target": "",
-      "acceptance": "",
-      "code_paths": [],
-      "tests": [],
-      "evidence": [],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "implement in P0 order"
+      "status": "VERIFIED",
+      "current_result": "Popup child views inherit parent/window privacy; unregistered Glance/ephemeral views do not write shell history; late TitleChanged completes canonical history titles. Private windows force private metadata for all new tabs. Closing regular/Glance views removes frames, favicons, navigation history, pane sizes, embedder controls, pending mouse inputs, split selection and workspace memory. Private profiles use random owner-only 0700 directories and stale dead-PID directories are reclaimed. Normal session save defensively strips private tabs. Export filters private/unsafe entries and sanitizes settings; import is size/count capped, URL/text/timestamp/settings sanitized, deduplicated through state normalization, has an explicit preview API, and never overwrites settings unless explicitly requested. Servo temporary-storage mode now receives no config_dir and vendored servo-storage uses memory-only client storage, so cookies/web/client storage are memory-only for private browsing.",
+      "target": "Private browsing and import/export must not leak private data, write predictable/shared state, silently overwrite settings, or accept unsafe arbitrary payloads.",
+      "acceptance": "private popup inherits private context; private history absent; normal session/export exclude private entries; malicious javascript/private/oversized imports rejected or filtered; private integration test writes zero files; killed private process leaves zero files; clean exit removes root",
+      "code_paths": [
+        "crates/zen-ui/src/lib.rs:105",
+        "crates/zen-ui/src/lib.rs:109",
+        "crates/zen-ui/src/lib.rs:601",
+        "crates/zen-ui/src/lib.rs:625",
+        "crates/zen-ui/src/lib.rs:741",
+        "crates/zen-ui/src/lib.rs:749",
+        "crates/zen-state/src/lib.rs:585",
+        "crates/zen-profiles/src/lib.rs:95",
+        "crates/zen-profiles/src/lib.rs:190",
+        "crates/zen-profiles/src/lib.rs:227",
+        "crates/zen-profiles/src/lib.rs:313",
+        "crates/zen-profiles/src/lib.rs:411",
+        "crates/zen-engine/src/lib.rs:272",
+        "vendor/servo-storage/client_storage.rs:676"
+      ],
+      "tests": [
+        "zen-ui::tests::private_inheritance_and_unregistered_history_rules",
+        "zen-state::tests::history_title_can_be_completed_later",
+        "zen-profiles::tests::private_profile_directories_are_unique_and_owner_only",
+        "zen-profiles::tests::stale_private_profile_directory_is_reclaimed",
+        "zen-profiles::tests::saved_session_filters_private_tabs_defensively",
+        "zen-profiles::tests::export_filters_private_and_unsafe_entries",
+        "zen-profiles::tests::import_sanitizes_entries_and_preserves_settings_by_default",
+        "zen-profiles::tests::explicit_settings_import_is_sanitized",
+        "zen-profiles::tests::oversized_import_is_rejected_before_reading",
+        "zen-profiles::tests::import_preview_reports_valid_counts_without_mutating_state",
+        "zen-engine::tests::temporary_storage_disables_engine_config_dir",
+        "zen-tests::tests::servo_private_storage_is_isolated_from_persistent_profile (ignored GUI/GL integration run)",
+        "manual GUI: private target=_blank popup inheritance run",
+        "manual crash check: kill -9 private browser left zero files in private profile root"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0c-private-popup.png",
+        "cargo test --workspace --lib: pass",
+        "cargo clippy --workspace --all-targets -- -D warnings: pass",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_private_storage_is_isolated_from_persistent_profile -- --ignored --exact --nocapture: pass in 4.51s",
+        "manual kill -9 private profile file count: 0"
+      ],
+      "verified_sha": "4db9ef3",
+      "external_constraints": "Servo 0.9 does not itself provide a fully sandboxed private profile; this is process-local memory-only storage plus owner-only temporary shell state. The vendored servo-storage correction is narrow and MPL-2.0 documented. Import UI/file picker is not implemented yet; validation and preview APIs are verified at profile layer.",
+      "next_step": "verified in checkpoint 4db9ef3; wire preview/confirmation UI in P0-E"
     },
     {
       "id": "P0-D",
@@ -859,7 +895,7 @@
       "feature": "Import/export",
       "area": "parity",
       "status": "PARTIAL",
-      "current_result": "explicit export and limited import helpers; no automatic personal-profile import.",
+      "current_result": "explicit export and limited import helpers; ready branch adds capped/sanitized import, preview API, private/unsafe export filtering and no default settings overwrite; no automatic personal-profile import or picker UI.",
       "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
       "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
       "code_paths": [],
@@ -868,9 +904,9 @@
         "docs/PARITY.md",
         "docs/TESTING.md"
       ],
-      "verified_sha": null,
+      "verified_sha": "4db9ef3",
       "external_constraints": "",
-      "next_step": "re-audit on ready branch"
+      "next_step": "wire explicit preview/confirmation and safe destination picker in P0-E"
     },
     {
       "id": "PARITY-037",
