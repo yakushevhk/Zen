@@ -26,7 +26,7 @@
       "evidence": [
         "cargo test -p zen-state --lib"
       ],
-      "verified_sha": "pending-checkpoint",
+      "verified_sha": "2e61908",
       "external_constraints": "",
       "next_step": "include in checkpoint commit"
     },
@@ -49,7 +49,7 @@
       "evidence": [
         "cargo test -p zen-state --lib"
       ],
-      "verified_sha": "pending-checkpoint",
+      "verified_sha": "2e61908",
       "external_constraints": "",
       "next_step": "include in checkpoint commit"
     },
@@ -79,7 +79,7 @@
         "cargo test -p zen-state --lib",
         "cargo test -p zen-profiles --lib"
       ],
-      "verified_sha": "pending-checkpoint",
+      "verified_sha": "2e61908",
       "external_constraints": "",
       "next_step": "include in checkpoint commit"
     },
