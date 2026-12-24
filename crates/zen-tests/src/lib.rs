@@ -282,7 +282,9 @@ mod tests {
     #[test]
     #[ignore = "helper actor for private isolation; run through the parent integration test"]
     fn private_storage_actor() {
-        let mode = std::env::var("ZEN_TEST_MODE").expect("actor mode");
+        let Ok(mode) = std::env::var("ZEN_TEST_MODE") else {
+            return;
+        };
         let url = std::env::var("ZEN_TEST_URL").expect("actor url");
         let root = std::path::PathBuf::from(std::env::var("ZEN_TEST_ROOT").expect("actor root"));
         let private = mode.ends_with("private");

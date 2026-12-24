@@ -1,0 +1,75 @@
+# Benchmarks
+
+## Method and machine
+
+- Machine: `Linux 6.8.0-1060-aws`, `x86_64`, 8 visible CPU cores; VM memory was 32 GiB.
+- Browser versions: this repository release build versus upstream Zen `1.28b` Linux x86_64 (`zen.linux-x86_64.tar.xz`).
+- Page: `fixtures/browser-test.html` over loopback HTTP, same server/page for both browsers.
+- Repetitions: 3 cold+warm process launches and 3 launches at each tab count; tables report median with range.
+- `startup` means first externally visible OS window, not content paint. `render beacon` is the controlled page's double-`requestAnimationFrame` loopback callback, an approximation of first rendered content rather than spec-compliant FCP.
+- RSS is the sum of the root browser process and every child process. It is not PSS, so shared pages can be counted multiple times; this is intentional because the requested metric was RSS.
+- Idle CPU is a 3-second `/proc` CPU-time delta after a 4-second settle. Startup/load CPU is process-tree CPU time from launch to that settle point. Scroll CPU is measured while sending 40 real X11 wheel clicks to the visible window. 100% means one full CPU core, so values may exceed 100%.
+- Energy could not be measured: this VM exposes no `/sys/class/powercap` RAPL or battery interface.
+- Disk size: Zen Rust release binary 153.5 MiB; upstream Zen extracted installation was about 416 MiB on the same VM (its small launcher binary alone is not comparable). The packaged Linux tar.xz was 41.6 MiB.
+- Internal frame timestamps are recorded after embedder readback/present; they include the cost of this project's non-zero-copy embedding path. Synthetic input latency includes the JavaScript-evaluation round trip used to observe the DOM change.
+
+## Summary graph
+
+![benchmark comparison](evidence/benchmark-comparison.png)
+
+## External comparison
+
+| Metric | Zen Rust/Servo | Upstream Zen/Firefox |
+|---|---:|---:|
+| Cold visible window | 113.6 ms (range 108.3–150.6; runs 150.6, 108.3, 113.6) | 1009.4 ms (range 945.3–1155.7; runs 1155.7, 945.3, 1009.4) |
+| Warm visible window | 111.8 ms (range 107.6–114.2; runs 111.8, 114.2, 107.6) | 786.7 ms (range 780.6–812.7; runs 780.6, 786.7, 812.7) |
+| Cold render beacon | 199.8 ms (range 195.1–270.9; runs 270.9, 195.1, 199.8) | 1555.9 ms (range 1443.3–1738.7; runs 1738.7, 1443.3, 1555.9) |
+| Warm render beacon | 198.0 ms (range 195.0–201.6; runs 201.6, 195.0, 198.0) | 1420.6 ms (range 1389.0–1428.8; runs 1389.0, 1420.6, 1428.8) |
+
+| Live tabs | Rust RSS / processes | Upstream RSS / processes | Rust idle/load/scroll CPU | Upstream idle/load/scroll CPU |
+|---:|---:|---:|---:|---:|
+| 1 | 444.8 MiB (range 444.0–446.1; runs 444.0, 444.8, 446.1) / 2.0 procs (range 2.0–2.0; runs 2, 2, 2) | 1845.1 MiB (range 1845.0–1873.7; runs 1873.7, 1845.1, 1845.0) / 13.0 procs (range 13.0–13.0; runs 13, 13, 13) | 0.7 % (range 0.7–0.7; runs 0.66, 0.66, 0.67) / 18.6 % (range 15.1–25.4; runs 25.4, 15.13, 18.61) / 36.8 % (range 36.5–38.8; runs 36.46, 36.78, 38.78) | 41.4 % (range 41.1–43.5; runs 41.39, 41.06, 43.55) / 146.7 % (range 146.0–149.9; runs 149.93, 146.0, 146.68) / 44.7 % (range 44.4–65.2; runs 44.72, 44.39, 65.24) |
+| 5 | 1067.8 MiB (range 1062.6–1075.2; runs 1075.2, 1067.8, 1062.6) / 6.0 procs (range 6.0–6.0; runs 6, 6, 6) | 2739.3 MiB (range 2738.5–2742.7; runs 2742.7, 2739.3, 2738.5) / 20.0 procs (range 20.0–20.0; runs 20, 20, 20) | 0.7 % (range 0.3–2.6; runs 0.66, 2.64, 0.33) / 29.8 % (range 27.1–30.5; runs 30.46, 29.83, 27.1) / 38.1 % (range 35.8–72.6; runs 38.11, 72.6, 35.77) | 47.3 % (range 43.8–48.0; runs 43.84, 48.0, 47.34) / 190.7 % (range 185.0–192.6; runs 192.63, 184.99, 190.71) / 44.7 % (range 43.0–55.9; runs 55.85, 44.73, 43.05) |
+| 20 | 3413.7 MiB (range 3411.7–3420.6; runs 3411.7, 3420.6, 3413.7) / 21.0 procs (range 21.0–21.0; runs 21, 21, 21) | 3974.3 MiB (range 3962.2–3977.0; runs 3962.2, 3977.0, 3974.3) / 22.0 procs (range 22.0–22.0; runs 22, 22, 22) | 1.0 % (range 0.7–1.0; runs 0.99, 0.99, 0.66) / 92.2 % (range 81.3–96.7; runs 81.26, 92.22, 96.68) / 37.8 % (range 36.8–38.7; runs 37.75, 36.76, 38.73) | 272.7 % (range 257.2–288.9; runs 272.74, 288.87, 257.2) / 184.9 % (range 184.5–190.1; runs 184.51, 190.06, 184.95) / 45.7 % (range 45.3–54.6; runs 45.71, 54.6, 45.33) |
+| 50 | 8118.5 MiB (range 8111.5–8137.1; runs 8111.5, 8118.5, 8137.1) / 51.0 procs (range 51.0–51.0; runs 51, 51, 51) | 2387.9 MiB (range 2150.9–3120.5; runs 2150.9, 3120.5, 2387.9) / 11.0 procs (range 11.0–14.0; runs 11, 14, 11) | 1.0 % (range 1.0–1.3; runs 1.32, 0.99, 0.99) / 203.6 % (range 194.3–230.7; runs 194.32, 230.71, 203.58) / 40.0 % (range 38.4–42.0; runs 42.02, 38.37, 40.01) | 155.9 % (range 151.8–162.6; runs 151.78, 162.56, 155.92) / 160.2 % (range 157.1–164.4; runs 164.45, 157.1, 160.19) / 212.2 % (range 204.9–247.7; runs 212.22, 247.74, 204.88) |
+
+## Engine-level Zen Rust measurements
+
+| Metric | Median/range |
+|---|---:|
+| Engine tab creation | 11.92 ms (range 11.66–32.57) |
+| First compositor frame | 32.51 ms (range 26.82–65.81) |
+| Load complete | 40.03 ms (range 39.46–69.37) |
+| Synthetic input to observable DOM | 55.23 ms (range 37.60–64.84) |
+| Preloaded tab show/hide switch to frame | 54.04 ms (range 37.99–55.20) |
+| Animated frame interval | 8.98 ms median (range 4.75–38.48, 394 intervals) |
+
+## Optimization checkpoint
+
+Baseline was measured before hidden tabs were marked invisible and reduced to 1×1 rendering surfaces. Same machine, fixture and 3-run harness, but before process-count/scroll metrics were added.
+
+| Live tabs | Baseline RSS | Final RSS | Change |
+|---:|---:|---:|---:|
+| 1 | 436.6 MiB | 444.8 MiB | +1.9% |
+| 5 | 1418.5 MiB | 1067.8 MiB | -24.7% |
+| 20 | 5077.4 MiB | 3413.7 MiB | -32.8% |
+| 50 | 12425.6 MiB | 8118.5 MiB | -34.7% |
+
+Raw baseline: `docs/evidence/benchmark-results-baseline-pre-visibility.json`.
+
+## Interpretation and limits
+
+- Visible-window startup strongly favors this project because its chrome appears before the engine has painted a page. Use render-beacon rows for a more meaningful comparison, while remembering they are still not spec FCP.
+- Servo currently creates separate content processes and separate offscreen rendering contexts for live tabs in this architecture. RSS growth is therefore much steeper than Firefox/Zen's process-sharing and tab-unloading behavior.
+- Upstream Zen's 50-tab RSS can be lower than its 20-tab RSS because Firefox reuses processes and unloads/throttles tabs. That is a real architectural difference, not a measurement mistake, although exact scheduling varies run to run.
+- The benchmark does not measure personal-account pages, media streaming, DRM, extensions, scrolling on a complex public site, energy, macOS or Windows.
+- Raw external results: `docs/evidence/benchmark-results.json`; raw engine results: `docs/evidence/engine-bench-results.json`.
+
+Reproduce with:
+
+```sh
+cargo build --release -p zen-browser
+DISPLAY=:0 python3 scripts/benchmark.py --runs 3 --output docs/evidence/benchmark-results.json
+DISPLAY=:0 cargo run -p zen-tests --bin engine-bench > docs/evidence/engine-bench-results.json
+python3 scripts/render-benchmark-report.py docs/evidence/benchmark-results.json docs/evidence/engine-bench-results.json
+```

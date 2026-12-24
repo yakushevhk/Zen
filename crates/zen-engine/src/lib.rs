@@ -155,6 +155,7 @@ pub struct SharedEngineState {
     events: RefCell<VecDeque<EngineEvent>>,
     frames: RefCell<HashMap<TabId, RgbaImage>>,
     dirty_frames: RefCell<HashSet<TabId>>,
+    frame_timestamps: RefCell<HashMap<TabId, Vec<Instant>>>,
     backends: RefCell<HashMap<TabId, RenderBackend>>,
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
@@ -180,6 +181,11 @@ impl SharedEngineState {
             return None;
         }
         self.frames.borrow().get(&tab).cloned()
+    }
+
+    pub fn take_frame_timestamps(&self, tab: TabId) -> Vec<Instant> {
+        let mut timestamps = self.frame_timestamps.borrow_mut();
+        std::mem::take(timestamps.entry(tab).or_default())
     }
 
     pub fn backend(&self, tab: TabId) -> Option<RenderBackend> {
@@ -378,6 +384,7 @@ impl EngineRuntime {
 
     pub fn close_tab(&mut self, id: TabId) -> bool {
         self.shared.frames.borrow_mut().remove(&id);
+        self.shared.frame_timestamps.borrow_mut().remove(&id);
         self.shared.backends.borrow_mut().remove(&id);
         self.shared.embedder_controls.borrow_mut().remove(&id);
         self.tabs.remove(&id).is_some()
@@ -441,6 +448,16 @@ impl EngineRuntime {
     pub fn set_focused(&self, id: TabId, focused: bool) {
         if let Some(tab) = self.tabs.get(&id) {
             tab.webview.set_focused(focused);
+        }
+    }
+
+    pub fn set_visible(&self, id: TabId, visible: bool) {
+        if let Some(tab) = self.tabs.get(&id) {
+            if visible {
+                tab.webview.show();
+            } else {
+                tab.webview.hide();
+            }
         }
     }
 
@@ -626,6 +643,12 @@ impl WebViewDelegate for ZenWebViewDelegate {
             self.shared.dirty_frames.borrow_mut().insert(self.tab);
         }
         webview.rendering_context().present();
+        self.shared
+            .frame_timestamps
+            .borrow_mut()
+            .entry(self.tab)
+            .or_default()
+            .push(Instant::now());
         self.shared.push(EngineEvent::FrameReady { tab: self.tab });
     }
 

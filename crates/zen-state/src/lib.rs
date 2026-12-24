@@ -559,6 +559,9 @@ pub fn normalize_url_or_search(input: &str, search_engine: &str) -> String {
         return input.into();
     }
     if let Ok(url) = url::Url::parse(input) {
+        if matches!(url.scheme(), "javascript" | "vbscript") {
+            return "about:blank".into();
+        }
         return url.to_string();
     }
     let looks_like_host = !input.contains(' ')
@@ -620,6 +623,10 @@ mod tests {
         assert_eq!(
             normalize_url_or_search("https://x.test/a", ""),
             "https://x.test/a"
+        );
+        assert_eq!(
+            normalize_url_or_search("javascript:alert(1)", ""),
+            "about:blank"
         );
     }
 

@@ -1,0 +1,37 @@
+# Security model and limitations
+
+This build is experimental. Do not use it for sensitive browsing, credentials, payments or hostile content.
+
+## What is enforced
+
+- Normal certificate validation is enabled: `ignore_certificate_errors` is never set by the application.
+- Web content is rendered by Servo, not by trusted Rust/GPUI code.
+- Privileged navigation schemes (`chrome:`, `moz-extension:`, `resource:`) are denied in the adapter, and `javascript:`/`vbscript:` typed into the address bar is normalized to `about:blank` rather than executed.
+- Browser-native operations are only exposed through explicit embedder delegate events; arbitrary JavaScript cannot invoke filesystem or shell APIs.
+- Permission requests are mediated and stored per host/feature with user-visible allow/deny/ask state.
+- Private mode uses a separate temporary profile and does not load normal browser session state.
+- There is no telemetry implementation and no code path intentionally sends URLs or credentials to a remote analytics endpoint.
+- Download executables are not auto-opened; indeed Servo downloads are currently not implemented at all rather than being unsafe or fake.
+
+## Known serious limitations
+
+| Area | Current reality |
+|---|---|
+| sandbox | Servo Linux sandbox child processes were unstable in testing; sandbox is off by default and only opt-in experimental. Multiprocess isolation without a sandbox is not a strong security boundary. |
+| web standards | Servo 0.9 is incomplete compared with Gecko/Chromium/WebKit. Missing or incorrect web platform behavior can itself have security/compatibility consequences. |
+| persistent web storage | controlled tests did not observe cookies/localStorage reliably surviving engine process restart, even with a persistent profile. Do not rely on storage behavior for either persistence or deletion guarantees. |
+| authentication | HTTP authentication delegate UI is not implemented. |
+| downloads | Servo 0.9 does not implement HTML download attribution/expose a complete download-manager API; no download safety workflow can honestly be claimed. |
+| DRM/media | no DRM support or bypass; media support is limited by Servo/GStreamer and codec availability. |
+| extensions | no verified extension API. |
+| accessibility | Servo exposes accessibility-related infrastructure, but it is not yet connected to a platform accessibility tree. |
+| sandboxed file access | file picker rendering exists, but end-to-end file upload behavior is not fully verified. |
+| update system | none. |
+
+## Operational recommendations
+
+- Test only non-sensitive local or public pages.
+- Do not enter real passwords or personal data.
+- Prefer the default secure certificate behavior; never add flags that globally ignore certificate errors.
+- Assume the experimental multiprocess mode is not equivalent to Firefox/Chrome sandboxing.
+- Treat permission persistence, storage deletion, media capture and private-mode guarantees as unproven until additional independent audits exist.

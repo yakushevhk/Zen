@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld cmake ninja-build pkg-config python3 \
+            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libfontconfig-dev \
+            libdbus-1-dev libssl-dev libsqlite3-dev libfreetype-dev libexpat1-dev \
+            libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev libunwind-dev libcurl4-openssl-dev \
+            libasound2-dev libudev-dev libxdo-dev
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --workspace
+      - name: Release build
+        run: cargo build --release -p zen-browser --locked
+      - name: Package Linux artifact
+        run: |
+          mkdir -p artifact/zen-rust-linux-x86_64
+          cp target/release/zen artifact/zen-rust-linux-x86_64/
+          cp README.md LICENSE artifact/zen-rust-linux-x86_64/
+          tar -C artifact -cJf zen-rust-linux-x86_64.tar.xz zen-rust-linux-x86_64
+          sha256sum zen-rust-linux-x86_64.tar.xz > zen-rust-linux-x86_64.tar.xz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zen-rust-linux-x86_64
+          path: |
+            zen-rust-linux-x86_64.tar.xz
+            zen-rust-linux-x86_64.tar.xz.sha256
+          retention-days: 14

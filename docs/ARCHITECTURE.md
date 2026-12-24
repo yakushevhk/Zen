@@ -1,0 +1,62 @@
+# Architecture
+
+## Workspace crates
+
+| Crate | Responsibility |
+|---|---|
+| `zen-browser` | executable entry point, process arguments, GPUI application/window setup, content-process entry |
+| `zen-ui` | native GPUI/Ely browser chrome, input routing, overlays, panels, split/glance interaction, engine pumping |
+| `zen-engine` | embeddable web-engine adapter, Servo lifecycle, webview delegates, offscreen frames, navigation/permission/control events |
+| `zen-state` | serializable browser model: workspaces, tabs, bookmarks, history, settings, sessions, split groups |
+| `zen-profiles` | persistent and ephemeral profile directories, session storage, import/export helpers, shutdown markers |
+| `zen-platform` | platform-neutral shared utilities reserved for OS integration |
+| `zen-tests` | controlled HTTP fixtures, engine integration tests and public WPT smoke subset |
+
+The intentional boundary is `zen-engine`: GPUI never writes HTML/JS/TLS behavior itself, and web content cannot directly call native browser operations. Servo sends delegate events/navigation requests to the adapter; privileged schemes such as `chrome:`, `resource:` and extension schemes are denied.
+
+## Rendering pipeline
+
+1. `zen-engine` creates a Servo `WebView` for a browser tab.
+2. Linux uses Servo multiprocess mode by default; the same executable handles `--content-process`.
+3. Each webview renders through a `surfman` offscreen GL context.
+4. Completed frames are read back as RGBA images. GPUI expects BGRA, so the adapter swaps red/blue channels and uploads the image to a GPUI `RenderImage`.
+5. The UI only copies frames marked dirty by the engine instead of cloning every cached frame every pump. Hidden tabs are marked invisible in Servo and their rendering surfaces are reduced to 1×1 until they become visible again; visible panes are resized back to their real geometry in the same render pass.
+6. Resize/scale events recreate or resize the underlying rendering surface and forward the physical size/scale to Servo.
+
+This proves texture/surface lifetime, resize, multiple tabs and compositor output, but it is not a zero-copy production compositor path. CPU readback is a known performance cost.
+
+## Input and focus
+
+GPUI pointer/keyboard events are translated into Servo input events. Text input is forwarded through Servo's IME/input methods. Embedder controls (`select`, color/file picker, dialogs, context menus) are represented as native GPUI overlays rather than HTML lookalikes inside the page.
+
+A real upstream Servo 0.9 focus/blur bug closed `<select>` controls immediately. `vendor/servo-script` is an exact copy of the published `servo-script-0.9.0` crate plus one narrow correction in `dom/html/form_controls/htmlselectelement.rs`: the embedder control is hidden on the actual `blur` event rather than on non-blur focus events. The crate remains MPL-2.0 and the `[patch.crates-io]` entry makes the provenance explicit.
+
+## Browser state and profiles
+
+`BrowserState` is serializable and independent of Servo. Profiles store `session.json`, optional exported data and an engine directory. A clean-shutdown marker distinguishes normal restart from crash recovery. `Profile::private()` uses a temporary per-process directory and deletes it on drop; a private browser process does not load the normal session.
+
+The engine's persistent web-storage behavior is weaker than the browser shell's session persistence: controlled tests currently show that cookies/localStorage do not reliably survive a Servo process restart even in a persistent profile. This is documented as a Servo 0.9 limitation, not hidden.
+
+## Windows and process model
+
+Servo 0.9 global options can be initialized only once per process. Consequently “new window” spawns another browser executable process. Windows are independent and do not synchronize browser state yet. This is an explicit architectural workaround, not shared multi-window state.
+
+Linux process isolation is enabled through Servo multiprocess mode. Sandbox mode exists behind `ZEN_ENABLE_SANDBOX=1` but observed child-process failures make it experimental and disabled by default.
+
+## Split view and glance
+
+A split group contains two to four real tab IDs, one layout and resize ratios. Horizontal/vertical groups have draggable dividers and persist adjusted ratios. Grid layout positions up to four live pages; cell weights drive row/column sizes and adjacent row/column divider drags adjust pairs while preserving their sum.
+
+Glance is implemented as an overlay backed by a real additional engine tab. The configured modifier click marks the next link navigation as a glance request; the adapter denies the in-place navigation and opens the target in the overlay instead.
+
+## Data management
+
+Bookmarks/history/settings/session are implemented in `zen-state`. Clear-data controls clear browser-shell data and call Servo's storage/cache clear APIs where exposed. Export is explicit and writes JSON/HTML only when requested. There is no automatic reader of other browsers' personal profiles.
+
+## Explicitly not implemented internally
+
+- no custom HTML parser, JS engine or TLS stack
+- no DRM bypass
+- no extension execution layer
+- no fake download entries
+- no hidden telemetry

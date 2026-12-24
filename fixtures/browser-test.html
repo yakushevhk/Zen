@@ -12,4 +12,4 @@ function fillForm(){document.getElementById('output').textContent='Form submitte
 <button onclick="navigator.geolocation?.getCurrentPosition(()=>{},()=>{})">Geolocation</button><button onclick="Notification?.requestPermission().then(p=>{if(p==='granted')new Notification('Zen notification fixture',{body:'notification body'})})">Notifications</button><button onclick="document.documentElement.requestFullscreen?.()">Fullscreen</button>
 <div class="box"><div class="tall">scrollable content<br>line</div></div>
 <video controls width="280" src="/video.mp4"></video>
-<script>document.body.dataset.inline='yes'</script></body></html>
+<div style="height:1600px">benchmark scroll tail</div><script>document.body.dataset.inline='yes';requestAnimationFrame(()=>requestAnimationFrame(()=>{fetch('/fcp?ms='+encodeURIComponent(performance.now())).catch(()=>{})}))</script></body></html>

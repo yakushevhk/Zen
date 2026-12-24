@@ -54,6 +54,7 @@ actions!(
         SplitVertical,
         SplitGrid,
         Unsplit,
+        CloseOverlays,
     ]
 );
 
@@ -80,17 +81,24 @@ struct SplitDividerDrag {
     group: String,
     horizontal: bool,
     index: usize,
+    partner: usize,
     start: Vec<f32>,
     anchor: Rc<Cell<Option<gpui::Pixels>>>,
 }
 
-fn shifted_split_ratios(start: &[f32], index: usize, delta: f32, floor: f32) -> Vec<f32> {
-    let pair = start[index] + start[index + 1];
+fn shifted_split_ratios(
+    start: &[f32],
+    index: usize,
+    partner: usize,
+    delta: f32,
+    floor: f32,
+) -> Vec<f32> {
+    let pair = start[index] + start[partner];
     let floor = floor.min(pair / 2.0);
     let left = (start[index] + delta).clamp(floor, pair - floor);
     let mut next = start.to_vec();
     next[index] = left;
-    next[index + 1] = pair - left;
+    next[partner] = pair - left;
     next
 }
 
@@ -231,7 +239,17 @@ impl BrowserView {
         subscriptions.push(
             cx.subscribe(&address, |this, input, event: &InputEvent, cx| {
                 if *event == InputEvent::Changed {
-                    this.address_query = input.read(cx).text().to_string();
+                    let text = input.read(cx).text().to_string();
+                    let active_url = this
+                        .state
+                        .active_tab
+                        .and_then(|active| this.state.tab(active))
+                        .map(|tab| tab.url.as_str());
+                    this.address_query = if Some(text.as_str()) == active_url {
+                        String::new()
+                    } else {
+                        text
+                    };
                     cx.notify();
                 }
                 if *event == InputEvent::Submit {
@@ -303,6 +321,7 @@ impl BrowserView {
                 .unwrap_or_else(|| "about:blank".into());
             view.create_engine_tab(active, &url);
             view.address.update(cx, |input, cx| input.set_text(url, cx));
+            view.address_query.clear();
         }
         if preload_tabs {
             let tabs = view
@@ -439,6 +458,7 @@ impl BrowserView {
                 if self.state.active_tab == Some(tab) {
                     self.address
                         .update(cx, |input, cx| input.set_text(url.clone(), cx));
+                    self.address_query.clear();
                 }
                 if !matches!(url.as_str(), "about:blank" | "about:srcdoc") {
                     let now = SystemTime::now()
@@ -659,6 +679,7 @@ impl BrowserView {
     fn focus_address(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.address.read(cx).focus().clone();
         window.focus(&focus, cx);
+        window.dispatch_action(Box::new(ely_core::forms::SelectAll), cx);
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -956,6 +977,17 @@ impl BrowserView {
                     engine.set_scale(pane.tab, scale);
                 }
             }
+            for tab in &self.state.tabs {
+                let visible = panes.iter().any(|pane| pane.tab == tab.id);
+                engine.set_visible(tab.id, visible);
+                if !visible {
+                    let hidden_key = (1, 1, scale_key);
+                    if self.pane_sizes.get(&tab.id) != Some(&hidden_key) {
+                        self.pane_sizes.insert(tab.id, hidden_key);
+                        engine.resize(tab.id, dpi::PhysicalSize::new(1, 1));
+                    }
+                }
+            }
         }
     }
 
@@ -1046,17 +1078,53 @@ impl BrowserView {
             SplitLayout::Grid => {
                 let columns = if tabs.len() > 2 { 2 } else { 1 };
                 let rows = tabs.len().div_ceil(columns);
-                let cell_w = (width - gap * (columns - 1) as f32) / columns as f32;
-                let cell_h = (height - gap * (rows - 1) as f32) / rows as f32;
+                let weights: Vec<f32> = (0..tabs.len())
+                    .map(|index| {
+                        group
+                            .ratios
+                            .get(index)
+                            .copied()
+                            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+                            .unwrap_or(1.0 / tabs.len() as f32)
+                    })
+                    .collect();
+                let mut column_weights = vec![0.0; columns];
+                let mut row_weights = vec![0.0; rows];
+                for (index, weight) in weights.iter().enumerate() {
+                    column_weights[index % columns] += weight;
+                    row_weights[index / columns] += weight;
+                }
+                let column_total: f32 = column_weights.iter().sum();
+                let row_total: f32 = row_weights.iter().sum();
+                let available_w = (width - gap * (columns - 1) as f32).max(1.0);
+                let available_h = (height - gap * (rows - 1) as f32).max(1.0);
+                let mut column_x = Vec::new();
+                let mut column_w = Vec::new();
+                let mut x = 0.0;
+                for weight in column_weights {
+                    let cell_w = (available_w * weight / column_total.max(f32::EPSILON)).max(1.0);
+                    column_x.push(x);
+                    column_w.push(cell_w);
+                    x += cell_w + gap;
+                }
+                let mut row_y = Vec::new();
+                let mut row_h = Vec::new();
+                let mut y = 0.0;
+                for weight in row_weights {
+                    let cell_h = (available_h * weight / row_total.max(f32::EPSILON)).max(1.0);
+                    row_y.push(y);
+                    row_h.push(cell_h);
+                    y += cell_h + gap;
+                }
                 for (index, tab) in tabs.iter().enumerate() {
                     let column = index % columns;
                     let row = index / columns;
                     panes.push(Pane {
                         tab: *tab,
-                        x: column as f32 * (cell_w + gap),
-                        y: row as f32 * (cell_h + gap),
-                        width: cell_w.max(1.0),
-                        height: cell_h.max(1.0),
+                        x: column_x[column],
+                        y: row_y[row],
+                        width: column_w[column],
+                        height: row_h[row],
                     });
                 }
             }
@@ -1272,7 +1340,7 @@ impl BrowserView {
                         div()
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Zen"),
+                            .child("Zen Rust"),
                     )
                     .child(Self::button("new-tab", IconName::Plus, "New tab", false, {
                         cx.listener(|this, _, _, cx| this.new_tab("about:blank", false, cx))
@@ -1686,27 +1754,24 @@ impl BrowserView {
         let handle_elements: Vec<_> = split_meta
             .as_ref()
             .map(|(group, layout, ratios)| {
-                panes
-                    .iter()
-                    .enumerate()
-                    .take(panes.len().saturating_sub(1))
-                    .filter(|_| matches!(layout, SplitLayout::Horizontal | SplitLayout::Vertical))
-                    .map(|(index, pane)| {
-                        let horizontal = *layout == SplitLayout::Horizontal;
+                let mut handles = Vec::new();
+                let mut add_handle =
+                    |index: usize, partner: usize, pane: &Pane, horizontal: bool| {
                         let drag = SplitDividerDrag {
                             owner,
                             group: group.clone(),
                             horizontal,
                             index,
+                            partner,
                             start: ratios.clone(),
                             anchor: Rc::new(Cell::new(None)),
                         };
                         let hit = 8.0;
                         let base = div()
-                            .id(("split-divider", index))
+                            .id(("split-divider", handles.len()))
                             .absolute()
                             .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView));
-                        if horizontal {
+                        let element = if horizontal {
                             base.left(px(pane.x + pane.width - hit / 2.0))
                                 .top(px(pane.y))
                                 .w(px(hit))
@@ -1718,10 +1783,34 @@ impl BrowserView {
                                 .w(px(pane.width))
                                 .h(px(hit))
                                 .cursor(gpui::CursorStyle::ResizeUpDown)
+                        };
+                        handles.push(element.into_any_element());
+                    };
+                match layout {
+                    SplitLayout::Horizontal | SplitLayout::Vertical => {
+                        let horizontal = *layout == SplitLayout::Horizontal;
+                        for (index, pane) in
+                            panes.iter().enumerate().take(panes.len().saturating_sub(1))
+                        {
+                            add_handle(index, index + 1, pane, horizontal);
                         }
-                        .into_any_element()
-                    })
-                    .collect::<Vec<_>>()
+                    }
+                    SplitLayout::Grid => {
+                        let columns = if panes.len() > 2 { 2 } else { 1 };
+                        for (index, pane) in panes.iter().enumerate() {
+                            if columns > 1
+                                && index % columns + 1 < columns
+                                && index + 1 < panes.len()
+                            {
+                                add_handle(index, index + 1, pane, true);
+                            }
+                            if index + columns < panes.len() {
+                                add_handle(index, index + columns, pane, false);
+                            }
+                        }
+                    }
+                }
+                handles
             })
             .unwrap_or_default();
         div()
@@ -1872,7 +1961,10 @@ impl BrowserView {
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<SplitDividerDrag>, _, cx| {
                     let drag = event.drag(cx);
-                    if drag.owner != cx.entity_id() || drag.index + 1 >= drag.start.len() {
+                    if drag.owner != cx.entity_id()
+                        || drag.index >= drag.start.len()
+                        || drag.partner >= drag.start.len()
+                    {
                         return;
                     }
                     let (along, extent) = if drag.horizontal {
@@ -1890,6 +1982,7 @@ impl BrowserView {
                     let next = shifted_split_ratios(
                         &drag.start,
                         drag.index,
+                        drag.partner,
                         (along - anchor) / extent,
                         80.0 / f32::from(extent).max(1.0),
                     );
@@ -3053,6 +3146,24 @@ impl Render for BrowserView {
                 this.split_active_with_recent(SplitLayout::Grid, cx)
             }))
             .on_action(cx.listener(|this, _: &Unsplit, _, cx| this.unsplit_active(cx)))
+            .on_action(cx.listener(|this, _: &CloseOverlays, window, cx| {
+                let had_overlay = this.show_palette
+                    || this.show_history
+                    || this.show_downloads
+                    || this.show_bookmarks
+                    || this.show_settings
+                    || this.find_visible;
+                this.show_palette = false;
+                this.show_history = false;
+                this.show_downloads = false;
+                this.show_bookmarks = false;
+                this.show_settings = false;
+                this.find_visible = false;
+                if had_overlay {
+                    window.focus(&this.web_focus.clone(), cx);
+                }
+                cx.notify();
+            }))
             .when(toolbar_visible, |el| el.child(self.render_toolbar(cx)))
             .when(self.find_visible, |el| el.child(self.render_find_bar(cx)))
             .child(content)
@@ -3140,6 +3251,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-ctrl-v", SplitVertical, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-g", SplitGrid, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-u", Unsplit, Some("ZenBrowser")),
+        KeyBinding::new("escape", CloseOverlays, Some("ZenBrowser")),
     ]);
 }
 
@@ -3148,4 +3260,20 @@ pub fn wake_channel() -> (
     UnboundedReceiver<()>,
 ) {
     unbounded()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shifted_split_ratios;
+
+    #[test]
+    fn split_ratio_pair_preserves_sum_and_floor() {
+        let next = shifted_split_ratios(&[0.25, 0.25, 0.25, 0.25], 0, 2, 0.1, 0.05);
+        assert!((next[0] - 0.35).abs() < 0.0001);
+        assert!((next[2] - 0.15).abs() < 0.0001);
+        assert!((next.iter().sum::<f32>() - 1.0).abs() < 0.0001);
+        let clamped = shifted_split_ratios(&[0.25, 0.25], 0, 1, 1.0, 0.1);
+        assert!((clamped[0] - 0.4).abs() < 0.0001);
+        assert!((clamped[1] - 0.1).abs() < 0.0001);
+    }
 }

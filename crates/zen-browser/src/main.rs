@@ -106,7 +106,7 @@ fn main() -> Result<()> {
             });
             cx.set_menus(vec![
                 Menu {
-                    name: "Zen".into(),
+                    name: "Zen Rust (experimental)".into(),
                     items: vec![
                         MenuItem::action("New Window", NewWindow),
                         MenuItem::separator(),
@@ -148,9 +148,9 @@ fn open_window(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some(if private {
-                    "Zen Private".into()
+                    "Zen Rust Private (experimental)".into()
                 } else {
-                    "Zen".into()
+                    "Zen Rust (experimental)".into()
                 }),
                 appears_transparent: true,
                 ..Default::default()

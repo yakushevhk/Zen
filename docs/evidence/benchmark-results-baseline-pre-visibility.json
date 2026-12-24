@@ -1,0 +1,531 @@
+{
+  "schema": 1,
+  "machine": {
+    "platform": "Linux",
+    "release": "6.8.0-1060-aws",
+    "machine": "x86_64",
+    "cpus": 8
+  },
+  "method": "3+ externally timed process launches by default; RSS sums the whole child process tree; idle CPU is a 3 second /proc CPU-time delta after a 4 second settle",
+  "fixture": "fixtures/browser-test.html over local loopback HTTP",
+  "sizes": {
+    "rust_binary_mib": 153.5,
+    "upstream_install_mib": 415.5
+  },
+  "raw": {
+    "rust": {
+      "startup": [
+        {
+          "cold": {
+            "startup_ms": 115.2,
+            "rss_mib": 442.6,
+            "idle_cpu_percent": 0.66,
+            "profile": "/tmp/zen-bench-profile-rust-a_5h2d97/profile"
+          },
+          "warm": {
+            "startup_ms": 114.7,
+            "rss_mib": 443.4,
+            "idle_cpu_percent": 0.99,
+            "profile": "/tmp/zen-bench-profile-rust-a_5h2d97/profile"
+          }
+        },
+        {
+          "cold": {
+            "startup_ms": 112.4,
+            "rss_mib": 444.5,
+            "idle_cpu_percent": 0.99,
+            "profile": "/tmp/zen-bench-profile-rust-zgbu6zpr/profile"
+          },
+          "warm": {
+            "startup_ms": 113.6,
+            "rss_mib": 443.0,
+            "idle_cpu_percent": 0.66,
+            "profile": "/tmp/zen-bench-profile-rust-zgbu6zpr/profile"
+          }
+        },
+        {
+          "cold": {
+            "startup_ms": 111.3,
+            "rss_mib": 436.6,
+            "idle_cpu_percent": 0.66,
+            "profile": "/tmp/zen-bench-profile-rust-s_al8z9u/profile"
+          },
+          "warm": {
+            "startup_ms": 110.5,
+            "rss_mib": 443.4,
+            "idle_cpu_percent": 0.66,
+            "profile": "/tmp/zen-bench-profile-rust-s_al8z9u/profile"
+          }
+        }
+      ],
+      "memory": [
+        {
+          "tabs": 1,
+          "rows": [
+            {
+              "startup_ms": 110.3,
+              "rss_mib": 436.2,
+              "idle_cpu_percent": 0.99,
+              "profile": "/tmp/zen-bench-rust-ybjuh5xd/profile"
+            },
+            {
+              "startup_ms": 109.7,
+              "rss_mib": 436.6,
+              "idle_cpu_percent": 0.66,
+              "profile": "/tmp/zen-bench-rust-ip2mzkcm/profile"
+            },
+            {
+              "startup_ms": 110.2,
+              "rss_mib": 443.1,
+              "idle_cpu_percent": 1.32,
+              "profile": "/tmp/zen-bench-rust-28ncn353/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 5,
+          "rows": [
+            {
+              "startup_ms": 107.6,
+              "rss_mib": 1417.3,
+              "idle_cpu_percent": 0.99,
+              "profile": "/tmp/zen-bench-rust-a0q24r8v/profile"
+            },
+            {
+              "startup_ms": 108.6,
+              "rss_mib": 1418.5,
+              "idle_cpu_percent": 1.0,
+              "profile": "/tmp/zen-bench-rust-ob1y1w5j/profile"
+            },
+            {
+              "startup_ms": 110.7,
+              "rss_mib": 1424.2,
+              "idle_cpu_percent": 0.66,
+              "profile": "/tmp/zen-bench-rust-p67vlhwq/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 20,
+          "rows": [
+            {
+              "startup_ms": 109.1,
+              "rss_mib": 5086.3,
+              "idle_cpu_percent": 0.66,
+              "profile": "/tmp/zen-bench-rust-rwawr8oi/profile"
+            },
+            {
+              "startup_ms": 110.1,
+              "rss_mib": 5076.6,
+              "idle_cpu_percent": 0.33,
+              "profile": "/tmp/zen-bench-rust-y0qmg3l5/profile"
+            },
+            {
+              "startup_ms": 111.0,
+              "rss_mib": 5077.4,
+              "idle_cpu_percent": 0.99,
+              "profile": "/tmp/zen-bench-rust-fx0edsub/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 50,
+          "rows": [
+            {
+              "startup_ms": 128.1,
+              "rss_mib": 12427.0,
+              "idle_cpu_percent": 145.62,
+              "profile": "/tmp/zen-bench-rust-aamofzo3/profile"
+            },
+            {
+              "startup_ms": 123.2,
+              "rss_mib": 12406.9,
+              "idle_cpu_percent": 119.05,
+              "profile": "/tmp/zen-bench-rust-tgxy1ygm/profile"
+            },
+            {
+              "startup_ms": 106.9,
+              "rss_mib": 12425.6,
+              "idle_cpu_percent": 130.88,
+              "profile": "/tmp/zen-bench-rust-24yq5qyg/profile"
+            }
+          ]
+        }
+      ]
+    },
+    "upstream": {
+      "startup": [
+        {
+          "cold": {
+            "startup_ms": 960.0,
+            "rss_mib": 1874.3,
+            "idle_cpu_percent": 41.39,
+            "profile": "/tmp/zen-bench-profile-upstream-8v93h69p/profile"
+          },
+          "warm": {
+            "startup_ms": 823.8,
+            "rss_mib": 1186.5,
+            "idle_cpu_percent": 3.99,
+            "profile": "/tmp/zen-bench-profile-upstream-8v93h69p/profile"
+          }
+        },
+        {
+          "cold": {
+            "startup_ms": 930.5,
+            "rss_mib": 1878.7,
+            "idle_cpu_percent": 51.05,
+            "profile": "/tmp/zen-bench-profile-upstream-5qxx5qx3/profile"
+          },
+          "warm": {
+            "startup_ms": 802.2,
+            "rss_mib": 1201.0,
+            "idle_cpu_percent": 0.99,
+            "profile": "/tmp/zen-bench-profile-upstream-5qxx5qx3/profile"
+          }
+        },
+        {
+          "cold": {
+            "startup_ms": 1041.9,
+            "rss_mib": 1887.0,
+            "idle_cpu_percent": 42.37,
+            "profile": "/tmp/zen-bench-profile-upstream-hakaqfsr/profile"
+          },
+          "warm": {
+            "startup_ms": 778.3,
+            "rss_mib": 1208.3,
+            "idle_cpu_percent": 1.32,
+            "profile": "/tmp/zen-bench-profile-upstream-hakaqfsr/profile"
+          }
+        }
+      ],
+      "memory": [
+        {
+          "tabs": 1,
+          "rows": [
+            {
+              "startup_ms": 916.4,
+              "rss_mib": 1876.5,
+              "idle_cpu_percent": 40.07,
+              "profile": "/tmp/zen-bench-upstream-3gsjwznh/profile"
+            },
+            {
+              "startup_ms": 1010.1,
+              "rss_mib": 1874.1,
+              "idle_cpu_percent": 41.19,
+              "profile": "/tmp/zen-bench-upstream-eif_q6as/profile"
+            },
+            {
+              "startup_ms": 992.3,
+              "rss_mib": 1869.1,
+              "idle_cpu_percent": 63.57,
+              "profile": "/tmp/zen-bench-upstream-8uro_6zm/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 5,
+          "rows": [
+            {
+              "startup_ms": 958.6,
+              "rss_mib": 2808.3,
+              "idle_cpu_percent": 44.06,
+              "profile": "/tmp/zen-bench-upstream-vytuw9al/profile"
+            },
+            {
+              "startup_ms": 984.1,
+              "rss_mib": 2813.7,
+              "idle_cpu_percent": 49.0,
+              "profile": "/tmp/zen-bench-upstream-v674mwr0/profile"
+            },
+            {
+              "startup_ms": 949.8,
+              "rss_mib": 2791.0,
+              "idle_cpu_percent": 52.42,
+              "profile": "/tmp/zen-bench-upstream-8c8u5xue/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 20,
+          "rows": [
+            {
+              "startup_ms": 912.3,
+              "rss_mib": 4156.5,
+              "idle_cpu_percent": 256.87,
+              "profile": "/tmp/zen-bench-upstream-aylqhylg/profile"
+            },
+            {
+              "startup_ms": 927.7,
+              "rss_mib": 4162.2,
+              "idle_cpu_percent": 253.74,
+              "profile": "/tmp/zen-bench-upstream-cemrns2b/profile"
+            },
+            {
+              "startup_ms": 920.6,
+              "rss_mib": 4144.1,
+              "idle_cpu_percent": 253.58,
+              "profile": "/tmp/zen-bench-upstream-iypyhr0w/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 50,
+          "rows": [
+            {
+              "startup_ms": 985.6,
+              "rss_mib": 3186.6,
+              "idle_cpu_percent": 162.89,
+              "profile": "/tmp/zen-bench-upstream-77ijn16q/profile"
+            },
+            {
+              "startup_ms": 997.5,
+              "rss_mib": 3144.7,
+              "idle_cpu_percent": 162.58,
+              "profile": "/tmp/zen-bench-upstream-mk5skyk1/profile"
+            },
+            {
+              "startup_ms": 940.2,
+              "rss_mib": 2849.1,
+              "idle_cpu_percent": 155.64,
+              "profile": "/tmp/zen-bench-upstream-zaqv10p9/profile"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "summary": {
+    "rust": {
+      "cold_startup_ms": {
+        "median": 112.4,
+        "min": 111.3,
+        "max": 115.2,
+        "runs": [
+          115.2,
+          112.4,
+          111.3
+        ]
+      },
+      "warm_startup_ms": {
+        "median": 113.6,
+        "min": 110.5,
+        "max": 114.7,
+        "runs": [
+          114.7,
+          113.6,
+          110.5
+        ]
+      },
+      "memory": [
+        {
+          "tabs": 1,
+          "rss_mib": {
+            "median": 436.6,
+            "min": 436.2,
+            "max": 443.1,
+            "runs": [
+              436.2,
+              436.6,
+              443.1
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 0.99,
+            "min": 0.66,
+            "max": 1.32,
+            "runs": [
+              0.99,
+              0.66,
+              1.32
+            ]
+          }
+        },
+        {
+          "tabs": 5,
+          "rss_mib": {
+            "median": 1418.5,
+            "min": 1417.3,
+            "max": 1424.2,
+            "runs": [
+              1417.3,
+              1418.5,
+              1424.2
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 0.99,
+            "min": 0.66,
+            "max": 1.0,
+            "runs": [
+              0.99,
+              1.0,
+              0.66
+            ]
+          }
+        },
+        {
+          "tabs": 20,
+          "rss_mib": {
+            "median": 5077.4,
+            "min": 5076.6,
+            "max": 5086.3,
+            "runs": [
+              5086.3,
+              5076.6,
+              5077.4
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 0.66,
+            "min": 0.33,
+            "max": 0.99,
+            "runs": [
+              0.66,
+              0.33,
+              0.99
+            ]
+          }
+        },
+        {
+          "tabs": 50,
+          "rss_mib": {
+            "median": 12425.6,
+            "min": 12406.9,
+            "max": 12427.0,
+            "runs": [
+              12427.0,
+              12406.9,
+              12425.6
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 130.88,
+            "min": 119.05,
+            "max": 145.62,
+            "runs": [
+              145.62,
+              119.05,
+              130.88
+            ]
+          }
+        }
+      ]
+    },
+    "upstream": {
+      "cold_startup_ms": {
+        "median": 960.0,
+        "min": 930.5,
+        "max": 1041.9,
+        "runs": [
+          960.0,
+          930.5,
+          1041.9
+        ]
+      },
+      "warm_startup_ms": {
+        "median": 802.2,
+        "min": 778.3,
+        "max": 823.8,
+        "runs": [
+          823.8,
+          802.2,
+          778.3
+        ]
+      },
+      "memory": [
+        {
+          "tabs": 1,
+          "rss_mib": {
+            "median": 1874.1,
+            "min": 1869.1,
+            "max": 1876.5,
+            "runs": [
+              1876.5,
+              1874.1,
+              1869.1
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 41.19,
+            "min": 40.07,
+            "max": 63.57,
+            "runs": [
+              40.07,
+              41.19,
+              63.57
+            ]
+          }
+        },
+        {
+          "tabs": 5,
+          "rss_mib": {
+            "median": 2808.3,
+            "min": 2791.0,
+            "max": 2813.7,
+            "runs": [
+              2808.3,
+              2813.7,
+              2791.0
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 49.0,
+            "min": 44.06,
+            "max": 52.42,
+            "runs": [
+              44.06,
+              49.0,
+              52.42
+            ]
+          }
+        },
+        {
+          "tabs": 20,
+          "rss_mib": {
+            "median": 4156.5,
+            "min": 4144.1,
+            "max": 4162.2,
+            "runs": [
+              4156.5,
+              4162.2,
+              4144.1
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 253.74,
+            "min": 253.58,
+            "max": 256.87,
+            "runs": [
+              256.87,
+              253.74,
+              253.58
+            ]
+          }
+        },
+        {
+          "tabs": 50,
+          "rss_mib": {
+            "median": 3144.7,
+            "min": 2849.1,
+            "max": 3186.6,
+            "runs": [
+              3186.6,
+              3144.7,
+              2849.1
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 162.58,
+            "min": 155.64,
+            "max": 162.89,
+            "runs": [
+              162.89,
+              162.58,
+              155.64
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

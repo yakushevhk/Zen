@@ -1,0 +1,60 @@
+# Feature and Zen parity matrix
+
+Statuses:
+
+- **works-verified**: exercised in the real GUI or a controlled engine integration test during this project.
+- **implemented-partial**: code exists and some behavior is visible/working, but the full UX or edge cases are not complete/verified.
+- **engine-limited**: blocked or unreliable because of Servo 0.9.
+- **missing**: no honest implementation.
+
+This matrix compares UX concepts, not source code/assets. It does not claim official Zen compatibility.
+
+| Feature | This browser | Notes/evidence |
+|---|---|---|
+| Native desktop UI | works-verified | GPUI/Ely Linux window opened and driven on `DISPLAY=:0`. |
+| Real web rendering | works-verified | Servo renders controlled fixture; JS/DOM/forms/link navigation verified. |
+| Rust-first engine | implemented-partial | Servo is Rust-first but not a complete replacement for Gecko/Chromium/WebKit. |
+| Vertical tabs | works-verified | sidebar tab rows, close buttons, active state, real switching. |
+| Tab reorder | implemented-partial | drag payload/reorder implemented; broader edge cases not exhaustively verified. |
+| Pinned/essential tabs | implemented-partial | state/UI support exists; not all upstream behaviors replicated. |
+| Tab groups | implemented-partial | state field exists; full visual grouping UX is incomplete. |
+| Workspaces | works-verified | workspace strip, add/select, drag tab to workspace, color/icon/name model. |
+| Workspace containers/profiles | missing | model has container field but no isolated container implementation. |
+| Command palette/tab search | implemented-partial | opens palette, searches tabs/bookmarks/history and commands. |
+| Address autocomplete | implemented-partial | matches bookmarks/history/open tabs; Ctrl+L selects existing text; no external suggest service. |
+| Back/forward/reload/stop | works-verified | wired to Servo navigation; back/forward depends on engine session history correctness. |
+| New/close/reopen tab | works-verified | shortcuts and sidebar controls; reopen uses serialized closed-tab stack. |
+| Multi-window | implemented-partial | Ctrl+N/Ctrl+Shift+W spawns an independent process/window, verified in `docs/evidence/multiwindow-processes.png`; windows do not synchronize state. |
+| Private browsing | implemented-partial | separate ephemeral process/profile verified in `docs/evidence/private-window.png`; root is removed after clean exit and private cookie isolation test passes. Persistent engine storage semantics remain limited. |
+| Session restore | works-verified | restart and `kill -9` crash-restore manually verified. |
+| Split view up to 4 live pages | works-verified | four live controlled/public pages were visible in one grid; see `docs/evidence/grid-four-live-pages.png`. |
+| Split resize | works-verified | horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`. |
+| Glance | implemented-partial | modifier-click overlay opens a real page; lifecycle/edge cases incomplete. |
+| Compact mode | implemented-partial | cycles sidebar/toolbar visibility from settings/shortcut; hover reveal not equivalent to upstream polish. |
+| Keyboard shortcuts | works-verified | core mappings documented in README/source; not full upstream set. |
+| Native menus/context menus | implemented-partial | app menu and link context menu exist; full page/image/tab context menus incomplete. |
+| Bookmarks | implemented-partial | toggle/list/search/export support; no rich folders/editing UX. |
+| History | implemented-partial | shell history records completed navigations and panel/search. |
+| Downloads | engine-limited | no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
+| Find in page | implemented-partial | uses engine evaluation/`window.find`, count display; no full highlight navigation UX. |
+| Zoom | implemented-partial | per-tab zoom forwarded to engine. |
+| Fullscreen | implemented-partial | fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete. |
+| Light/dark/system themes | implemented-partial | theme cycling implemented; precise system-theme following depends on platform integration. |
+| Settings/profile UI | implemented-partial | settings panel, clear/export/reset permissions; no full profile manager. |
+| Camera/mic/geolocation/notifications prompts | implemented-partial | permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support. |
+| Per-site permissions | works-verified | allow/deny decisions persist in browser settings and can reset. |
+| Cookie/storage isolation | implemented-partial | private-process cookie test passes; persistent cross-restart engine storage is unreliable in Servo 0.9. |
+| Certificate error page | engine-limited | self-signed TLS fails closed and shows an engine-generated/unpolished page; see `docs/evidence/certificate-error.png`. |
+| Clear browsing data | implemented-partial | shell data clear plus Servo memory/storage clear APIs; deletion guarantees not independently audited. |
+| Import/export | implemented-partial | explicit export and limited import helpers; no automatic personal-profile import. |
+| Accessibility/focus keyboard | implemented-partial | focus handles/keyboard shortcuts exist; platform accessibility tree missing. |
+| HiDPI | implemented-partial | scale forwarded to renderer; only one Linux display environment verified. |
+| Loading/error/empty states | implemented-partial | status/panel empty states and load failures visible; polish incomplete. |
+| Favicons/titles | implemented-partial | titles verified; favicon support incomplete/engine-dependent. |
+| Scrolling | works-verified | real page scrolling/input exercised. |
+| Video/media | engine-limited | control UI responded visually in manual test, but timestamp did not advance in one run; not claimed as working. |
+| DevTools | missing | no verified embedding API integration. |
+| Extensions | missing | no verified engine capability. |
+| DRM | missing | intentionally no bypass; Servo does not provide mainstream DRM parity. |
+| Automatic updates | missing | none. |
+| macOS/Windows support | untested | no claim; only Linux/X11 session was exercised. |
