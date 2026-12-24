@@ -292,16 +292,42 @@
       "id": "P0-G",
       "feature": "Frame loop, input queues and cleanup leaks",
       "area": "p0",
-      "status": "NOT-STARTED",
-      "current_result": "Owner audit reproduced/identified risk in baseline; remediation not started in this branch yet.",
-      "target": "",
-      "acceptance": "",
-      "code_paths": [],
-      "tests": [],
-      "evidence": [],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "implement in P0 order"
+      "status": "VERIFIED",
+      "current_result": "Idle pumping is wake-driven instead of a fixed 33 ms timer; state saves are dirty-only and debounced (verified at 5.15 s). Mouse input is bounded/coalesced without crossing click ordering and is sent before engine spin; controlled release click navigation passes. Frame pumping consumes dirty frames only, animation uses the custom refresh driver, frame timestamps are bounded, and engine/UI close paths remove frames, favicons, navigation/control state, inputs, pending views and permission requests. The 500-open/close regression ended with zero engine memory-stat entries and fds 14->14. A 30-minute release GUI soak performing one controlled tab open/close per minute ended with threads 83->83, fds 106->106, one child process, RSS 374116->370444 KiB (peak 391436 KiB), and per-minute CPU ticks 39-62.",
+      "target": "No unbounded frame/input/save queues or deterministic close-path leaks; idle browser sleeps; active animation/input remains ordered and responsive.",
+      "acceptance": "500 open/close integration clean; 30-minute GUI open/close soak has flat fds/threads/children and no positive RSS slope; static release idle snapshot stable; rAF and click navigation regressions pass.",
+      "code_paths": [
+        "crates/zen-ui/src/lib.rs:81",
+        "crates/zen-ui/src/lib.rs:98",
+        "crates/zen-ui/src/lib.rs:613",
+        "crates/zen-ui/src/lib.rs:636",
+        "crates/zen-ui/src/lib.rs:685",
+        "crates/zen-ui/src/lib.rs:961",
+        "crates/zen-engine/src/lib.rs:198",
+        "crates/zen-engine/src/lib.rs:497",
+        "crates/zen-engine/src/lib.rs:569",
+        "crates/zen-engine/src/lib.rs:585",
+        "crates/zen-engine/src/rendering.rs:27",
+        "crates/zen-engine/src/rendering.rs:80"
+      ],
+      "tests": [
+        "zen-ui::tests::mouse_input_queue_is_bounded_and_preserves_click_order",
+        "zen-ui::tests::consecutive_mouse_movement_coalesces_without_crossing_clicks",
+        "zen-tests::tests::servo_500_open_close_soak_has_deterministic_cleanup",
+        "zen-tests::tests::servo_animation_frames_progress_on_refresh_driver",
+        "GUI release click navigation",
+        "30-minute release GUI open/close soak"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0g-500-open-close.txt",
+        "docs/evidence/ready-p0g-animation-test.txt",
+        "docs/evidence/ready-p0g-final-validation.txt",
+        "docs/evidence/ready-p0g-release-click-navigation.png",
+        "docs/evidence/ready-p0g-30min-soak.jsonl"
+      ],
+      "verified_sha": "ccb3758762981a5c384e66c5822819c403ab4291",
+      "external_constraints": "The 30-minute result is a controlled single-fixture Linux/X11 release soak on this VM. Active animation CPU remains a separate P0-I rendering-performance concern; raw process counts on the shared VM can include orphaned Servo processes from earlier abnormal terminations.",
+      "next_step": "Use the bounded loop/cleanup baseline for P0-I rendering and hibernation measurements."
     },
     {
       "id": "P0-H",
