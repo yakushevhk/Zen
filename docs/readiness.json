@@ -115,9 +115,9 @@
         "cargo test -p zen-browser --bin zen: 3 passed",
         "cargo clippy targeted: 0"
       ],
-      "verified_sha": "pending-checkpoint",
+      "verified_sha": "6323ab6",
       "external_constraints": "Windows are explicitly independent because separate Servo runtimes cannot safely share one process/global config; there is no cross-window live synchronization.",
-      "next_step": "include in checkpoint commit"
+      "next_step": "verified in checkpoint 6323ab6"
     },
     {
       "id": "P0-C",

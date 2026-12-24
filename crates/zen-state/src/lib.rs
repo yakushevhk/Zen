@@ -582,6 +582,23 @@ impl BrowserState {
         }
     }
 
+    pub fn update_history_title(&mut self, url: &str, title: &str) -> bool {
+        if title.trim().is_empty() {
+            return false;
+        }
+        if self.history_index.len() != self.history.len() {
+            self.rebuild_history_index();
+        }
+        let Some(index) = self.history_index.get(&canonical_history_key(url)).copied() else {
+            return false;
+        };
+        let Some(entry) = self.history.get_mut(index) else {
+            return false;
+        };
+        entry.title = title.trim().to_string();
+        true
+    }
+
     fn rebuild_history_index(&mut self) {
         self.history_index = self
             .history
@@ -1102,6 +1119,15 @@ mod tests {
             normalize_url_or_search("javascript:alert(1)", ""),
             "about:blank"
         );
+    }
+
+    #[test]
+    fn history_title_can_be_completed_later() {
+        let mut state = BrowserState::default();
+        state.add_history("https://example.test", "", 10, false);
+        assert!(state.update_history_title("https://example.test/", "Example"));
+        assert_eq!(state.history[0].title, "Example");
+        assert!(!state.update_history_title("https://missing.test", "Missing"));
     }
 
     #[test]

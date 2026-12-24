@@ -96,4 +96,4 @@ The artifact is a Linux x86_64 executable built/tested on the local Debian/Ubunt
 
 ## License
 
-Project code is MPL-2.0. Servo is MPL-2.0. The repository vendors `servo-script` solely to apply a narrowly scoped embedder-control focus/blur fix; the patch and provenance are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). GPUI, Ely components and all other dependencies retain their own licenses; see the inventory above. Upstream Zen Browser is Firefox-based MPL-2.0, but no closed upstream assets or proprietary identity are copied here.
+Project code is MPL-2.0. Servo is MPL-2.0. The repository vendors `servo-script` for a narrowly scoped embedder-control focus/blur fix and `servo-storage` for memory-only temporary client storage; the patches and provenance are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). GPUI, Ely components and all other dependencies retain their own licenses; see the inventory above. Upstream Zen Browser is Firefox-based MPL-2.0, but no closed upstream assets or proprietary identity are copied here.

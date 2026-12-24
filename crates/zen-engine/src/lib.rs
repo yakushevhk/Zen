@@ -269,6 +269,10 @@ pub struct EngineTab {
     pub rendering_context: Rc<ZenRenderingContext>,
 }
 
+fn servo_config_dir(config: &EngineConfig) -> Option<PathBuf> {
+    (!config.temporary_storage).then(|| config.config_dir.clone())
+}
+
 pub struct EngineRuntime {
     servo: Servo,
     shared: Rc<SharedEngineState>,
@@ -282,7 +286,7 @@ impl EngineRuntime {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let opts = Opts {
-            config_dir: Some(config.config_dir.clone()),
+            config_dir: servo_config_dir(&config),
             temporary_storage: config.temporary_storage,
             multiprocess: config.multiprocess,
             sandbox: config.sandbox,
@@ -812,5 +816,13 @@ mod tests {
         assert!(config.multiprocess);
         assert!(!config.sandbox);
         assert!(!config.temporary_storage);
+    }
+
+    #[test]
+    fn temporary_storage_disables_engine_config_dir() {
+        let mut config = EngineConfig::default();
+        assert_eq!(servo_config_dir(&config), Some(config.config_dir.clone()));
+        config.temporary_storage = true;
+        assert_eq!(servo_config_dir(&config), None);
     }
 }

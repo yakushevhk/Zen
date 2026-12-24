@@ -24,8 +24,8 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 | Address autocomplete | implemented-partial | centered Ctrl+L suggestions match bookmarks/history/open tabs, deduplicate results and support ArrowUp/ArrowDown/Enter/Escape; no external suggest service. |
 | Back/forward/reload/stop | works-verified | wired to Servo navigation; back/forward depends on engine session history correctness. |
 | New/close/reopen tab | works-verified | shortcuts and sidebar controls; reopen uses serialized closed-tab stack. |
-| Multi-window | implemented-partial | Ctrl+N/Ctrl+Shift+W spawns an independent process/window, verified in `docs/evidence/multiwindow-processes.png`; windows do not synchronize state. |
-| Private browsing | implemented-partial | separate ephemeral process/profile verified in `docs/evidence/private-window.png`; root is removed after clean exit and private cookie isolation test passes. Persistent engine storage semantics remain limited. |
+| Multi-window | implemented-partial | Ctrl+N spawns an independent process/window and Ctrl+Shift+W closes the current window, verified in `docs/evidence/multiwindow-processes.png`; windows do not synchronize state. |
+| Private browsing | implemented-partial | separate ephemeral process/profile verified; owner-only unique root is removed after clean exit, crash test left zero files, and private cookie/storage isolation test passes. Popup/private inheritance is fixed on the ready branch. Persistent non-private engine storage semantics remain limited. |
 | Session restore | works-verified | restart and `kill -9` crash-restore manually verified. |
 | Split view up to 4 live pages | works-verified | two/three/four live controlled/public panes with per-pane headers/layout controls verified; see `redesign-split.png`, `redesign-split-three-panes.png` and `redesign-grid-four-panes.png`. |
 | Split resize | works-verified | horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`. |

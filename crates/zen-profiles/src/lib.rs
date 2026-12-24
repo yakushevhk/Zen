@@ -1,5 +1,6 @@
 //! Persistent browser profiles and session storage.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,16 +93,34 @@ impl Profile {
     }
 
     pub fn private() -> Result<Self> {
-        let root = std::env::temp_dir().join(format!("zen-private-{}", std::process::id()));
-        if root.exists() {
-            fs::remove_dir_all(&root).with_context(|| format!("clearing {}", root.display()))?;
+        cleanup_stale_private_profiles();
+        for _ in 0..8 {
+            let root = std::env::temp_dir().join(format!(
+                "zen-private-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&root) {
+                Ok(()) => {
+                    return Ok(Self {
+                        name: "private".into(),
+                        root,
+                        private: true,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("creating {}", root.display()));
+                }
+            }
         }
-        fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        Ok(Self {
-            name: "private".into(),
-            root,
-            private: true,
-        })
+        bail!("could not allocate a unique private profile directory");
     }
 
     pub fn engine_config_dir(&self) -> PathBuf {
@@ -159,36 +178,97 @@ impl Profile {
             return Ok(());
         }
         let path = self.session_path();
-        write_atomic(&path, &serde_json::to_vec_pretty(state)?)
+        let mut state = state.clone();
+        if state.tabs.iter().any(|tab| tab.private) {
+            state.tabs.retain(|tab| !tab.private);
+            state.closed.retain(|closed| !closed.tab.private);
+            state.normalize();
+        }
+        write_atomic(&path, &serde_json::to_vec_pretty(&state)?)
     }
 
     pub fn export_user_data(&self, state: &BrowserState, destination: &Path) -> Result<()> {
         let export = ExportFile {
             format: "zen-rust-export-v1".into(),
-            bookmarks: state.bookmarks.clone(),
-            history: state.history.clone(),
-            settings: state.settings.clone(),
+            bookmarks: state
+                .bookmarks
+                .iter()
+                .filter(|bookmark| valid_import_url(&bookmark.url))
+                .take(MAX_IMPORT_BOOKMARKS)
+                .map(|bookmark| zen_state::Bookmark {
+                    url: bookmark.url.clone(),
+                    title: clean_import_text(&bookmark.title, MAX_IMPORT_TEXT),
+                    folder: clean_import_text(&bookmark.folder, 100),
+                })
+                .collect(),
+            history: state
+                .history
+                .iter()
+                .filter(|entry| !entry.private && valid_import_url(&entry.url))
+                .take(zen_state::MAX_HISTORY_ENTRIES)
+                .map(|entry| zen_state::HistoryEntry {
+                    url: entry.url.clone(),
+                    title: clean_import_text(&entry.title, MAX_IMPORT_TEXT),
+                    timestamp_unix: clean_timestamp(entry.timestamp_unix),
+                    private: false,
+                })
+                .collect(),
+            settings: sanitized_settings(&state.settings),
         };
         write_atomic(destination, &serde_json::to_vec_pretty(&export)?)
     }
 
     /// Imports only a file explicitly chosen by the user. This never scans or reads another
-    /// browser's profile directory by itself.
+    /// browser's profile directory by itself. Settings are not imported unless explicitly requested.
     pub fn import_user_data(&self, source: &Path, state: &mut BrowserState) -> Result<usize> {
-        let bytes = fs::read(source).with_context(|| format!("reading {}", source.display()))?;
+        self.import_user_data_with_options(source, state, ImportOptions::default())
+    }
+
+    pub fn import_user_data_with_options(
+        &self,
+        source: &Path,
+        state: &mut BrowserState,
+        options: ImportOptions,
+    ) -> Result<usize> {
+        let bytes = read_import_bytes(source)?;
         if let Ok(export) = serde_json::from_slice::<ExportFile>(&bytes) {
             if export.format != "zen-rust-export-v1" {
                 bail!("unsupported export format");
             }
+            if export.bookmarks.len() > MAX_IMPORT_BOOKMARKS
+                || export.history.len() > zen_state::MAX_HISTORY_ENTRIES
+            {
+                bail!("import file exceeds supported entry limits");
+            }
             let mut added = 0;
             for bookmark in export.bookmarks {
+                if !valid_import_url(&bookmark.url) {
+                    continue;
+                }
+                let bookmark = zen_state::Bookmark {
+                    url: bookmark.url,
+                    title: clean_import_text(&bookmark.title, MAX_IMPORT_TEXT),
+                    folder: clean_import_text(&bookmark.folder, 100),
+                };
                 if !state.bookmarks.iter().any(|item| item.url == bookmark.url) {
                     state.bookmarks.push(bookmark);
                     added += 1;
                 }
             }
-            state.history.extend(export.history);
-            state.settings = export.settings;
+            for entry in export.history {
+                if !entry.private && valid_import_url(&entry.url) {
+                    state.add_history(
+                        entry.url,
+                        clean_import_text(&entry.title, MAX_IMPORT_TEXT),
+                        clean_timestamp(entry.timestamp_unix),
+                        false,
+                    );
+                }
+            }
+            if options.import_settings {
+                state.settings = sanitized_settings(&export.settings);
+            }
+            state.normalize();
             return Ok(added);
         }
 
@@ -199,30 +279,77 @@ impl Profile {
             let Some(rest) = line.split_once("HREF=\"").map(|(_, rest)| rest) else {
                 continue;
             };
-            let Some((url, rest)) = rest.split_once('\"') else {
+            let Some((url, rest)) = rest.split_once('"') else {
                 continue;
             };
+            if !valid_import_url(url) {
+                continue;
+            }
             let title = rest
                 .split_once('>')
                 .and_then(|(_, title)| title.split_once('<'))
                 .map(|(title, _)| title.trim())
                 .filter(|title| !title.is_empty())
                 .unwrap_or(url);
-            if (url.starts_with("http://") || url.starts_with("https://"))
-                && !state.bookmarks.iter().any(|item| item.url == url)
-            {
+            if added >= MAX_IMPORT_BOOKMARKS {
+                bail!("import file exceeds supported bookmark limit");
+            }
+            if !state.bookmarks.iter().any(|item| item.url == url) {
                 state.bookmarks.push(zen_state::Bookmark {
                     url: url.into(),
-                    title: title.into(),
+                    title: clean_import_text(title, MAX_IMPORT_TEXT),
                     folder: "Imported".into(),
                 });
                 added += 1;
             }
         }
         if added == 0 {
-            bail!("no bookmarks found in the selected file");
+            bail!("no valid bookmarks found in the selected file");
         }
+        state.normalize();
         Ok(added)
+    }
+
+    pub fn preview_import(&self, source: &Path) -> Result<ImportPreview> {
+        let bytes = read_import_bytes(source)?;
+        if let Ok(export) = serde_json::from_slice::<ExportFile>(&bytes) {
+            if export.format != "zen-rust-export-v1" {
+                bail!("unsupported export format");
+            }
+            return Ok(ImportPreview {
+                format: export.format,
+                bookmarks: export
+                    .bookmarks
+                    .iter()
+                    .filter(|bookmark| valid_import_url(&bookmark.url))
+                    .count(),
+                history: export
+                    .history
+                    .iter()
+                    .filter(|entry| !entry.private && valid_import_url(&entry.url))
+                    .count(),
+                settings_present: true,
+                bytes: bytes.len() as u64,
+            });
+        }
+        let text = String::from_utf8(bytes.clone())
+            .context("import file is neither Zen export JSON nor UTF-8 bookmarks HTML")?;
+        let bookmarks = text
+            .lines()
+            .filter_map(|line| line.split_once("HREF=\"").map(|(_, rest)| rest))
+            .filter_map(|rest| rest.split_once('"').map(|(url, _)| url))
+            .filter(|url| valid_import_url(url))
+            .count();
+        if bookmarks == 0 {
+            bail!("no valid bookmarks found in the selected file");
+        }
+        Ok(ImportPreview {
+            format: "bookmarks-html".into(),
+            bookmarks,
+            history: 0,
+            settings_present: false,
+            bytes: bytes.len() as u64,
+        })
     }
 
     pub fn clear_profile_data(&self) -> Result<()> {
@@ -259,6 +386,134 @@ struct ExportFile {
     bookmarks: Vec<zen_state::Bookmark>,
     history: Vec<zen_state::HistoryEntry>,
     settings: zen_state::BrowserSettings,
+}
+
+const MAX_IMPORT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_IMPORT_BOOKMARKS: usize = 10_000;
+const MAX_IMPORT_TEXT: usize = 512;
+const MAX_IMPORT_URL_BYTES: usize = 2048;
+const MAX_REASONABLE_TIMESTAMP: i64 = 4_102_444_800;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ImportOptions {
+    pub import_settings: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPreview {
+    pub format: String,
+    pub bookmarks: usize,
+    pub history: usize,
+    pub settings_present: bool,
+    pub bytes: u64,
+}
+
+fn cleanup_stale_private_profiles() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("zen-private-") else {
+            continue;
+        };
+        let Some((pid, _)) = rest.split_once('-') else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        let stale = cfg!(target_os = "linux") && !Path::new("/proc").join(pid.to_string()).exists();
+        if !stale || !path.is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.mode() & 0o777 != 0o700 {
+                continue;
+            }
+        }
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+fn read_import_bytes(source: &Path) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(source)
+        .with_context(|| format!("reading metadata for {}", source.display()))?;
+    if metadata.len() > MAX_IMPORT_BYTES {
+        bail!("import file exceeds 8 MiB limit");
+    }
+    fs::read(source).with_context(|| format!("reading {}", source.display()))
+}
+
+fn valid_import_url(value: &str) -> bool {
+    if value.len() > MAX_IMPORT_URL_BYTES || value.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn clean_import_text(input: &str, max_chars: usize) -> String {
+    let cleaned: String = input
+        .chars()
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        .collect();
+    cleaned.trim().chars().take(max_chars).collect()
+}
+
+fn clean_timestamp(timestamp: i64) -> i64 {
+    timestamp.clamp(0, MAX_REASONABLE_TIMESTAMP)
+}
+
+fn valid_search_engine(template: &str) -> bool {
+    if template.len() > MAX_IMPORT_URL_BYTES || !template.contains("%s") {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(&template.replace("%s", "test")) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+}
+
+fn sanitized_settings(input: &zen_state::BrowserSettings) -> zen_state::BrowserSettings {
+    let mut settings = input.clone();
+    if !valid_search_engine(&settings.search_engine) {
+        settings.search_engine = zen_state::BrowserSettings::default().search_engine;
+    }
+    if !settings.sidebar_width.is_finite() {
+        settings.sidebar_width = 244.0;
+    }
+    settings.sidebar_width = settings.sidebar_width.clamp(208.0, 320.0);
+    let mut overrides = HashMap::new();
+    for (key, decision) in &settings.permission_overrides {
+        let valid = key.len() <= 300
+            && !key.chars().any(char::is_control)
+            && key.split_once(':').is_some_and(|(feature, host)| {
+                matches!(
+                    feature,
+                    "camera" | "microphone" | "geolocation" | "notifications"
+                ) && !host.is_empty()
+                    && host.len() <= 253
+                    && !host.chars().any(char::is_whitespace)
+            });
+        if valid && overrides.len() < 1024 {
+            overrides.insert(key.clone(), *decision);
+        }
+    }
+    settings.permission_overrides = overrides;
+    settings
 }
 
 fn acquire_lock(path: &Path) -> Result<Option<ProfileLock>> {
@@ -467,6 +722,231 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stale_private_profile_directory_is_reclaimed() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let stale = std::env::temp_dir().join(format!("zen-private-{pid}-stale-test"));
+        fs::create_dir(&stale).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stale, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let profile = Profile::private().unwrap();
+        assert!(!stale.exists());
+        drop(profile);
+    }
+
+    #[test]
+    fn saved_session_filters_private_tabs_defensively() {
+        let root = test_root("private-session-filter");
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        state.new_tab("https://normal.test", false);
+        state.new_tab("https://private.test", true);
+        profile.save_session(&state).unwrap();
+        let loaded = profile.load_session().unwrap().unwrap();
+        assert_eq!(loaded.tabs.len(), 1);
+        assert_eq!(loaded.tabs[0].url, "https://normal.test");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn export_filters_private_and_unsafe_entries() {
+        let root = test_root("export-filter");
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        state.bookmarks.push(zen_state::Bookmark {
+            url: "https://valid.test".into(),
+            title: "Valid".into(),
+            folder: "Bookmarks".into(),
+        });
+        state.bookmarks.push(zen_state::Bookmark {
+            url: "javascript:alert(1)".into(),
+            title: "bad".into(),
+            folder: "Bookmarks".into(),
+        });
+        state.history.push(zen_state::HistoryEntry {
+            url: "https://valid.test".into(),
+            title: "Valid".into(),
+            timestamp_unix: 10,
+            private: false,
+        });
+        state.history.push(zen_state::HistoryEntry {
+            url: "https://private.test".into(),
+            title: "Private".into(),
+            timestamp_unix: 10,
+            private: true,
+        });
+        let destination = root.join("export.json");
+        profile.export_user_data(&state, &destination).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(destination).unwrap()).unwrap();
+        assert_eq!(value["bookmarks"].as_array().unwrap().len(), 1);
+        assert_eq!(value["history"].as_array().unwrap().len(), 1);
+        assert_eq!(value["history"][0]["url"], "https://valid.test");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_sanitizes_entries_and_preserves_settings_by_default() {
+        let root = test_root("import-filter");
+        let source = root.join("import.json");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            &source,
+            serde_json::json!({
+                "format":"zen-rust-export-v1",
+                "bookmarks":[
+                    {"url":"https://valid.test","title":"Valid","folder":"Imported"},
+                    {"url":"javascript:alert(1)","title":"Bad","folder":"Imported"}
+                ],
+                "history":[
+                    {"url":"https://valid.test","title":"Valid","timestamp_unix":10,"private":false},
+                    {"url":"https://private.test","title":"Private","timestamp_unix":10,"private":true},
+                    {"url":"javascript:alert(1)","title":"Bad","timestamp_unix":10,"private":false}
+                ],
+                "settings": serde_json::to_value(zen_state::BrowserSettings::default()).unwrap()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        state.settings.search_engine = "https://custom.test/?q=%s".into();
+        let added = profile.import_user_data(&source, &mut state).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(state.bookmarks.len(), 1);
+        assert_eq!(state.history.len(), 1);
+        assert!(state.history.iter().all(|entry| !entry.private));
+        assert_eq!(state.settings.search_engine, "https://custom.test/?q=%s");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_settings_import_is_sanitized() {
+        let root = test_root("settings-filter");
+        let source = root.join("import.json");
+        fs::create_dir_all(&root).unwrap();
+        let mut settings = zen_state::BrowserSettings {
+            search_engine: "javascript:alert(1)".into(),
+            sidebar_width: 9999.0,
+            ..zen_state::BrowserSettings::default()
+        };
+        settings.permission_overrides.insert(
+            "geolocation:example.test".into(),
+            zen_state::PermissionDecision::Allow,
+        );
+        settings.permission_overrides.insert(
+            "evil:example.test".into(),
+            zen_state::PermissionDecision::Allow,
+        );
+        fs::write(
+            &source,
+            serde_json::json!({
+                "format":"zen-rust-export-v1",
+                "bookmarks":[],
+                "history":[],
+                "settings":serde_json::to_value(settings).unwrap()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        profile
+            .import_user_data_with_options(
+                &source,
+                &mut state,
+                ImportOptions {
+                    import_settings: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            state.settings.search_engine,
+            zen_state::BrowserSettings::default().search_engine
+        );
+        assert_eq!(state.settings.sidebar_width, 320.0);
+        assert_eq!(state.settings.permission_overrides.len(), 1);
+        assert!(
+            state
+                .settings
+                .permission_overrides
+                .contains_key("geolocation:example.test")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn oversized_import_is_rejected_before_reading() {
+        let root = test_root("oversized-import");
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("large.json");
+        fs::write(&source, vec![b' '; (8 * 1024 * 1024) + 1]).unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        assert!(profile.import_user_data(&source, &mut state).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_preview_reports_valid_counts_without_mutating_state() {
+        let root = test_root("import-preview");
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("import.json");
+        fs::write(
+            &source,
+            serde_json::json!({
+                "format":"zen-rust-export-v1",
+                "bookmarks":[
+                    {"url":"https://valid.test","title":"Valid","folder":"Imported"},
+                    {"url":"javascript:alert(1)","title":"Bad","folder":"Imported"}
+                ],
+                "history":[
+                    {"url":"https://valid.test","title":"Valid","timestamp_unix":10,"private":false},
+                    {"url":"https://private.test","title":"Private","timestamp_unix":10,"private":true}
+                ],
+                "settings":serde_json::to_value(zen_state::BrowserSettings::default()).unwrap()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let preview = profile.preview_import(&source).unwrap();
+        assert_eq!(preview.bookmarks, 1);
+        assert_eq!(preview.history, 1);
+        assert!(preview.settings_present);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn load_session_normalizes_migrated_state() {
         let root = std::env::temp_dir().join(format!(
@@ -506,5 +986,19 @@ mod tests {
             profile.root.clone()
         };
         assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_profile_directories_are_unique_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let first = Profile::private().unwrap();
+        let second = Profile::private().unwrap();
+        assert_ne!(first.root, second.root);
+        assert!(first.root.file_name().unwrap().to_string_lossy().len() > 40);
+        assert_eq!(
+            first.root.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }

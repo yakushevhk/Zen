@@ -40,6 +40,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # Ely requires these exact patched GPUI crates; a patch does not propagate through a dependency.
 [patch.crates-io]
 servo-script = { path = "vendor/servo-script" }
+servo-storage = { path = "vendor/servo-storage" }
 gpui_platform_web = { path = "vendor/gpui_platform_web" }
 zed-font-kit = { path = "vendor/zed-font-kit" }
 gpui = { path = "vendor/gpui" }

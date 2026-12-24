@@ -151,6 +151,25 @@ mod tests {
         }
     }
 
+    fn walkdir_files(root: &std::path::Path) -> usize {
+        let mut count = 0;
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
     fn spin_until(
         engine: &mut EngineRuntime,
         mut condition: impl FnMut(&mut EngineRuntime) -> bool,
@@ -274,6 +293,10 @@ mod tests {
                 stdout.contains(&format!("storage-result={expected}")),
                 "{mode} returned unexpected storage: {stdout}"
             );
+            assert!(
+                stdout.contains("storage-files=0"),
+                "{mode} wrote private storage files: {stdout}"
+            );
         }
         let _ = std::fs::remove_dir_all(persistent_root);
         let _ = std::fs::remove_dir_all(private_root);
@@ -288,7 +311,7 @@ mod tests {
         let url = std::env::var("ZEN_TEST_URL").expect("actor url");
         let root = std::path::PathBuf::from(std::env::var("ZEN_TEST_ROOT").expect("actor root"));
         let private = mode.ends_with("private");
-        let mut engine = engine(root, private);
+        let mut engine = engine(root.clone(), private);
         let tab = TabId::new();
         let path = if mode.starts_with("store") {
             "set-cookie"
@@ -319,6 +342,8 @@ mod tests {
         };
         println!("storage-result={rendered}");
         engine.close_tab(tab);
+        let files = walkdir_files(&root);
+        println!("storage-files={files}");
     }
 
     #[test]

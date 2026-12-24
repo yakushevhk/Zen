@@ -102,6 +102,14 @@ struct SidebarWidthDrag {
     anchor: Rc<Cell<Option<gpui::Pixels>>>,
 }
 
+fn inherited_private(state: &BrowserState, parent: TabId, window_private: bool) -> bool {
+    window_private || state.tab(parent).is_some_and(|parent| parent.private)
+}
+
+fn history_is_private(state: &BrowserState, tab: TabId, window_private: bool) -> bool {
+    window_private || state.tab(tab).is_none_or(|tab| tab.private)
+}
+
 fn shifted_split_ratios(
     start: &[f32],
     index: usize,
@@ -565,7 +573,7 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
-                let private = self.state.tab(tab).is_some_and(|tab| tab.private);
+                let private = history_is_private(&self.state, tab, self.private);
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.url = url.clone();
                 }
@@ -582,10 +590,15 @@ impl BrowserView {
                 }
             }
             EngineEvent::TitleChanged { tab, title } => {
+                let mut history_update = None;
                 if let Some(item) = self.state.tab_mut(tab)
                     && let Some(title) = title.filter(|title| !title.trim().is_empty())
                 {
-                    item.title = title;
+                    item.title = title.clone();
+                    history_update = Some((item.url.clone(), title));
+                }
+                if let Some((url, title)) = history_update {
+                    self.state.update_history_title(&url, &title);
                 }
             }
             EngineEvent::LoadChanged { tab, status } => {
@@ -609,8 +622,9 @@ impl BrowserView {
             EngineEvent::Closed { tab } => {
                 self.close_tab(tab);
             }
-            EngineEvent::NewViewCreated { parent: _, tab } => {
-                self.state.new_tab("about:blank", false);
+            EngineEvent::NewViewCreated { parent, tab } => {
+                let private = inherited_private(&self.state, parent, self.private);
+                self.state.new_tab("about:blank", private);
                 if let Some(last) = self.state.tabs.last_mut() {
                     last.id = tab;
                 }
@@ -725,18 +739,29 @@ impl BrowserView {
     }
 
     fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) -> TabId {
-        let id = self.state.new_tab(url, private);
+        let id = self.state.new_tab(url, private || self.private);
         self.create_engine_tab(id, url);
         self.address.update(cx, |input, cx| input.set_text(url, cx));
         cx.notify();
         id
     }
 
+    fn cleanup_view_state(&mut self, id: TabId) {
+        self.frame_cache.remove(&id);
+        self.favicon_cache.remove(&id);
+        self.navigation_history.remove(&id);
+        self.pane_sizes.remove(&id);
+        self.embedder_controls.remove(&id);
+        self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
+        self.split_selection.retain(|tab| *tab != id);
+        self.workspace_tab_memory.retain(|_, tab| *tab != id);
+    }
+
     fn close_tab(&mut self, id: TabId) {
         if let Some(engine) = &mut self.engine {
             engine.close_tab(id);
         }
-        self.frame_cache.remove(&id);
+        self.cleanup_view_state(id);
         self.state.close_tab(id);
         if let Some(active) = self.state.active_tab {
             let url = self
@@ -4090,10 +4115,11 @@ impl BrowserView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.glance_url.clone() {
-                                                if let Some(id) = this._glance.take()
-                                                    && let Some(engine) = this.engine.as_mut()
-                                                {
-                                                    engine.close_tab(id);
+                                                if let Some(id) = this._glance.take() {
+                                                    if let Some(engine) = this.engine.as_mut() {
+                                                        engine.close_tab(id);
+                                                    }
+                                                    this.cleanup_view_state(id);
                                                 }
                                                 this.glance_url = None;
                                                 this.navigate_active(&url, cx);
@@ -4107,10 +4133,11 @@ impl BrowserView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.glance_url.clone() {
-                                                if let Some(id) = this._glance.take()
-                                                    && let Some(engine) = this.engine.as_mut()
-                                                {
-                                                    engine.close_tab(id);
+                                                if let Some(id) = this._glance.take() {
+                                                    if let Some(engine) = this.engine.as_mut() {
+                                                        engine.close_tab(id);
+                                                    }
+                                                    this.cleanup_view_state(id);
                                                 }
                                                 this.glance_url = None;
                                                 let source = this.state.active_tab;
@@ -4139,10 +4166,11 @@ impl BrowserView {
                                         "Close glance",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            if let Some(id) = this._glance.take()
-                                                && let Some(engine) = this.engine.as_mut()
-                                            {
-                                                engine.close_tab(id);
+                                            if let Some(id) = this._glance.take() {
+                                                if let Some(engine) = this.engine.as_mut() {
+                                                    engine.close_tab(id);
+                                                }
+                                                this.cleanup_view_state(id);
                                             }
                                             this.glance_url = None;
                                             cx.notify();
@@ -5077,7 +5105,22 @@ pub fn wake_channel() -> (
 
 #[cfg(test)]
 mod tests {
-    use super::shifted_split_ratios;
+    use super::{history_is_private, inherited_private, shifted_split_ratios};
+    use zen_state::BrowserState;
+
+    #[test]
+    fn private_inheritance_and_unregistered_history_rules() {
+        let mut state = BrowserState::default();
+        let normal = state.new_tab("https://normal.test", false);
+        let private = state.new_tab("https://private.test", true);
+        assert!(!inherited_private(&state, normal, false));
+        assert!(inherited_private(&state, private, false));
+        assert!(inherited_private(&state, normal, true));
+        assert!(!history_is_private(&state, normal, false));
+        assert!(history_is_private(&state, private, false));
+        assert!(history_is_private(&state, zen_state::TabId::new(), false));
+        assert!(history_is_private(&state, normal, true));
+    }
 
     #[test]
     fn split_ratio_pair_preserves_sum_and_floor() {

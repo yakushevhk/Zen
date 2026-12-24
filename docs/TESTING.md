@@ -14,7 +14,7 @@ GL integration tests are `#[ignore]` because they need a real display/GL stack. 
 
 ```text
 servo_engine_loads_js_css_input_resize_and_multiple_tabs   pass (0.62 s final redesign run)
-servo_private_storage_is_isolated_from_persistent_profile  pass (3.65 s final redesign run)
+servo_private_storage_is_isolated_from_persistent_profile  pass (4.51 s ready/P0-C run; also asserted zero private storage files)
 servo_public_wpt_dom_subset                                pass (3/3 files, 5.38 s final redesign run)
 ```
 
@@ -46,7 +46,7 @@ The WPT smoke subset uses public WPT `testharness.js` and DOM node tests vendore
 | theme | Ctrl+Shift+D | chrome/content chrome colors switched dark | verified interactively |
 | new tab/split shortcut | Ctrl+T then Alt+Ctrl+H | second tab created and horizontal split appeared in scripted recording | verified in `gui-demo.mp4` |
 | multi-window | Ctrl+N | independent second root browser process/window appeared | verified interactively |
-| private window | launch `--private` | separate private window used ephemeral root; root removed after clean exit | verified interactively |
+| private window | launch `--private` | separate private window used unique owner-only ephemeral root; root removed after clean exit; killed private process left zero files in profile root | verified interactively |
 | TLS failure | open self-signed loopback HTTPS | certificate error shown; no silent bypass | verified interactively |
 | packaged artifact | extract tar.xz, verify sha256, launch fixture | extracted binary opened rendered controlled page | verified in `install-smoke.png` |
 | crash restore | `kill -9`, relaunch | prior tabs/split layout restored | verified interactively |
