@@ -1,0 +1,22 @@
+[package]
+name = "zen-ui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+ely-core.workspace = true
+futures.workspace = true
+dpi.workspace = true
+euclid.workspace = true
+uuid.workspace = true
+log.workspace = true
+gpui.workspace = true
+image.workspace = true
+smallvec.workspace = true
+zen-engine = { path = "../zen-engine" }
+zen-profiles = { path = "../zen-profiles" }
+zen-state = { path = "../zen-state" }

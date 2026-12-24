@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture loading</title>
+<style>body{font-family:sans-serif;background:#f7f2e8;color:#171512}#target{height:1200px}</style>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  document.title = 'Servo integration OK';
+  document.body.dataset.js = 'executed';
+  document.cookie = 'zen_fixture=1; SameSite=Lax';
+  localStorage.setItem('zen-fixture', 'stored');
+});
+</script></head>
+<body data-js="pending"><h1>Zen Rust fixture</h1><p id="target">JS/CSS/DOM/network fixture</p>
+<form><input name="field" value="editable"></form>
+<script>document.body.dataset.inline = 'yes'</script>
+</body></html>

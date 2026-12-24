@@ -1,0 +1,546 @@
+//! Servo-backed engine adapter. This crate is the only place that knows Servo types.
+
+mod rendering;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use anyhow::{Context as AnyhowContext, Result, anyhow};
+use dpi::PhysicalSize;
+use futures::channel::mpsc::UnboundedSender;
+use image::RgbaImage;
+use servo::{
+    AllowOrDenyRequest, CreateNewWebViewRequest, EmbedderControl, EventLoopWaker, InputEvent,
+    JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest, Opts, PermissionRequest,
+    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, WebView,
+    WebViewBuilder, WebViewDelegate, WebViewPoint,
+};
+use surfman::Error as SurfmanError;
+use url::Url;
+use zen_state::TabId;
+
+pub use rendering::{RenderBackend, ZenRenderingContext};
+pub use servo;
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    pub config_dir: PathBuf,
+    pub temporary_storage: bool,
+    pub multiprocess: bool,
+    pub sandbox: bool,
+    pub devtools: bool,
+    pub user_agent: Option<String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            config_dir: PathBuf::from("zen-engine-profile"),
+            temporary_storage: false,
+            multiprocess: true,
+            sandbox: true,
+            devtools: false,
+            user_agent: Some(format!("ZenRust/0.1 Servo/0.9 ({})", std::env::consts::OS)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum EngineEvent {
+    UrlChanged { tab: TabId, url: String },
+    TitleChanged { tab: TabId, title: Option<String> },
+    StatusChanged { tab: TabId, status: Option<String> },
+    LoadChanged { tab: TabId, status: EngineLoadStatus },
+    HistoryChanged { tab: TabId, entries: Vec<String>, current: usize },
+    FrameReady { tab: TabId },
+    AnimatingChanged { tab: TabId, animating: bool },
+    Closed { tab: TabId },
+    Crashed { tab: TabId, reason: String },
+    FaviconChanged { tab: TabId },
+    PermissionRequested { tab: TabId, feature: String },
+    EmbedderControlShown { tab: TabId, description: String },
+    NavigationRequested { tab: TabId, url: String },
+    ConsoleMessage { tab: TabId, level: String, message: String },
+    NewViewRequested { parent: TabId },
+    NewViewCreated { parent: TabId, tab: TabId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineLoadStatus {
+    Started,
+    HeadParsed,
+    Complete,
+    Stopped,
+}
+
+impl From<LoadStatus> for EngineLoadStatus {
+    fn from(value: LoadStatus) -> Self {
+        match value {
+            LoadStatus::Started => Self::Started,
+            LoadStatus::HeadParsed => Self::HeadParsed,
+            LoadStatus::Complete => Self::Complete,
+            LoadStatus::Stopped => Self::Stopped,
+        }
+    }
+}
+
+pub struct SharedEngineState {
+    events: RefCell<VecDeque<EngineEvent>>,
+    frames: RefCell<HashMap<TabId, RgbaImage>>,
+    backends: RefCell<HashMap<TabId, RenderBackend>>,
+    pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
+    embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
+}
+
+impl Default for SharedEngineState {
+    fn default() -> Self {
+        Self {
+            events: Default::default(),
+            frames: Default::default(),
+            backends: Default::default(),
+            pending_new_views: Default::default(),
+            embedder_controls: Default::default(),
+        }
+    }
+}
+
+impl SharedEngineState {
+    fn push(&self, event: EngineEvent) {
+        self.events.borrow_mut().push_back(event);
+    }
+
+    pub fn drain_events(&self) -> Vec<EngineEvent> {
+        self.events.borrow_mut().drain(..).collect()
+    }
+
+    pub fn frame(&self, tab: TabId) -> Option<RgbaImage> {
+        self.frames.borrow().get(&tab).cloned()
+    }
+
+    pub fn backend(&self, tab: TabId) -> Option<RenderBackend> {
+        self.backends.borrow().get(&tab).copied()
+    }
+
+    pub fn control_count(&self, tab: TabId) -> usize {
+        self.embedder_controls
+            .borrow()
+            .get(&tab)
+            .map_or(0, Vec::len)
+    }
+}
+
+#[derive(Clone)]
+pub struct ZenEventLoopWaker {
+    sender: UnboundedSender<()>,
+}
+
+impl ZenEventLoopWaker {
+    pub fn new(sender: UnboundedSender<()>) -> Self {
+        Self { sender }
+    }
+}
+
+impl EventLoopWaker for ZenEventLoopWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {
+        let _ = self.sender.unbounded_send(());
+    }
+}
+
+pub struct EngineTab {
+    pub id: TabId,
+    pub webview: WebView,
+    pub rendering_context: Rc<ZenRenderingContext>,
+}
+
+pub struct EngineRuntime {
+    servo: Servo,
+    shared: Rc<SharedEngineState>,
+    tabs: HashMap<TabId, EngineTab>,
+    config: EngineConfig,
+}
+
+impl EngineRuntime {
+    pub fn new(config: EngineConfig, wake_sender: UnboundedSender<()>) -> Result<Self> {
+        // A second browser window shares the process-global provider; repeated installation is expected.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let mut opts = Opts::default();
+        opts.config_dir = Some(config.config_dir.clone());
+        opts.temporary_storage = config.temporary_storage;
+        opts.multiprocess = config.multiprocess;
+        opts.sandbox = config.sandbox;
+        opts.ignore_certificate_errors = false;
+        opts.hard_fail = false;
+
+        let mut preferences = Preferences::default();
+        preferences.network_http_proxy_uri = String::new();
+        preferences.network_https_proxy_uri = String::new();
+        if let Some(user_agent) = &config.user_agent {
+            preferences.user_agent = user_agent.clone();
+        }
+        preferences.dom_webgpu_enabled = true;
+        preferences.dom_crypto_subtle_enabled = true;
+        preferences.dom_async_clipboard_enabled = true;
+        preferences.dom_geolocation_enabled = true;
+        preferences.dom_notification_enabled = true;
+        preferences.media_testing_enabled = false;
+        preferences.devtools_server_enabled = config.devtools;
+
+        let servo = ServoBuilder::default()
+            .opts(opts)
+            .preferences(preferences)
+            .event_loop_waker(Box::new(ZenEventLoopWaker::new(wake_sender)))
+            .build();
+        Ok(Self {
+            servo,
+            shared: Rc::new(SharedEngineState::default()),
+            tabs: HashMap::new(),
+            config,
+        })
+    }
+
+    pub fn shared(&self) -> Rc<SharedEngineState> {
+        self.shared.clone()
+    }
+
+    pub fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+
+    pub fn spin(&mut self) {
+        self.servo.spin_event_loop();
+        self.process_pending_new_views();
+    }
+
+    pub fn create_tab(&mut self, id: TabId, url: &str, size: PhysicalSize<u32>, scale: f32) -> Result<()> {
+        let url = Url::parse(url).with_context(|| format!("parsing URL {url}"))?;
+        self.create_tab_url(id, url, size, scale, None)
+    }
+
+    fn create_tab_url(
+        &mut self,
+        id: TabId,
+        url: Url,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        request: Option<CreateNewWebViewRequest>,
+    ) -> Result<()> {
+        let rendering = Rc::new(ZenRenderingContext::new(size).map_err(render_error)?);
+        rendering.make_current().map_err(render_error)?;
+        self.shared.backends.borrow_mut().insert(id, rendering.backend());
+        let delegate = Rc::new(ZenWebViewDelegate {
+            tab: id,
+            shared: self.shared.clone(),
+        });
+        let rendering_trait: Rc<dyn RenderingContext> = rendering.clone();
+        let builder = if let Some(request) = request {
+            request.builder(rendering_trait)
+        } else {
+            WebViewBuilder::new(&self.servo, rendering_trait).url(url)
+        };
+        let webview = builder
+            .delegate(delegate)
+            .hidpi_scale_factor(euclid::Scale::new(scale))
+            .build();
+        webview.resize(size);
+        webview.show();
+        self.tabs.insert(id, EngineTab {
+            id,
+            webview,
+            rendering_context: rendering,
+        });
+        Ok(())
+    }
+
+    pub fn close_tab(&mut self, id: TabId) -> bool {
+        self.shared.frames.borrow_mut().remove(&id);
+        self.shared.backends.borrow_mut().remove(&id);
+        self.shared.embedder_controls.borrow_mut().remove(&id);
+        self.tabs.remove(&id).is_some()
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&EngineTab> {
+        self.tabs.get(&id)
+    }
+
+    pub fn navigate(&self, id: TabId, url: &str) -> Result<()> {
+        let url = Url::parse(url).with_context(|| format!("parsing URL {url}"))?;
+        let Some(tab) = self.tabs.get(&id) else {
+            return Err(anyhow!("tab not found"));
+        };
+        tab.webview.load(url);
+        Ok(())
+    }
+
+    pub fn reload(&self, id: TabId) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        tab.webview.reload();
+        true
+    }
+
+    /// Servo 0.9 exposes no direct embedder stop message; invoking window.stop()
+    /// is the standards-based mechanism reflected in LoadStatus::Stopped.
+    pub fn stop(&self, id: TabId) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        tab.webview.evaluate_javascript("window.stop()", |_| {});
+        true
+    }
+
+    pub fn go_back(&self, id: TabId) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        if tab.webview.can_go_back() {
+            tab.webview.go_back(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn go_forward(&self, id: TabId) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        if tab.webview.can_go_forward() {
+            tab.webview.go_forward(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_focused(&self, id: TabId, focused: bool) {
+        if let Some(tab) = self.tabs.get(&id) {
+            tab.webview.set_focused(focused);
+        }
+    }
+
+    pub fn resize(&self, id: TabId, size: PhysicalSize<u32>) {
+        if let Some(tab) = self.tabs.get(&id) {
+            tab.webview.resize(size);
+        }
+    }
+
+    pub fn set_scale(&self, id: TabId, scale: f32) {
+        if let Some(tab) = self.tabs.get(&id) {
+            tab.webview.set_hidpi_scale_factor(euclid::Scale::new(scale));
+        }
+    }
+
+    pub fn input(&self, id: TabId, event: InputEvent) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        tab.webview.notify_input_event(event);
+        true
+    }
+
+    pub fn scroll(&self, id: TabId, scroll: Scroll, point: WebViewPoint) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        tab.webview.notify_scroll_event(scroll, point);
+        true
+    }
+
+    pub fn zoom(&self, id: TabId, zoom: f32) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        tab.webview.set_page_zoom(zoom.clamp(0.3, 5.0));
+        true
+    }
+
+    pub fn theme(&self, dark: bool) {
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        for tab in self.tabs.values() {
+            tab.webview.notify_theme_change(theme);
+        }
+    }
+
+    pub fn evaluate<T: ToString>(
+        &self,
+        id: TabId,
+        script: T,
+        callback: impl FnOnce(Result<JSValue, JavaScriptEvaluationError>) + 'static,
+    ) -> bool {
+        let Some(tab) = self.tabs.get(&id) else { return false };
+        tab.webview.evaluate_javascript(script, callback);
+        true
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    fn process_pending_new_views(&mut self) {
+        let pending: Vec<_> = self.shared.pending_new_views.borrow_mut().drain(..).collect();
+        for (parent, request) in pending {
+            let id = TabId::new();
+            let size = self
+                .tabs
+                .get(&parent)
+                .map(|tab| tab.rendering_context.size())
+                .unwrap_or(PhysicalSize::new(1024, 768));
+            let blank = Url::parse("about:blank").unwrap();
+            if let Err(error) = self.create_tab_url(id, blank, size, 1.0, Some(request)) {
+                log::error!("failed to create browser view requested by content: {error:#}");
+            } else {
+                self.shared.push(EngineEvent::NewViewCreated { parent, tab: id });
+                self.shared.push(EngineEvent::UrlChanged {
+                    tab: id,
+                    url: "about:blank".into(),
+                });
+            }
+        }
+    }
+}
+
+fn render_error(error: SurfmanError) -> anyhow::Error {
+    anyhow!("creating GL rendering context: {error:?}")
+}
+
+struct ZenWebViewDelegate {
+    tab: TabId,
+    shared: Rc<SharedEngineState>,
+}
+
+impl WebViewDelegate for ZenWebViewDelegate {
+    fn notify_url_changed(&self, _webview: WebView, url: Url) {
+        self.shared.push(EngineEvent::UrlChanged {
+            tab: self.tab,
+            url: url.to_string(),
+        });
+    }
+
+    fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
+        self.shared.push(EngineEvent::TitleChanged { tab: self.tab, title });
+    }
+
+    fn notify_status_text_changed(&self, _webview: WebView, status: Option<String>) {
+        self.shared.push(EngineEvent::StatusChanged { tab: self.tab, status });
+    }
+
+    fn notify_animating_changed(&self, _webview: WebView, animating: bool) {
+        self.shared.push(EngineEvent::AnimatingChanged { tab: self.tab, animating });
+    }
+
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        self.shared.push(EngineEvent::LoadChanged {
+            tab: self.tab,
+            status: status.into(),
+        });
+    }
+
+    fn notify_favicon_changed(&self, _webview: WebView) {
+        self.shared.push(EngineEvent::FaviconChanged { tab: self.tab });
+    }
+
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+        let size = webview.rendering_context().size();
+        let rect = servo::DeviceIntRect::new(
+            servo::DeviceIntPoint::new(0, 0),
+            servo::DeviceIntPoint::new(size.width as i32, size.height as i32),
+        );
+        if let Some(image) = webview.rendering_context().read_to_image(rect) {
+            self.shared.frames.borrow_mut().insert(self.tab, image);
+        }
+        webview.rendering_context().present();
+        self.shared.push(EngineEvent::FrameReady { tab: self.tab });
+    }
+
+    fn notify_history_changed(&self, _webview: WebView, entries: Vec<Url>, current: usize) {
+        self.shared.push(EngineEvent::HistoryChanged {
+            tab: self.tab,
+            entries: entries.into_iter().map(|url| url.to_string()).collect(),
+            current,
+        });
+    }
+
+    fn notify_closed(&self, _webview: WebView) {
+        self.shared.push(EngineEvent::Closed { tab: self.tab });
+    }
+
+    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
+        self.shared.push(EngineEvent::Crashed { tab: self.tab, reason });
+    }
+
+    fn request_navigation(&self, _webview: WebView, navigation_request: NavigationRequest) {
+        let url = navigation_request.url.clone();
+        let privileged = matches!(url.scheme(), "chrome" | "moz-extension" | "resource");
+        self.shared.push(EngineEvent::NavigationRequested {
+            tab: self.tab,
+            url: url.to_string(),
+        });
+        if privileged {
+            navigation_request.deny();
+        } else {
+            navigation_request.allow();
+        }
+    }
+
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        self.shared.pending_new_views.borrow_mut().push((self.tab, request));
+    }
+
+    fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
+        let feature = format!("{:?}", request.feature());
+        self.shared.push(EngineEvent::PermissionRequested {
+            tab: self.tab,
+            feature,
+        });
+        request.deny();
+    }
+
+    fn request_unload(&self, _webview: WebView, unload_request: AllowOrDenyRequest) {
+        unload_request.allow();
+    }
+
+    fn show_embedder_control(&self, _webview: WebView, control: EmbedderControl) {
+        let description = match &control {
+            EmbedderControl::SelectElement(_) => "select element",
+            EmbedderControl::ColorPicker(_) => "color picker",
+            EmbedderControl::FilePicker(_) => "file picker",
+            EmbedderControl::InputMethod(_) => "input method",
+            EmbedderControl::SimpleDialog(_) => "script dialog",
+            EmbedderControl::ContextMenu(_) => "context menu",
+            EmbedderControl::Tooltip(_) => "tooltip",
+        }
+        .to_string();
+        self.shared
+            .embedder_controls
+            .borrow_mut()
+            .entry(self.tab)
+            .or_default()
+            .push(control);
+        self.shared.push(EngineEvent::EmbedderControlShown {
+            tab: self.tab,
+            description,
+        });
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, control_id: servo::EmbedderControlId) {
+        if let Some(controls) = self.shared.embedder_controls.borrow_mut().get_mut(&self.tab) {
+            controls.retain(|control| control.id() != control_id);
+        }
+    }
+
+    fn show_console_message(&self, _webview: WebView, level: servo::ConsoleLogLevel, message: String) {
+        self.shared.push(EngineEvent::ConsoleMessage {
+            tab: self.tab,
+            level: format!("{level:?}"),
+            message,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_is_secure_by_default() {
+        let config = EngineConfig::default();
+        assert!(config.multiprocess);
+        assert!(config.sandbox);
+        assert!(!config.temporary_storage);
+    }
+}

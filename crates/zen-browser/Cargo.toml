@@ -1,0 +1,25 @@
+[package]
+name = "zen-browser"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "zen"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ely-core.workspace = true
+env_logger = "0.11"
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+servo.workspace = true
+zen-engine = { path = "../zen-engine" }
+zen-profiles = { path = "../zen-profiles" }
+zen-state = { path = "../zen-state" }
+zen-ui = { path = "../zen-ui" }

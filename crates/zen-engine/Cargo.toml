@@ -1,0 +1,24 @@
+[package]
+name = "zen-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+dpi.workspace = true
+euclid.workspace = true
+futures.workspace = true
+gleam.workspace = true
+glow.workspace = true
+image.workspace = true
+log.workspace = true
+rustls.workspace = true
+serde.workspace = true
+servo.workspace = true
+surfman.workspace = true
+url.workspace = true
+zen-state = { path = "../zen-state" }

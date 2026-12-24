@@ -1,0 +1,54 @@
+[workspace]
+members = [
+    "crates/zen-browser",
+    "crates/zen-engine",
+    "crates/zen-state",
+    "crates/zen-profiles",
+    "crates/zen-platform",
+    "crates/zen-ui",
+    "crates/zen-tests",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "MPL-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+crossbeam-channel = "0.5.17"
+dpi = "0.1.2"
+ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0cc3a837e1759833d2e7f5a12fba0c20a087bfba", default-features = false, features = ["fonts", "runtime_shaders"] }
+euclid = "0.22.14"
+futures = "0.3"
+gleam = "0.15.1"
+glow = "0.17.0"
+gpui = { version = "=0.3.0", features = ["stacker"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+image = { version = "0.25.10", default-features = false }
+log = "0.4"
+rustls = { version = "0.23.46", features = ["aws-lc-rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+servo = { version = "=0.9.0", features = ["default_web_features", "media-gstreamer"] }
+smallvec = "1.16.6"
+surfman = "0.14.0"
+url = "2.5.9"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Ely requires these exact patched GPUI crates; a patch does not propagate through a dependency.
+[patch.crates-io]
+gpui_platform_web = { path = "vendor/gpui_platform_web" }
+zed-font-kit = { path = "vendor/zed-font-kit" }
+gpui = { path = "vendor/gpui" }
+gpui_platform_windows = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_platform_macos = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_platform_linux = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_renderer_d3d11 = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
