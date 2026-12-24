@@ -37,6 +37,7 @@ actions!(
     [
         NewTab,
         CloseTab,
+        CloseWindow,
         ReopenTab,
         FocusAddress,
         Reload,
@@ -158,6 +159,7 @@ pub struct BrowserView {
     compact_hover: bool,
     system_dark: bool,
     private: bool,
+    crash_recovery: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,6 +192,7 @@ impl BrowserView {
         mut state: BrowserState,
         private: bool,
         preload_tabs: bool,
+        crashed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -408,6 +411,7 @@ impl BrowserView {
             compact_hover: false,
             system_dark: true,
             private,
+            crash_recovery: crashed && !private,
             _subscriptions: subscriptions,
         };
         if let Some(active) = view.state.active_tab {
@@ -3474,6 +3478,91 @@ impl BrowserView {
         cx.notify();
     }
 
+    fn finish_crash_recovery(&mut self, restore: bool, cx: &mut Context<Self>) {
+        if !restore {
+            let tab_ids = self.state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+            if let Some(engine) = &mut self.engine {
+                for id in &tab_ids {
+                    engine.close_tab(*id);
+                }
+            }
+            self.state.tabs.clear();
+            self.state.closed.clear();
+            self.state.split_groups.clear();
+            self.state.active_tab = None;
+            self.frame_cache.clear();
+            self.favicon_cache.clear();
+            self.navigation_history.clear();
+            self.pane_sizes.clear();
+            self.embedder_controls.clear();
+            self.pending_mouse_inputs.clear();
+            let tab = self.state.new_tab("about:blank", self.private);
+            self.create_engine_tab(tab, "about:blank");
+            self.address
+                .update(cx, |input, cx| input.set_text("about:blank", cx));
+            self.status = "Started fresh after incomplete shutdown".into();
+        } else {
+            self.status = "Restored session after incomplete shutdown".into();
+        }
+        self.crash_recovery = false;
+        cx.notify();
+    }
+
+    fn render_crash_recovery(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(430.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Browser did not shut down cleanly"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child("Restore the previous tabs or start with a clean tab. History, bookmarks and settings are kept either way."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("crash-start-fresh", "Start fresh")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.finish_crash_recovery(false, cx)
+                                    })),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("crash-restore", "Restore session")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.finish_crash_recovery(true, cx)
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
     fn render_permission(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let feature = self
@@ -4665,6 +4754,9 @@ impl Render for BrowserView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, _, cx| this.reopen_tab(cx)))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
+                window.remove_window();
+            }))
             .on_action(
                 cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)),
             )
@@ -4915,7 +5007,10 @@ impl Render for BrowserView {
                 "resize-bottom-right",
                 ResizeEdge::BottomRight,
                 gpui::CursorStyle::ResizeUpLeftDownRight,
-            ));
+            ))
+            .when(self.crash_recovery, |el| {
+                el.child(self.render_crash_recovery(cx))
+            });
         FocusScope::new(&self.web_focus)
             .root()
             .size_full()
@@ -4945,6 +5040,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-t", NewTab, Some("ZenBrowser")),
         KeyBinding::new("ctrl-w", CloseTab, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-shift-w", CloseWindow, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-t", ReopenTab, Some("ZenBrowser")),
         KeyBinding::new("ctrl-l", FocusAddress, Some("ZenBrowser")),
         KeyBinding::new("ctrl-r", Reload, Some("ZenBrowser")),

@@ -87,16 +87,37 @@
       "id": "P0-B",
       "feature": "Multi-window profile ownership/session restore correctness",
       "area": "p0",
-      "status": "NOT-STARTED",
-      "current_result": "Owner audit reproduced/identified risk in baseline; remediation not started in this branch yet.",
-      "target": "",
-      "acceptance": "",
-      "code_paths": [],
-      "tests": [],
-      "evidence": [],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "implement in P0 order"
+      "status": "VERIFIED",
+      "current_result": "Baseline reproduced two normal processes writing the same session.json and losing the first URL. Normal windows now use atomic owner locks: primary owns the default profile root; additional windows get stable independent instances/window-N roots with independent Servo config/session state. Stale crashed locks are reclaimed by dead PID. Session writes use unique temporary names, file sync, atomic rename and directory sync. Opening a URL appends/selects a tab instead of clearing restored tabs; restore-off clears tabs/closed/split references. Crash recovery shows Restore session/Start fresh choices. Ctrl+Shift+W closes the window rather than spawning another window.",
+      "target": "No shared-profile corruption or lost tabs/settings across normal multi-window use; explicit independent window state where engine/process architecture prevents shared ownership.",
+      "acceptance": "two simultaneous windows keep separate sessions; crash/stale lock relaunch reuses correct owner; clean quit removes markers/locks; URL open retains restored tabs; crash overlay restore/start-fresh verified visually",
+      "code_paths": [
+        "crates/zen-profiles/src/lib.rs:52",
+        "crates/zen-profiles/src/lib.rs:330",
+        "crates/zen-browser/src/main.rs:44",
+        "crates/zen-browser/src/main.rs:127",
+        "crates/zen-ui/src/lib.rs:3481",
+        "crates/zen-ui/src/lib.rs:5043"
+      ],
+      "tests": [
+        "zen-profiles::tests::owned_profile_windows_use_independent_session_roots",
+        "zen-profiles::tests::stale_owner_lock_is_reclaimed",
+        "zen-profiles::tests::concurrent_atomic_session_writes_leave_valid_json",
+        "zen-browser::tests::opening_url_retains_restored_tabs",
+        "zen-browser::tests::opening_existing_url_selects_existing_tab",
+        "zen-browser::tests::disabled_restore_clears_tab_runtime_state",
+        "manual GUI: /tmp/zen-p0b-fixed two-process/session/crash/start-fresh run"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0b-crash-recovery.png",
+        "docs/evidence/ready-p0b-start-fresh.png",
+        "cargo test -p zen-profiles --lib: 6 passed",
+        "cargo test -p zen-browser --bin zen: 3 passed",
+        "cargo clippy targeted: 0"
+      ],
+      "verified_sha": "pending-checkpoint",
+      "external_constraints": "Windows are explicitly independent because separate Servo runtimes cannot safely share one process/global config; there is no cross-window live synchronization.",
+      "next_step": "include in checkpoint commit"
     },
     {
       "id": "P0-C",
