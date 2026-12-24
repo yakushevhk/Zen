@@ -1,6 +1,6 @@
 //! Native GPUI browser chrome.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,16 +13,18 @@ use ely_core::theme::{ActiveTheme, Mode, Theme};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, ImageSource, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, RenderImage,
-    ScrollDelta, ScrollEvent, Subscription, Window, actions, div, img, prelude::*, px,
+    App, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable,
+    ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, RenderImage, ScrollDelta, ScrollEvent, Subscription, Window, actions,
+    div, img, prelude::*, px,
 };
 use image::Frame;
 use smallvec::SmallVec;
 use zen_engine::{EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, servo};
 use zen_profiles::Profile;
 use zen_state::{
-    BrowserState, CompactMode, LoadState, SplitLayout, TabId, ThemeMode, normalize_url_or_search,
+    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, TabId, ThemeMode,
+    normalize_url_or_search,
 };
 
 actions!(
@@ -73,6 +75,25 @@ struct BrowserTabDrag {
     tab: TabId,
 }
 
+struct SplitDividerDrag {
+    owner: gpui::EntityId,
+    group: String,
+    horizontal: bool,
+    index: usize,
+    start: Vec<f32>,
+    anchor: Rc<Cell<Option<gpui::Pixels>>>,
+}
+
+fn shifted_split_ratios(start: &[f32], index: usize, delta: f32, floor: f32) -> Vec<f32> {
+    let pair = start[index] + start[index + 1];
+    let floor = floor.min(pair / 2.0);
+    let left = (start[index] + delta).clamp(floor, pair - floor);
+    let mut next = start.to_vec();
+    next[index] = left;
+    next[index + 1] = pair - left;
+    next
+}
+
 pub struct BrowserView {
     profile: Profile,
     state: BrowserState,
@@ -99,7 +120,10 @@ pub struct BrowserView {
     _glance: Option<TabId>,
     split_selection: Vec<TabId>,
     permission_request: Option<(TabId, String, servo::PermissionRequest)>,
+    address_query: String,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
+    web_notifications: std::collections::VecDeque<(String, String)>,
+    web_fullscreen: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,8 +228,13 @@ impl BrowserView {
         let mut subscriptions = Vec::new();
         subscriptions.push(
             cx.subscribe(&address, |this, input, event: &InputEvent, cx| {
+                if *event == InputEvent::Changed {
+                    this.address_query = input.read(cx).text().to_string();
+                    cx.notify();
+                }
                 if *event == InputEvent::Submit {
                     let text = input.read(cx).text().to_string();
+                    this.address_query.clear();
                     this.navigate_active(&text, cx);
                 }
             }),
@@ -257,7 +286,10 @@ impl BrowserView {
             _glance: None,
             split_selection: Vec::new(),
             permission_request: None,
+            address_query: String::new(),
             embedder_controls: HashMap::new(),
+            web_notifications: std::collections::VecDeque::new(),
+            web_fullscreen: false,
             _subscriptions: subscriptions,
         };
         if let Some(active) = view.state.active_tab {
@@ -299,12 +331,21 @@ impl BrowserView {
         }
         if self.permission_request.is_none()
             && let Some(active) = self.state.active_tab
+            && let Some((feature, request)) = shared.take_permission_request(active)
         {
-            self.permission_request = shared
-                .take_permission_request(active)
-                .map(|(feature, request)| (active, feature, request));
-            if self.permission_request.is_some() {
-                changed = true;
+            let host = self
+                .state
+                .tab(active)
+                .and_then(|tab| servo::ServoUrl::parse(&tab.url).ok())
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            match self.state.permission_decision(&host, &feature) {
+                PermissionDecision::Allow => request.allow(),
+                PermissionDecision::Deny => request.deny(),
+                PermissionDecision::Ask => {
+                    self.permission_request = Some((active, feature, request));
+                    changed = true;
+                }
             }
         }
         for (tab, control) in shared.drain_controls() {
@@ -331,13 +372,23 @@ impl BrowserView {
             changed = true;
         }
         for tab in &self.state.tabs {
-            if let Some(frame) = shared.frame(tab.id) {
+            if let Some(frame) = shared.take_frame(tab.id) {
                 let old = self.frame_cache.get(&tab.id).map(|image| image.id);
                 let render = render_image(frame);
                 if old != Some(render.id) {
                     self.frame_cache.insert(tab.id, render);
                     changed = true;
                 }
+            }
+        }
+        if let Some(glance) = self._glance
+            && let Some(frame) = shared.take_frame(glance)
+        {
+            let old = self.frame_cache.get(&glance).map(|image| image.id);
+            let render = render_image(frame);
+            if old != Some(render.id) {
+                self.frame_cache.insert(glance, render);
+                changed = true;
             }
         }
         if changed {
@@ -398,6 +449,21 @@ impl BrowserView {
                 }
                 self.state.active_tab = Some(tab);
             }
+            EngineEvent::GlanceRequested { url, .. } => {
+                let glance = TabId::new();
+                if let Some(engine) = &mut self.engine {
+                    match engine.create_tab(glance, &url, dpi::PhysicalSize::new(900, 620), 1.0) {
+                        Ok(()) => {
+                            self._glance = Some(glance);
+                            self.status = "Glance opened".into();
+                        }
+                        Err(error) => {
+                            log::error!("creating glance view failed: {error:#}");
+                            self.status = "Could not open glance".into();
+                        }
+                    }
+                }
+            }
             EngineEvent::PermissionRequested { feature, .. } => {
                 self.status = format!("Permission requested: {feature}");
             }
@@ -406,6 +472,15 @@ impl BrowserView {
             }
             EngineEvent::StatusChanged { status, .. } => {
                 self.status = status.unwrap_or_default();
+            }
+            EngineEvent::NotificationShown { title, body, .. } => {
+                self.web_notifications.push_back((title, body));
+                while self.web_notifications.len() > 3 {
+                    self.web_notifications.pop_front();
+                }
+            }
+            EngineEvent::FullscreenChanged { fullscreen, .. } => {
+                self.web_fullscreen = fullscreen;
             }
             EngineEvent::ConsoleMessage { .. }
             | EngineEvent::HistoryChanged { .. }
@@ -616,6 +691,29 @@ impl BrowserView {
             .map(|tab| tab.id)
         {
             self.select_tab(tab, cx);
+        } else if let Some(url) = self
+            .state
+            .bookmarks
+            .iter()
+            .find(|bookmark| {
+                bookmark.title.to_lowercase().contains(&query_lower)
+                    || bookmark.url.to_lowercase().contains(&query_lower)
+            })
+            .map(|bookmark| bookmark.url.clone())
+        {
+            self.navigate_active(&url, cx);
+        } else if let Some(url) = self
+            .state
+            .history
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.title.to_lowercase().contains(&query_lower)
+                    || entry.url.to_lowercase().contains(&query_lower)
+            })
+            .map(|entry| entry.url.clone())
+        {
+            self.navigate_active(&url, cx);
         } else if query_lower.contains("history") {
             self.show_history = true;
         } else if query_lower.contains("download") {
@@ -855,27 +953,55 @@ impl BrowserView {
         let mut panes = Vec::new();
         match group.layout {
             SplitLayout::Horizontal => {
-                let each = (width - gap * (tabs.len() - 1) as f32) / tabs.len() as f32;
+                let available = (width - gap * (tabs.len() - 1) as f32).max(1.0);
+                let total: f32 = group.ratios.iter().take(tabs.len()).sum();
+                let total = if total.is_finite() && total > 0.0 {
+                    total
+                } else {
+                    tabs.len() as f32
+                };
+                let mut x = 0.0;
                 for (index, tab) in tabs.iter().enumerate() {
+                    let ratio = group
+                        .ratios
+                        .get(index)
+                        .copied()
+                        .unwrap_or(1.0 / tabs.len() as f32);
+                    let pane_width = (available * ratio / total).max(1.0);
                     panes.push(Pane {
                         tab: *tab,
-                        x: index as f32 * (each + gap),
+                        x,
                         y: 0.0,
-                        width: each.max(1.0),
+                        width: pane_width,
                         height,
                     });
+                    x += pane_width + gap;
                 }
             }
             SplitLayout::Vertical => {
-                let each = (height - gap * (tabs.len() - 1) as f32) / tabs.len() as f32;
+                let available = (height - gap * (tabs.len() - 1) as f32).max(1.0);
+                let total: f32 = group.ratios.iter().take(tabs.len()).sum();
+                let total = if total.is_finite() && total > 0.0 {
+                    total
+                } else {
+                    tabs.len() as f32
+                };
+                let mut y = 0.0;
                 for (index, tab) in tabs.iter().enumerate() {
+                    let ratio = group
+                        .ratios
+                        .get(index)
+                        .copied()
+                        .unwrap_or(1.0 / tabs.len() as f32);
+                    let pane_height = (available * ratio / total).max(1.0);
                     panes.push(Pane {
                         tab: *tab,
                         x: 0.0,
-                        y: index as f32 * (each + gap),
+                        y,
                         width,
-                        height: each.max(1.0),
+                        height: pane_height,
                     });
+                    y += pane_height + gap;
                 }
             }
             SplitLayout::Grid => {
@@ -1087,7 +1213,7 @@ impl BrowserView {
         let theme = cx.theme();
         let sidebar_owner = cx.entity_id();
         let accent = theme.colors.accent;
-        let column = div()
+        div()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex()
@@ -1433,8 +1559,7 @@ impl BrowserView {
                             })
                         },
                     )),
-            );
-        column
+            )
     }
 
     fn render_web_content(
@@ -1454,6 +1579,9 @@ impl BrowserView {
         let active = self.state.active_tab;
         let engine_error = self.engine_error.clone();
         let panes_empty = panes.is_empty();
+        let split_meta = active
+            .and_then(|active| self.state.split_for_tab(active))
+            .map(|group| (group.id.clone(), group.layout, group.ratios.clone()));
         let pane_elements: Vec<_> = panes
             .iter()
             .map(|pane| {
@@ -1515,6 +1643,48 @@ impl BrowserView {
                     .into_any_element()
             })
             .collect();
+        let owner = cx.entity_id();
+        let handle_elements: Vec<_> = split_meta
+            .as_ref()
+            .map(|(group, layout, ratios)| {
+                panes
+                    .iter()
+                    .enumerate()
+                    .take(panes.len().saturating_sub(1))
+                    .filter(|_| matches!(layout, SplitLayout::Horizontal | SplitLayout::Vertical))
+                    .map(|(index, pane)| {
+                        let horizontal = *layout == SplitLayout::Horizontal;
+                        let drag = SplitDividerDrag {
+                            owner,
+                            group: group.clone(),
+                            horizontal,
+                            index,
+                            start: ratios.clone(),
+                            anchor: Rc::new(Cell::new(None)),
+                        };
+                        let hit = 8.0;
+                        let base = div()
+                            .id(("split-divider", index))
+                            .absolute()
+                            .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView));
+                        if horizontal {
+                            base.left(px(pane.x + pane.width - hit / 2.0))
+                                .top(px(pane.y))
+                                .w(px(hit))
+                                .h(px(pane.height))
+                                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        } else {
+                            base.left(px(pane.x))
+                                .top(px(pane.y + pane.height - hit / 2.0))
+                                .w(px(pane.width))
+                                .h(px(hit))
+                                .cursor(gpui::CursorStyle::ResizeUpDown)
+                        }
+                        .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         div()
             .id("web-content")
             .relative()
@@ -1528,6 +1698,18 @@ impl BrowserView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.web_focus.clone(), cx);
                     if let Some((target, point)) = this.web_target(event.position) {
+                        let glance_click = match this.state.settings.glance_trigger {
+                            zen_state::GlanceTrigger::AltClick => event.modifiers.alt,
+                            zen_state::GlanceTrigger::CtrlClick => event.modifiers.control,
+                            zen_state::GlanceTrigger::ShiftClick => event.modifiers.shift,
+                        };
+                        if let Some(engine) = &this.engine {
+                            if glance_click {
+                                engine.shared().set_glance_pending(target);
+                            } else {
+                                engine.shared().clear_glance_pending(target);
+                            }
+                        }
                         if this.state.active_tab != Some(target) {
                             this.select_tab(target, cx);
                         }
@@ -1650,7 +1832,37 @@ impl BrowserView {
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 this.forward_key(&event.keystroke, false);
             }))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SplitDividerDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if drag.owner != cx.entity_id() || drag.index + 1 >= drag.start.len() {
+                        return;
+                    }
+                    let (along, extent) = if drag.horizontal {
+                        (event.event.position.x, event.bounds.size.width)
+                    } else {
+                        (event.event.position.y, event.bounds.size.height)
+                    };
+                    let anchor = match drag.anchor.get() {
+                        Some(anchor) => anchor,
+                        None => {
+                            drag.anchor.set(Some(along));
+                            along
+                        }
+                    };
+                    let next = shifted_split_ratios(
+                        &drag.start,
+                        drag.index,
+                        (along - anchor) / extent,
+                        80.0 / f32::from(extent).max(1.0),
+                    );
+                    if this.state.update_split_ratios(&drag.group, next) {
+                        cx.notify();
+                    }
+                }),
+            )
             .children(pane_elements)
+            .children(handle_elements)
             .when(panes_empty, |el| {
                 el.child(
                     div()
@@ -1738,6 +1950,15 @@ impl BrowserView {
             );
             "Bookmarks"
         };
+        let empty_note = if self.show_downloads {
+            Some(
+                "Downloads are not fake-filled: Servo 0.9 does not implement HTML download attribution or expose a download manager API yet.",
+            )
+        } else if rows.is_empty() {
+            Some("No entries yet")
+        } else {
+            None
+        };
         div()
             .absolute()
             .right(px(12.0))
@@ -1774,6 +1995,14 @@ impl BrowserView {
                         }),
                     )),
             )
+            .when_some(empty_note, |el, note| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.colors.fg_muted)
+                        .child(note),
+                )
+            })
             .children(
                 rows.into_iter()
                     .enumerate()
@@ -1860,13 +2089,30 @@ impl BrowserView {
     }
 
     fn respond_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if let Some((_, feature, request)) = self.permission_request.take() {
+        if let Some((tab, feature, request)) = self.permission_request.take() {
+            let host = self
+                .state
+                .tab(tab)
+                .and_then(|tab| servo::ServoUrl::parse(&tab.url).ok())
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            if !host.is_empty() {
+                self.state.set_permission_decision(
+                    &host,
+                    &feature,
+                    if allow {
+                        PermissionDecision::Allow
+                    } else {
+                        PermissionDecision::Deny
+                    },
+                );
+            }
             if allow {
                 request.allow();
-                self.status = format!("Permission allowed: {feature}");
+                self.status = format!("Permission allowed for {host}: {feature}");
             } else {
                 request.deny();
-                self.status = format!("Permission denied: {feature}");
+                self.status = format!("Permission denied for {host}: {feature}");
             }
         }
         cx.notify();
@@ -1994,7 +2240,7 @@ impl BrowserView {
                     .items()
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, item)| match item {
+                    .map(|(index, item)| match item {
                         servo::ContextMenuItem::Item {
                             label,
                             action,
@@ -2003,33 +2249,30 @@ impl BrowserView {
                             let label = label.clone();
                             let action = *action;
                             let enabled = *enabled;
-                            Some(
-                                div()
-                                    .id(("context-menu-item", index))
-                                    .px_3()
-                                    .py_2()
-                                    .text_sm()
-                                    .when(!enabled, |el| el.opacity(0.45))
-                                    .hover(|el| el.bg(colors.hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            if enabled
-                                                && let Some(servo::EmbedderControl::ContextMenu(
-                                                    menu,
-                                                )) = this.take_active_control()
-                                            {
-                                                menu.select(action);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(label)
-                                    .into_any_element(),
-                            )
+                            div()
+                                .id(("context-menu-item", index))
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .when(!enabled, |el| el.opacity(0.45))
+                                .hover(|el| el.bg(colors.hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if enabled
+                                            && let Some(servo::EmbedderControl::ContextMenu(menu)) =
+                                                this.take_active_control()
+                                        {
+                                            menu.select(action);
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(label)
+                                .into_any_element()
                         }
                         servo::ContextMenuItem::Separator => {
-                            Some(div().h(px(1.0)).bg(colors.border).into_any_element())
+                            div().h(px(1.0)).bg(colors.border).into_any_element()
                         }
                     })
                     .collect();
@@ -2328,6 +2571,258 @@ impl BrowserView {
             )
     }
 
+    fn render_glance(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let width = 900.0_f32;
+        let height = 620.0_f32;
+        let origin_x = (f32::from(window.viewport_size().width) - width) / 2.0;
+        let origin_y = 72.0_f32;
+        let glance = self._glance;
+        let image = glance.and_then(|id| self.frame_cache.get(&id).cloned());
+        div().absolute().inset_0().occlude().child(
+            div()
+                .absolute()
+                .left(px(origin_x))
+                .top(px(origin_y))
+                .w(px(width))
+                .h(px(height + 34.0))
+                .rounded_xl()
+                .border_1()
+                .border_color(theme.colors.border)
+                .bg(theme.colors.overlay)
+                .shadow_lg()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(34.0))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child("Glance"),
+                        )
+                        .child(Self::button(
+                            "close-glance",
+                            IconName::X,
+                            "Close glance",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(id) = this._glance.take()
+                                    && let Some(engine) = this.engine.as_mut()
+                                {
+                                    engine.close_tab(id);
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .id("glance-content")
+                        .w(px(width))
+                        .h(px(height))
+                        .bg(theme.colors.bg)
+                        .when_some(image, |el, image| {
+                            el.child(
+                                img(ImageSource::Render(image))
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Fill),
+                            )
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                if let Some(id) = glance
+                                    && let Some(engine) = &this.engine
+                                {
+                                    let point = servo::WebViewPoint::Page(euclid::Point2D::new(
+                                        f32::from(event.position.x) - origin_x,
+                                        f32::from(event.position.y) - origin_y - 34.0,
+                                    ));
+                                    engine.input(
+                                        id,
+                                        servo::InputEvent::MouseButton(
+                                            servo::MouseButtonEvent::new(
+                                                servo::MouseButtonAction::Down,
+                                                servo::MouseButton::Primary,
+                                                point,
+                                            ),
+                                        ),
+                                    );
+                                }
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                                if let Some(id) = glance
+                                    && let Some(engine) = &this.engine
+                                {
+                                    let point = servo::WebViewPoint::Page(euclid::Point2D::new(
+                                        f32::from(event.position.x) - origin_x,
+                                        f32::from(event.position.y) - origin_y - 34.0,
+                                    ));
+                                    engine.input(
+                                        id,
+                                        servo::InputEvent::MouseButton(
+                                            servo::MouseButtonEvent::new(
+                                                servo::MouseButtonAction::Up,
+                                                servo::MouseButton::Primary,
+                                                point,
+                                            ),
+                                        ),
+                                    );
+                                }
+                            }),
+                        ),
+                ),
+        )
+    }
+
+    fn render_address_suggestions(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let query = self.address_query.trim().to_lowercase();
+        let focused = self.address.read(cx).focus().is_focused(window);
+        let mut rows = Vec::new();
+        if focused && query.len() >= 2 {
+            let mut matches: Vec<(String, String)> = Vec::new();
+            for bookmark in self.state.bookmarks.iter().rev() {
+                if bookmark.title.to_lowercase().contains(&query)
+                    || bookmark.url.to_lowercase().contains(&query)
+                {
+                    matches.push((bookmark.title.clone(), bookmark.url.clone()));
+                }
+            }
+            for entry in self.state.history.iter().rev() {
+                if entry.title.to_lowercase().contains(&query)
+                    || entry.url.to_lowercase().contains(&query)
+                {
+                    matches.push((entry.title.clone(), entry.url.clone()));
+                }
+            }
+            matches.sort_by_key(|(_, url)| !url.starts_with("https://"));
+            matches.dedup_by(|a, b| a.1 == b.1);
+            for (index, (title, url)) in matches.into_iter().take(6).enumerate() {
+                let selected_url = url.clone();
+                rows.push(
+                    div()
+                        .id(("address-suggestion", index))
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .hover(|el| el.bg(theme.colors.hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.address.update(cx, |input, cx| {
+                                    input.set_text(selected_url.clone(), cx)
+                                });
+                                this.address_query.clear();
+                                this.navigate_active(&selected_url, cx);
+                            }),
+                        )
+                        .child(div().text_sm().child(title))
+                        .child(div().text_xs().text_color(theme.colors.fg_muted).child(url))
+                        .into_any_element(),
+                );
+            }
+        }
+        let x = if self.sidebar_visible() && !self.state.settings.sidebar_right {
+            SIDEBAR_WIDTH + 170.0
+        } else {
+            170.0
+        };
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(TOOLBAR_HEIGHT + 2.0))
+            .w(px(620.0))
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.overlay)
+            .shadow_lg()
+            .py_1()
+            .occlude()
+            .children(rows)
+    }
+
+    fn render_notifications(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let items: Vec<_> = self
+            .web_notifications
+            .iter()
+            .enumerate()
+            .map(|(index, (title, body))| {
+                div()
+                    .w(px(360.0))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title.clone()),
+                            )
+                            .child(Self::button(
+                                ("dismiss-notification", index),
+                                IconName::X,
+                                "Dismiss notification",
+                                false,
+                                {
+                                    cx.listener(move |this, _, _, cx| {
+                                        if index < this.web_notifications.len() {
+                                            this.web_notifications.remove(index);
+                                        }
+                                        cx.notify();
+                                    })
+                                },
+                            )),
+                    )
+                    .when(!body.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.colors.fg_muted)
+                                .child(body.clone()),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .absolute()
+            .top(px(64.0))
+            .right(px(16.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .occlude()
+            .children(items)
+    }
+
     fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let settings = self.state.settings.clone();
@@ -2353,10 +2848,16 @@ impl BrowserView {
             ))
             .child(div().text_sm().child(format!("Theme: {:?}; compact: {:?}", settings.theme, settings.compact)))
             .child(div().text_sm().child(format!("Search engine: {}", settings.search_engine)))
-            .child(div().text_sm().child("Permissions camera/microphone/geolocation/notifications are Ask in state; approval UI is still being implemented, so requests currently deny by default."))
+            .child(div().text_sm().child(format!(
+                "Permissions ask before use; {} per-site decisions are stored.",
+                settings.permission_overrides.len()
+            )))
             .child(div().text_sm().text_color(theme.colors.warning).child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and currently unstable here. Not production-certified."))
             .child(div().flex().gap_2().children([
                 ely_core::buttons::Button::new("clear-data", "Clear data").on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(engine) = &this.engine {
+                        engine.clear_site_data();
+                    }
                     if let Err(error) = this.profile.clear_profile_data() {
                         this.status = format!("Clear data failed: {error:#}");
                     } else {
@@ -2374,6 +2875,21 @@ impl BrowserView {
                     }
                     cx.notify();
                 })).into_any_element(),
+                ely_core::buttons::Button::new("clear-site-data", "Clear site data").on_click(cx.listener(|this, _, _, cx| {
+                    let cleared = this.state.active_tab().map(|tab| tab.url.clone()).is_some_and(|url| {
+                        this.engine.as_ref().is_some_and(|engine| engine.clear_site_data_for_url(&url))
+                    });
+                    this.status = if cleared { "Active site cookies/storage cleared".into() } else { "No active HTTP site data to clear".into() };
+                    cx.notify();
+                })).into_any_element(),
+            ]))
+            .child(div().flex().gap_2().children([
+                ely_core::buttons::Button::new("reset-permissions", "Reset permissions").on_click(cx.listener(|this, _, _, cx| {
+                    this.state.settings.permission_overrides.clear();
+                    this.status = "Per-site permission decisions reset".into();
+                    cx.notify();
+                })).into_any_element(),
+                ely_core::buttons::Button::new("cycle-compact", "Cycle compact").on_click(cx.listener(|this, _, _, cx| this.toggle_compact(cx))).into_any_element(),
             ]))
     }
 }
@@ -2531,6 +3047,15 @@ impl Render for BrowserView {
                     .is_some_and(|controls| !controls.is_empty()),
                 |el| el.child(self.render_controls(cx)),
             )
+            .when(self._glance.is_some(), |el| {
+                el.child(self.render_glance(window, cx))
+            })
+            .when(!self.address_query.is_empty(), |el| {
+                el.child(self.render_address_suggestions(window, cx))
+            })
+            .when(!self.web_notifications.is_empty(), |el| {
+                el.child(self.render_notifications(cx))
+            })
     }
 }
 
@@ -2539,7 +3064,7 @@ fn uuid_key(uuid: &uuid::Uuid) -> u64 {
 }
 
 fn render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(

@@ -1,5 +1,7 @@
 //! Browser state independent from a web engine.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -182,6 +184,8 @@ pub struct BrowserSettings {
     pub search_engine: String,
     pub restore_session: bool,
     pub ctrl_tab_recent: bool,
+    #[serde(default)]
+    pub permission_overrides: HashMap<String, PermissionDecision>,
 }
 
 impl Default for BrowserSettings {
@@ -198,6 +202,7 @@ impl Default for BrowserSettings {
             search_engine: "https://duckduckgo.com/?q=%s".into(),
             restore_session: true,
             ctrl_tab_recent: false,
+            permission_overrides: HashMap::new(),
         }
     }
 }
@@ -429,6 +434,25 @@ impl BrowserState {
         true
     }
 
+    pub fn permission_decision(&self, host: &str, feature: &str) -> PermissionDecision {
+        self.settings
+            .permission_overrides
+            .get(&format!("{feature}:{host}"))
+            .copied()
+            .unwrap_or(PermissionDecision::Ask)
+    }
+
+    pub fn set_permission_decision(
+        &mut self,
+        host: &str,
+        feature: &str,
+        decision: PermissionDecision,
+    ) {
+        self.settings
+            .permission_overrides
+            .insert(format!("{feature}:{host}"), decision);
+    }
+
     pub fn split_tabs(&mut self, tabs: Vec<TabId>, layout: SplitLayout) -> Option<String> {
         let group = SplitGroup::new(tabs, layout)?;
         let id = group.id.clone();
@@ -436,6 +460,26 @@ impl BrowserState {
             .retain(|existing| !existing.tabs.iter().any(|tab| group.tabs.contains(tab)));
         self.split_groups.push(group);
         Some(id)
+    }
+
+    pub fn update_split_ratios(&mut self, group_id: &str, ratios: Vec<f32>) -> bool {
+        let Some(group) = self
+            .split_groups
+            .iter_mut()
+            .find(|group| group.id == group_id)
+        else {
+            return false;
+        };
+        if ratios.len() == group.tabs.len()
+            && ratios
+                .iter()
+                .all(|ratio| ratio.is_finite() && *ratio >= 0.0)
+        {
+            group.ratios = ratios;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn unsplit(&mut self, group_id: &str) -> bool {

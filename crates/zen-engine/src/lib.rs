@@ -3,9 +3,10 @@
 mod rendering;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as AnyhowContext, Result, anyhow};
 use dpi::PhysicalSize;
@@ -104,6 +105,19 @@ pub enum EngineEvent {
         level: String,
         message: String,
     },
+    NotificationShown {
+        tab: TabId,
+        title: String,
+        body: String,
+    },
+    FullscreenChanged {
+        tab: TabId,
+        fullscreen: bool,
+    },
+    GlanceRequested {
+        tab: TabId,
+        url: String,
+    },
     NewViewRequested {
         parent: TabId,
     },
@@ -132,26 +146,16 @@ impl From<LoadStatus> for EngineLoadStatus {
     }
 }
 
+#[derive(Default)]
 pub struct SharedEngineState {
     events: RefCell<VecDeque<EngineEvent>>,
     frames: RefCell<HashMap<TabId, RgbaImage>>,
+    dirty_frames: RefCell<HashSet<TabId>>,
     backends: RefCell<HashMap<TabId, RenderBackend>>,
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
     permission_requests: RefCell<HashMap<TabId, VecDeque<(String, PermissionRequest)>>>,
-}
-
-impl Default for SharedEngineState {
-    fn default() -> Self {
-        Self {
-            events: Default::default(),
-            frames: Default::default(),
-            backends: Default::default(),
-            pending_new_views: Default::default(),
-            embedder_controls: Default::default(),
-            permission_requests: Default::default(),
-        }
-    }
+    glance_pending: RefCell<Option<(TabId, Instant)>>,
 }
 
 impl SharedEngineState {
@@ -164,6 +168,13 @@ impl SharedEngineState {
     }
 
     pub fn frame(&self, tab: TabId) -> Option<RgbaImage> {
+        self.frames.borrow().get(&tab).cloned()
+    }
+
+    pub fn take_frame(&self, tab: TabId) -> Option<RgbaImage> {
+        if !self.dirty_frames.borrow_mut().remove(&tab) {
+            return None;
+        }
         self.frames.borrow().get(&tab).cloned()
     }
 
@@ -184,6 +195,30 @@ impl SharedEngineState {
             drained.extend(controls.drain(..).map(|control| (*tab, control)));
         }
         drained
+    }
+
+    pub fn set_glance_pending(&self, tab: TabId) {
+        *self.glance_pending.borrow_mut() = Some((tab, Instant::now()));
+    }
+
+    pub fn clear_glance_pending(&self, tab: TabId) {
+        if self
+            .glance_pending
+            .borrow()
+            .is_some_and(|(pending, _)| pending == tab)
+        {
+            *self.glance_pending.borrow_mut() = None;
+        }
+    }
+
+    fn consume_glance_pending(&self, tab: TabId) -> bool {
+        let consume = self.glance_pending.borrow().is_some_and(|(pending, when)| {
+            pending == tab && when.elapsed() < Duration::from_millis(1200)
+        });
+        if consume {
+            *self.glance_pending.borrow_mut() = None;
+        }
+        consume
     }
 
     pub fn take_permission_request(&self, tab: TabId) -> Option<(String, PermissionRequest)> {
@@ -233,17 +268,21 @@ impl EngineRuntime {
         // A second browser window shares the process-global provider; repeated installation is expected.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-        let mut opts = Opts::default();
-        opts.config_dir = Some(config.config_dir.clone());
-        opts.temporary_storage = config.temporary_storage;
-        opts.multiprocess = config.multiprocess;
-        opts.sandbox = config.sandbox;
-        opts.ignore_certificate_errors = false;
-        opts.hard_fail = false;
+        let opts = Opts {
+            config_dir: Some(config.config_dir.clone()),
+            temporary_storage: config.temporary_storage,
+            multiprocess: config.multiprocess,
+            sandbox: config.sandbox,
+            ignore_certificate_errors: false,
+            hard_fail: false,
+            ..Default::default()
+        };
 
-        let mut preferences = Preferences::default();
-        preferences.network_http_proxy_uri = String::new();
-        preferences.network_https_proxy_uri = String::new();
+        let mut preferences = Preferences {
+            network_http_proxy_uri: String::new(),
+            network_https_proxy_uri: String::new(),
+            ..Default::default()
+        };
         if let Some(user_agent) = &config.user_agent {
             preferences.user_agent = user_agent.clone();
         }
@@ -462,6 +501,36 @@ impl EngineRuntime {
         self.tabs.len()
     }
 
+    pub fn clear_site_data(&self) {
+        let storage =
+            servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session;
+        let manager = self.servo.site_data_manager();
+        let sites: Vec<String> = manager
+            .site_data(storage)
+            .into_iter()
+            .map(|site| site.name())
+            .collect();
+        let refs: Vec<&str> = sites.iter().map(String::as_str).collect();
+        manager.clear_site_data(&refs, storage);
+        manager.clear_cookies(None);
+        self.servo.network_manager().clear_cache();
+    }
+
+    pub fn clear_site_data_for_url(&self, url: &str) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let storage =
+            servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session;
+        self.servo
+            .site_data_manager()
+            .clear_site_data(&[host], storage);
+        true
+    }
+
     fn process_pending_new_views(&mut self) {
         let pending: Vec<_> = self
             .shared
@@ -550,6 +619,7 @@ impl WebViewDelegate for ZenWebViewDelegate {
         );
         if let Some(image) = webview.rendering_context().read_to_image(rect) {
             self.shared.frames.borrow_mut().insert(self.tab, image);
+            self.shared.dirty_frames.borrow_mut().insert(self.tab);
         }
         webview.rendering_context().present();
         self.shared.push(EngineEvent::FrameReady { tab: self.tab });
@@ -582,6 +652,12 @@ impl WebViewDelegate for ZenWebViewDelegate {
             url: url.to_string(),
         });
         if privileged {
+            navigation_request.deny();
+        } else if self.shared.consume_glance_pending(self.tab) {
+            self.shared.push(EngineEvent::GlanceRequested {
+                tab: self.tab,
+                url: url.to_string(),
+            });
             navigation_request.deny();
         } else {
             navigation_request.allow();

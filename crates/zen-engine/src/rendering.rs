@@ -226,7 +226,7 @@ impl SurfmanRenderingContext {
 
     fn create_attached_swap_chain(&self) -> Result<SwapChain<Device>, Error> {
         SwapChain::create_attached(
-            &mut self.device.borrow_mut(),
+            &self.device.borrow_mut(),
             &mut self.context.borrow_mut(),
             SurfaceAccess::GPUOnly,
         )

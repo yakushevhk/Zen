@@ -169,7 +169,7 @@ impl Profile {
     }
 
     pub fn clear_profile_data(&self) -> Result<()> {
-        for name in ["engine", "session.json", "export.json"] {
+        for name in ["session.json", "export.json"] {
             let path = self.root.join(name);
             if path.is_dir() {
                 fs::remove_dir_all(&path)
