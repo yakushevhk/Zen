@@ -261,16 +261,32 @@
       "id": "P0-F",
       "feature": "Persistent engine storage lifecycle",
       "area": "p0",
-      "status": "NOT-STARTED",
-      "current_result": "Owner audit reproduced/identified risk in baseline; remediation not started in this branch yet.",
-      "target": "",
-      "acceptance": "",
-      "code_paths": [],
-      "tests": [],
-      "evidence": [],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "implement in P0 order"
+      "status": "VERIFIED",
+      "current_result": "The multi-process controlled regression now proves the required lifecycle: a persistent-profile write actor stores a server cookie and localStorage item, three independent clean-restart read actors read both at the same origin, a second profile sees neither, a second origin does not see localStorage, explicit clear_site_data removes live values, and a post-clear restart still reads neither. The private storage regression still passes with memory-only storage and zero files. The write actor verifies the disk-backed clientstorage/default_v1 directory exists.",
+      "target": "Persistent cookies/localStorage survive clean restart for the same origin/profile, remain isolated across profiles/origins/private mode, and explicit clearing persists; no credential extraction or application-side substitute storage.",
+      "acceptance": "3 clean restarts, two profiles, two origins, clear-data restart regression, private memory-only regression",
+      "code_paths": [
+        "crates/zen-tests/src/lib.rs:65",
+        "crates/zen-tests/src/lib.rs:113",
+        "crates/zen-tests/src/lib.rs:369",
+        "crates/zen-tests/src/lib.rs:435",
+        "crates/zen-engine/src/lib.rs:300",
+        "vendor/servo-storage/client_storage.rs:676"
+      ],
+      "tests": [
+        "zen-tests::tests::servo_persistent_storage_survives_restarts_and_clears (17.03 s, passed)",
+        "zen-tests::tests::servo_private_storage_is_isolated_from_persistent_profile (3.87 s, passed)",
+        "zen-engine::tests::temporary_storage_disables_engine_config_dir"
+      ],
+      "evidence": [
+        "cargo test --workspace --lib",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_persistent_storage_survives_restarts_and_clears -- --ignored --exact --nocapture",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_private_storage_is_isolated_from_persistent_profile -- --ignored --exact --nocapture"
+      ],
+      "verified_sha": "fab8d9c",
+      "external_constraints": "Regression covers cookies/localStorage on the controlled loopback fixture after clean shutdown. Crash-time flush, broader storage types, quota/indexedDB/cache completeness and deletion completeness beyond the exposed Servo APIs remain unclaimed.",
+      "next_step": "P0-G; keep this ignored GL integration test in the readiness gate and expand WPT/storage categories in P2-Q."
     },
     {
       "id": "P0-G",
@@ -898,18 +914,26 @@
       "feature": "Cookie/storage isolation",
       "area": "parity",
       "status": "PARTIAL",
-      "current_result": "private-process cookie test passes; persistent cross-restart engine storage is unreliable in Servo 0.9.",
+      "current_result": "private memory-only storage passes; controlled persistent cookies/localStorage survive three clean restarts, remain isolated by profile/origin, and explicit clearing persists. Broader storage types/crash flush are not claimed.",
       "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
       "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
-      "code_paths": [],
-      "tests": [],
+      "code_paths": [
+        "crates/zen-tests/src/lib.rs:369",
+        "crates/zen-tests/src/lib.rs:435",
+        "vendor/servo-storage/client_storage.rs:676"
+      ],
+      "tests": [
+        "zen-tests::tests::servo_persistent_storage_survives_restarts_and_clears",
+        "zen-tests::tests::servo_private_storage_is_isolated_from_persistent_profile"
+      ],
       "evidence": [
         "docs/PARITY.md",
-        "docs/TESTING.md"
+        "docs/TESTING.md",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_persistent_storage_survives_restarts_and_clears -- --ignored --exact --nocapture"
       ],
-      "verified_sha": null,
-      "external_constraints": "",
-      "next_step": "re-audit on ready branch"
+      "verified_sha": "fab8d9c",
+      "external_constraints": "Only cookies/localStorage controlled fixture behavior is verified; indexedDB/cache/quota and crash-time persistence are not claimed.",
+      "next_step": "expand storage WPT/category coverage in P2-Q"
     },
     {
       "id": "PARITY-034",
