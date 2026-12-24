@@ -89,7 +89,7 @@ HiDPI behavior is **not claimed**: the VM verification display was effectively 1
 ## Known negative test results
 
 - Sandboxed Linux content process testing is unstable here: `ZEN_ENABLE_SANDBOX=1` reproduced a MemoryProfiler `UnregisterReporter` thread panic and Servo logged missing sandboxed-process `wait()` support; sandbox remains opt-in experimental.
-- Cookies/localStorage did not reliably survive persistent Servo process restart. The passing private test demonstrates ephemerality, not persistent storage correctness.
+- Persistent cookies/localStorage now pass the controlled three-restart/two-profile/two-origin/clear regression (`tests::servo_persistent_storage_survives_restarts_and_clears`); broader storage types and crash-time flush guarantees remain unclaimed. The private test demonstrates memory-only ephemerality.
 - HTML `download` behavior cannot be tested honestly because Servo 0.9 does not implement the required attribution/manager API.
 - A self-signed TLS endpoint fails rather than being silently accepted. The vendored Servo certificate page now shows an explicit warning and no override button; browser chrome does not claim validated TLS because Servo 0.9 exposes no connection/certificate state API.
 

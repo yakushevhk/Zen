@@ -62,12 +62,20 @@ mod tests {
                             "../fixtures/wpt/dom/nodes/Element-children.html"
                         )),
                     ),
+                    "/storage-write.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>storage write</title><script>localStorage.setItem('zen-persist','yes')</script>write".into(),
+                    ),
+                    "/storage-read.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>storage read</title>read".into(),
+                    ),
                     _ => (
                         "text/html; charset=utf-8",
                         include_str!("../fixtures/basic.html").to_string(),
                     ),
                 };
-                let cookie = if path == "/set-cookie" {
+                let cookie = if path == "/set-cookie" || path == "/storage-write.html" {
                     "Set-Cookie: isolation_server=1; Max-Age=3600; SameSite=Lax\r\n"
                 } else {
                     ""
@@ -99,7 +107,17 @@ mod tests {
     }
 
     fn engine(root: std::path::PathBuf, temporary_storage: bool) -> EngineRuntime {
-        let _ = std::fs::remove_dir_all(&root);
+        engine_with_reset(root, temporary_storage, true)
+    }
+
+    fn engine_with_reset(
+        root: std::path::PathBuf,
+        temporary_storage: bool,
+        reset: bool,
+    ) -> EngineRuntime {
+        if reset {
+            let _ = std::fs::remove_dir_all(&root);
+        }
         std::fs::create_dir_all(&root).expect("create test profile");
         let (sender, _receiver) = unbounded();
         let config = EngineConfig {
@@ -344,6 +362,165 @@ mod tests {
         engine.close_tab(tab);
         let files = walkdir_files(&root);
         println!("storage-files={files}");
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_persistent_storage_survives_restarts_and_clears() {
+        let url = fixture_server();
+        let url_other = fixture_server();
+        let suffix = std::process::id();
+        let root = std::env::temp_dir().join(format!("zen-persist-a-{suffix}"));
+        let other_profile = std::env::temp_dir().join(format!("zen-persist-b-{suffix}"));
+        let exe = std::env::current_exe().expect("test executable");
+        let run_actor = |mode: &str, root: &std::path::Path, url: &str| {
+            let output = std::process::Command::new(&exe)
+                .arg("tests::persistent_storage_actor")
+                .args(["--ignored", "--exact", "--nocapture"])
+                .env("ZEN_TEST_MODE", mode)
+                .env("ZEN_TEST_URL", url)
+                .env("ZEN_TEST_ROOT", root)
+                .output()
+                .expect("spawn persistent storage actor");
+            assert!(
+                output.status.success(),
+                "{mode} failed\nstdout:{}\nstderr:{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        let written = run_actor("write-persistent", &root, &url);
+        assert!(written.contains("write-local=true"), "{written}");
+        assert!(written.contains("write-cookie=true"), "{written}");
+        assert!(written.contains("clientstorage-dir=true"), "{written}");
+        for restart in 1..=3 {
+            let read = run_actor("read-persistent", &root, &url);
+            assert!(
+                read.contains("read-local=true") && read.contains("read-cookie=true"),
+                "restart {restart} lost storage: {read}"
+            );
+        }
+
+        let isolated_profile = run_actor("read-persistent", &other_profile, &url);
+        assert!(
+            isolated_profile.contains("read-local=false")
+                && isolated_profile.contains("read-cookie=false"),
+            "separate profile saw storage: {isolated_profile}"
+        );
+        let isolated_origin = run_actor("read-persistent", &root, &url_other);
+        assert!(
+            isolated_origin.contains("read-local=false"),
+            "different origin saw localStorage: {isolated_origin}"
+        );
+
+        let cleared = run_actor("clear-persistent", &root, &url);
+        assert!(
+            cleared.contains("after-clear-local=false")
+                && cleared.contains("after-clear-cookie=false"),
+            "clear did not remove live storage: {cleared}"
+        );
+        let after_clear = run_actor("read-persistent", &root, &url);
+        assert!(
+            after_clear.contains("read-local=false") && after_clear.contains("read-cookie=false"),
+            "clear did not survive restart: {after_clear}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(other_profile);
+    }
+
+    #[test]
+    #[ignore = "helper actor for persistent storage; run through the parent integration test"]
+    fn persistent_storage_actor() {
+        let Ok(mode) = std::env::var("ZEN_TEST_MODE") else {
+            return;
+        };
+        let url = std::env::var("ZEN_TEST_URL").expect("actor url");
+        let root = std::path::PathBuf::from(std::env::var("ZEN_TEST_ROOT").expect("actor root"));
+        let reset = mode == "write-persistent";
+        let mut engine = engine_with_reset(root.clone(), false, reset);
+        let tab = TabId::new();
+        let page = if mode == "write-persistent" {
+            "storage-write.html"
+        } else {
+            "storage-read.html"
+        };
+        engine
+            .create_tab(
+                tab,
+                &format!("{url}{page}"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+        for _ in 0..150 {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let local = matches!(
+            evaluate(
+                &mut engine,
+                tab,
+                "localStorage.getItem('zen-persist') === 'yes'"
+            ),
+            JSValue::Boolean(true)
+        );
+        let cookie = matches!(
+            evaluate(
+                &mut engine,
+                tab,
+                "document.cookie.includes('isolation_server=1')"
+            ),
+            JSValue::Boolean(true)
+        );
+        match mode.as_str() {
+            "write-persistent" => {
+                println!("write-local={local}");
+                println!("write-cookie={cookie}");
+            }
+            "read-persistent" => {
+                println!("read-local={local}");
+                println!("read-cookie={cookie}");
+            }
+            "clear-persistent" => {
+                println!("before-clear-local={local}");
+                println!("before-clear-cookie={cookie}");
+                engine.clear_site_data();
+                for _ in 0..200 {
+                    engine.spin();
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let local = matches!(
+                    evaluate(
+                        &mut engine,
+                        tab,
+                        "localStorage.getItem('zen-persist') === 'yes'"
+                    ),
+                    JSValue::Boolean(true)
+                );
+                let cookie = matches!(
+                    evaluate(
+                        &mut engine,
+                        tab,
+                        "document.cookie.includes('isolation_server=1')"
+                    ),
+                    JSValue::Boolean(true)
+                );
+                println!("after-clear-local={local}");
+                println!("after-clear-cookie={cookie}");
+            }
+            _ => {}
+        }
+        engine.close_tab(tab);
+        if mode == "write-persistent" {
+            println!(
+                "clientstorage-dir={}",
+                root.join("clientstorage/default_v1").exists()
+            );
+        }
+        drop(engine);
     }
 
     #[test]

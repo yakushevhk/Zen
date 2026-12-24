@@ -21,7 +21,7 @@ This build is experimental. Do not use it for sensitive browsing, credentials, p
 |---|---|
 | sandbox | `ZEN_ENABLE_SANDBOX=1` was retested against the controlled fixture. Servo produced a MemoryProfiler thread panic (`UnregisterReporter: system-content ... name is unknown`) and logged `wait() is not yet implemented for sandboxed processes`; sandbox therefore remains off by default and only opt-in experimental. Multiprocess isolation without a sandbox is not a strong security boundary. |
 | web standards | Servo 0.9 is incomplete compared with Gecko/Chromium/WebKit. Missing or incorrect web platform behavior can itself have security/compatibility consequences. |
-| persistent web storage | controlled tests did not observe cookies/localStorage reliably surviving engine process restart, even with a persistent profile. Do not rely on storage behavior for either persistence or deletion guarantees. |
+| persistent web storage | controlled cookies/localStorage now survive three clean process restarts in the regression fixture and explicit clearing persists, but broader storage types, crash-time flush behavior and deletion completeness are not independently guaranteed. |
 | authentication | HTTP authentication delegate UI is not implemented. |
 | downloads | Servo 0.9 does not implement HTML download attribution/expose a complete download-manager API; no download safety workflow can honestly be claimed. |
 | DRM/media | no DRM support or bypass; media support is limited by Servo/GStreamer and codec availability. |
