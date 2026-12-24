@@ -12,6 +12,8 @@ This build is experimental. Do not use it for sensitive browsing, credentials, p
 - Private mode uses a unique owner-only temporary profile, memory-only Servo temporary storage, and does not load normal browser session state.
 - There is no telemetry implementation and no code path intentionally sends URLs or credentials to a remote analytics endpoint.
 - Download executables are not auto-opened; indeed Servo downloads are currently not implemented at all rather than being unsafe or fake.
+- Destructive profile actions require an explicit confirmation. Browser-state deletions are scoped, bookmarks are not included unless selected, and Servo site-data deletion is reported as requested rather than completed because Servo exposes no completion callback.
+- Export/import use GPUI/xdg-desktop-portal native file chooser requests. If the portal session bus is unavailable, the action fails visibly and no arbitrary fallback path is written or read.
 
 ## Known serious limitations
 

@@ -13463,6 +13463,7 @@ dependencies = [
  "rustls",
  "serde",
  "servo",
+ "servo-net-traits",
  "surfman",
  "url",
  "zen-state",

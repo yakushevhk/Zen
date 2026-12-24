@@ -577,14 +577,19 @@ impl EngineRuntime {
         let Ok(url) = Url::parse(url) else {
             return false;
         };
-        let Some(host) = url.host_str() else {
+        let servo_url = servo::ServoUrl::parse(url.as_str()).ok();
+        let Some(host) = servo_url
+            .as_ref()
+            .and_then(net_traits::pub_domains::registered_domain_name)
+            .map(|host| host.to_string())
+        else {
             return false;
         };
         let storage =
             servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session;
         self.servo
             .site_data_manager()
-            .clear_site_data(&[host], storage);
+            .clear_site_data(&[host.as_str()], storage);
         true
     }
 

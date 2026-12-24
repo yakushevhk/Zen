@@ -495,6 +495,19 @@ impl BrowserState {
             .insert(format!("{feature}:{host}"), decision);
     }
 
+    pub fn clear_history_since(&mut self, cutoff_unix: Option<i64>) -> usize {
+        let before = self.history.len();
+        match cutoff_unix {
+            None => self.history.clear(),
+            Some(cutoff) => self.history.retain(|entry| entry.timestamp_unix < cutoff),
+        }
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.rebuild_history_index();
+        }
+        removed
+    }
+
     pub fn split_tabs(&mut self, tabs: Vec<TabId>, layout: SplitLayout) -> Option<String> {
         if tabs.len() < 2 || tabs.len() > 4 {
             return None;
@@ -1182,6 +1195,21 @@ mod tests {
         assert!(state.update_history_title("https://example.test/", "Example"));
         assert_eq!(state.history[0].title, "Example");
         assert!(!state.update_history_title("https://missing.test", "Missing"));
+    }
+
+    #[test]
+    fn scoped_history_clearing_preserves_unselected_range() {
+        let mut state = BrowserState::default();
+        state.add_history("https://old.test", "Old", 100, false);
+        state.add_history("https://new.test", "New", 200, false);
+        assert_eq!(state.clear_history_since(Some(150)), 1);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].url, "https://old.test");
+        assert!(state.history_index.contains_key("https://old.test/"));
+        assert!(!state.history_index.contains_key("https://new.test/"));
+        assert_eq!(state.clear_history_since(None), 1);
+        assert!(state.history.is_empty());
+        assert!(state.history_index.is_empty());
     }
 
     #[test]

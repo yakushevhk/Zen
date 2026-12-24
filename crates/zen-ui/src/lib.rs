@@ -6,12 +6,13 @@ pub use design::install_theme;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ely_core::buttons::{ButtonVariant, IconButton};
-use ely_core::forms::{Choice, Input, InputEvent, Select, TextInput};
+use ely_core::forms::{Checkbox, Choice, Input, InputEvent, Select, TextInput};
 use ely_core::motion::Spinner;
 use ely_core::primitives::{DragGhost, FocusScope, Icon, IconName};
 use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
@@ -28,7 +29,7 @@ use smallvec::SmallVec;
 use zen_engine::{
     EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin, servo,
 };
-use zen_profiles::Profile;
+use zen_profiles::{ImportOptions, ImportPreview, Profile};
 use zen_state::{
     BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId, ThemeMode,
     normalize_url_or_search,
@@ -153,6 +154,71 @@ fn shifted_split_ratios(
     next
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearTimeRange {
+    All,
+    Day,
+    Hour,
+}
+
+#[derive(Clone, Debug)]
+enum ClearRequestKind {
+    AllData,
+    ActiveSite(String),
+    Permissions,
+}
+
+#[derive(Clone, Debug)]
+struct ClearDataRequest {
+    kind: ClearRequestKind,
+    history: bool,
+    bookmarks: bool,
+    permissions: bool,
+    site_data: bool,
+    range: ClearTimeRange,
+}
+
+impl ClearDataRequest {
+    fn all_data() -> Self {
+        Self {
+            kind: ClearRequestKind::AllData,
+            history: true,
+            bookmarks: false,
+            permissions: true,
+            site_data: true,
+            range: ClearTimeRange::All,
+        }
+    }
+
+    fn active_site(url: String) -> Self {
+        Self {
+            kind: ClearRequestKind::ActiveSite(url),
+            history: false,
+            bookmarks: false,
+            permissions: false,
+            site_data: true,
+            range: ClearTimeRange::All,
+        }
+    }
+
+    fn permissions() -> Self {
+        Self {
+            kind: ClearRequestKind::Permissions,
+            history: false,
+            bookmarks: false,
+            permissions: true,
+            site_data: false,
+            range: ClearTimeRange::All,
+        }
+    }
+}
+
+struct ImportConfirmation {
+    path: PathBuf,
+    preview: ImportPreview,
+    import_settings: bool,
+}
+
 pub struct BrowserView {
     profile: Profile,
     state: BrowserState,
@@ -185,6 +251,8 @@ pub struct BrowserView {
     glance_url: Option<String>,
     split_selection: Vec<TabId>,
     permission_request: Option<(TabId, String, String, servo::PermissionRequest)>,
+    clear_confirmation: Option<ClearDataRequest>,
+    import_confirmation: Option<ImportConfirmation>,
     address_query: String,
     address_selection: usize,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
@@ -437,6 +505,8 @@ impl BrowserView {
             glance_url: None,
             split_selection: Vec::new(),
             permission_request: None,
+            clear_confirmation: None,
+            import_confirmation: None,
             address_query: String::new(),
             address_selection: 0,
             embedder_controls: HashMap::new(),
@@ -3124,7 +3194,9 @@ impl BrowserView {
             || self.show_bookmarks
             || self.show_settings
             || self.find_visible
-            || self.pane_layout_menu.is_some();
+            || self.pane_layout_menu.is_some()
+            || self.clear_confirmation.is_some()
+            || self.import_confirmation.is_some();
         self.show_palette = false;
         self.show_menu = false;
         self.show_history = false;
@@ -3133,6 +3205,8 @@ impl BrowserView {
         self.show_settings = false;
         self.find_visible = false;
         self.pane_layout_menu = None;
+        self.clear_confirmation = None;
+        self.import_confirmation = None;
         self.split_selection.clear();
         self.embedder_controls.clear();
         if had_overlay {
@@ -3531,6 +3605,178 @@ impl BrowserView {
         cx.notify();
     }
 
+    fn start_export(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_new_path(&self.profile.root, Some("zen-export.json"));
+        cx.spawn(async move |view, cx| {
+            let chosen = receiver.await;
+            let _ = view.update(cx, |this, cx| {
+                match chosen {
+                    Ok(Ok(Some(destination))) => {
+                        match this.profile.export_user_data(&this.state, &destination) {
+                            Ok(()) => {
+                                this.status = format!(
+                                    "Exported sanitized non-private data to {}",
+                                    destination.display()
+                                );
+                            }
+                            Err(error) => this.status = format!("Export failed: {error:#}"),
+                        }
+                    }
+                    Ok(Ok(None)) => this.status = "Export cancelled; no file written".into(),
+                    Ok(Err(error)) => this.status = format!("Export file dialog failed: {error}"),
+                    Err(_) => this.status = "Export file dialog closed unexpectedly".into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_import(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a Zen export JSON or bookmarks HTML file".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let chosen = receiver.await;
+            let _ = view.update(cx, |this, cx| {
+                match chosen {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        let path = paths[0].clone();
+                        match this.profile.preview_import(&path) {
+                            Ok(preview) => {
+                                this.import_confirmation = Some(ImportConfirmation {
+                                    path,
+                                    preview,
+                                    import_settings: false,
+                                });
+                            }
+                            Err(error) => this.status = format!("Import preview failed: {error:#}"),
+                        }
+                    }
+                    Ok(Ok(Some(_))) | Ok(Ok(None)) => {
+                        this.status = "Import cancelled; nothing changed".into()
+                    }
+                    Ok(Err(error)) => this.status = format!("Import file dialog failed: {error}"),
+                    Err(_) => this.status = "Import file dialog closed unexpectedly".into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_import(&mut self, cx: &mut Context<Self>) {
+        let Some(confirmation) = self.import_confirmation.take() else {
+            return;
+        };
+        match self.profile.import_user_data_with_options(
+            &confirmation.path,
+            &mut self.state,
+            ImportOptions {
+                import_settings: confirmation.import_settings,
+            },
+        ) {
+            Ok(added) => {
+                self.status = format!(
+                    "Import complete: {added} new bookmarks added; duplicates and invalid entries skipped{}",
+                    if confirmation.import_settings {
+                        "; sanitized settings imported"
+                    } else {
+                        "; settings not imported"
+                    }
+                );
+            }
+            Err(error) => self.status = format!("Import failed; state unchanged: {error:#}"),
+        }
+        cx.notify();
+    }
+
+    fn confirm_clear_data(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.clear_confirmation.take() else {
+            return;
+        };
+        match request.kind.clone() {
+            ClearRequestKind::Permissions => {
+                let count = self.state.settings.permission_overrides.len();
+                self.state.settings.permission_overrides.clear();
+                self.status = format!("Reset {count} stored per-site permission decisions");
+            }
+            ClearRequestKind::ActiveSite(url) => {
+                let requested = self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.clear_site_data_for_url(&url));
+                self.status = if requested {
+                    "Active site deletion requested; Servo exposes no completion/result callback"
+                        .into()
+                } else {
+                    "No active HTTP site data could be targeted".into()
+                };
+            }
+            ClearRequestKind::AllData => {
+                let mut completed = Vec::new();
+                if request.history {
+                    let cutoff = match request.range {
+                        ClearTimeRange::All => None,
+                        ClearTimeRange::Day | ClearTimeRange::Hour => {
+                            let seconds = if request.range == ClearTimeRange::Hour {
+                                3600
+                            } else {
+                                24 * 3600
+                            };
+                            let now = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|duration| duration.as_secs())
+                                .unwrap_or(0);
+                            Some(now.saturating_sub(seconds) as i64)
+                        }
+                    };
+                    let removed = self.state.clear_history_since(cutoff);
+                    completed.push(format!("{removed} history entries"));
+                }
+                if request.bookmarks {
+                    let count = self.state.bookmarks.len();
+                    self.state.bookmarks.clear();
+                    completed.push(format!("{count} bookmarks"));
+                }
+                if request.permissions {
+                    let count = self.state.settings.permission_overrides.len();
+                    self.state.settings.permission_overrides.clear();
+                    completed.push(format!("{count} permission decisions"));
+                }
+                self.state.normalize();
+                let save_result = self.profile.save_session(&self.state);
+                let site_message = if request.site_data {
+                    if let Some(engine) = &self.engine {
+                        engine.clear_site_data();
+                        "; site cookies/storage/cache deletion requested (Servo exposes no completion result)"
+                    } else {
+                        "; engine unavailable, site data not cleared"
+                    }
+                } else {
+                    ""
+                };
+                self.status = match save_result {
+                    Ok(()) => format!(
+                        "Cleared {} from browser state{site_message}",
+                        if completed.is_empty() {
+                            "no selected items".into()
+                        } else {
+                            completed.join(", ")
+                        }
+                    ),
+                    Err(error) => format!(
+                        "In-memory data cleared but persistence failed: {error:#}{site_message}"
+                    ),
+                };
+            }
+        }
+        cx.notify();
+    }
+
     fn finish_crash_recovery(&mut self, restore: bool, cx: &mut Context<Self>) {
         if !restore {
             let tab_ids = self.state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
@@ -3675,6 +3921,296 @@ impl BrowserView {
                             ),
                     ),
             )
+    }
+
+    fn render_clear_confirmation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(request) = self.clear_confirmation.clone() else {
+            return div().into_any_element();
+        };
+        let entity = cx.entity().downgrade();
+        let mut content = Vec::new();
+        let (title, warning) = match &request.kind {
+            ClearRequestKind::AllData => (
+                "Clear browser data?",
+                "This cannot be undone. Choose exactly what to delete; bookmarks are not deleted unless selected.",
+            ),
+            ClearRequestKind::ActiveSite(_url) => (
+                "Clear active site data?",
+                "Cookies, local storage and session storage for the active site will be requested for deletion.",
+            ),
+            ClearRequestKind::Permissions => (
+                "Reset per-site permissions?",
+                "Stored allow/deny decisions for all sites will be removed. Future requests ask again.",
+            ),
+        };
+        content.push(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title)
+                .into_any_element(),
+        );
+        content.push(
+            div()
+                .text_sm()
+                .text_color(theme.colors.fg_muted)
+                .child(warning)
+                .into_any_element(),
+        );
+        if let ClearRequestKind::ActiveSite(url) = &request.kind {
+            content.push(
+                div()
+                    .text_sm()
+                    .text_color(theme.colors.warning)
+                    .child(format!("Target page: {url}"))
+                    .into_any_element(),
+            );
+        }
+        if matches!(request.kind, ClearRequestKind::AllData) {
+            let history_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-history", request.history)
+                    .label("Browsing history")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = history_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.history = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let bookmarks_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-bookmarks", request.bookmarks)
+                    .label("Bookmarks (off by default)")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = bookmarks_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.bookmarks = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let permissions_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-permissions", request.permissions)
+                    .label("Per-site permission decisions")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = permissions_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.permissions = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let site_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-site-data", request.site_data)
+                    .label("Cookies, site storage and cache")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = site_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.site_data = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let range_entity = entity.clone();
+            let selected = match request.range {
+                ClearTimeRange::All => "all",
+                ClearTimeRange::Day => "day",
+                ClearTimeRange::Hour => "hour",
+            };
+            content.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(div().text_sm().child("History time range"))
+                    .child(
+                        Select::new(
+                            "clear-time-range",
+                            vec![
+                                Choice::new("all", "All time"),
+                                Choice::new("day", "Last 24 hours"),
+                                Choice::new("hour", "Last hour"),
+                            ],
+                        )
+                        .selected(selected)
+                        .size(ControlSize::Md)
+                        .on_change(move |value, _, app| {
+                            let range = match value.as_ref() {
+                                "hour" => ClearTimeRange::Hour,
+                                "day" => ClearTimeRange::Day,
+                                _ => ClearTimeRange::All,
+                            };
+                            if let Some(entity) = range_entity.upgrade() {
+                                entity.update(app, |this, _| {
+                                    if let Some(request) = &mut this.clear_confirmation {
+                                        request.range = range;
+                                    }
+                                });
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            content.push(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.fg_muted)
+                    .child("Time range applies to browser history. Servo site-data clearing is all-or-active-site and exposes no completion callback.")
+                    .into_any_element(),
+            );
+        }
+        content.push(
+            div()
+                .flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    ely_core::buttons::Button::new("clear-cancel", "Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.clear_confirmation = None;
+                            this.status = "Clear data cancelled; nothing changed".into();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    ely_core::buttons::Button::new("clear-confirm", "Delete selected data")
+                        .variant(ButtonVariant::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm_clear_data(cx))),
+                )
+                .into_any_element(),
+        );
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_import_confirmation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(confirmation) = self.import_confirmation.as_ref() else {
+            return div().into_any_element();
+        };
+        let entity = cx.entity().downgrade();
+        let import_settings = confirmation.import_settings;
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Import browser data?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child(format!(
+                                "{}: {} valid bookmarks, {} valid history entries, {:.1} KiB. Duplicates, private entries, invalid URLs and oversized files are skipped or rejected.",
+                                confirmation.preview.format,
+                                confirmation.preview.bookmarks,
+                                confirmation.preview.history,
+                                confirmation.preview.bytes as f32 / 1024.0
+                            )),
+                    )
+                    .when(confirmation.preview.settings_present, |el| {
+                        el.child(
+                            Checkbox::new("import-settings", import_settings)
+                                .label("Import sanitized settings (off by default)")
+                                .on_change(move |checked, _, app| {
+                                    if let Some(entity) = entity.upgrade() {
+                                        entity.update(app, |this, _| {
+                                            if let Some(confirmation) =
+                                                &mut this.import_confirmation
+                                            {
+                                                confirmation.import_settings = checked;
+                                            }
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.fg_muted)
+                            .child(format!("Source: {}", confirmation.path.display())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("import-cancel", "Cancel").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.import_confirmation = None;
+                                        this.status = "Import cancelled; nothing changed".into();
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("import-confirm", "Import previewed data")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_import(cx))),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn take_active_control(&mut self) -> Option<servo::EmbedderControl> {
@@ -4715,48 +5251,33 @@ impl BrowserView {
                                 ely_core::buttons::Button::new("clear-data", "Clear all data")
                                     .variant(ButtonVariant::Danger)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(engine) = &this.engine {
-                                            engine.clear_site_data();
-                                        }
-                                        if let Err(error) = this.profile.clear_profile_data() {
-                                            this.status = format!("Clear data failed: {error:#}");
-                                        } else {
-                                            this.state.history.clear();
-                                            this.state.bookmarks.clear();
-                                            this.status = "Profile data cleared".into();
-                                        }
+                                        this.clear_confirmation = Some(ClearDataRequest::all_data());
                                         cx.notify();
                                     }))
                                     .into_any_element(),
                                 ely_core::buttons::Button::new("export-data", "Export data")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let destination = this.profile.export_path();
-                                        match this.profile.export_user_data(&this.state, &destination) {
-                                            Ok(()) => this.status = format!("Exported to {}", destination.display()),
-                                            Err(error) => this.status = format!("Export failed: {error:#}"),
-                                        }
-                                        cx.notify();
-                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| this.start_export(cx)))
+                                    .into_any_element(),
+                                ely_core::buttons::Button::new("import-data", "Import data")
+                                    .on_click(cx.listener(|this, _, _, cx| this.start_import(cx)))
                                     .into_any_element(),
                                 ely_core::buttons::Button::new("clear-site-data", "Clear active site")
                                     .variant(ButtonVariant::Danger)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let cleared = this.state.active_tab().map(|tab| tab.url.clone()).is_some_and(|url| {
-                                            this.engine.as_ref().is_some_and(|engine| engine.clear_site_data_for_url(&url))
-                                        });
-                                        this.status = if cleared {
-                                            "Active site cookies/storage cleared".into()
+                                        if let Some(url) = this.state.active_tab().map(|tab| tab.url.clone())
+                                            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+                                        {
+                                            this.clear_confirmation = Some(ClearDataRequest::active_site(url));
                                         } else {
-                                            "No active HTTP site data to clear".into()
-                                        };
+                                            this.status = "No active HTTP site data to clear".into();
+                                        }
                                         cx.notify();
                                     }))
                                     .into_any_element(),
                                 ely_core::buttons::Button::new("reset-permissions", "Reset permissions")
                                     .variant(ButtonVariant::Danger)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.settings.permission_overrides.clear();
-                                        this.status = "Per-site permission decisions reset".into();
+                                        this.clear_confirmation = Some(ClearDataRequest::permissions());
                                         cx.notify();
                                     }))
                                     .into_any_element(),
@@ -5012,6 +5533,12 @@ impl Render for BrowserView {
             .when(self.show_settings, |el| el.child(self.render_settings(cx)))
             .when(self.permission_request.is_some(), |el| {
                 el.child(self.render_permission(cx))
+            })
+            .when(self.clear_confirmation.is_some(), |el| {
+                el.child(self.render_clear_confirmation(cx))
+            })
+            .when(self.import_confirmation.is_some(), |el| {
+                el.child(self.render_import_confirmation(cx))
             })
             .when(
                 self.state

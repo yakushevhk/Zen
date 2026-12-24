@@ -135,10 +135,6 @@ impl Profile {
         self.root.join("clean-shutdown")
     }
 
-    pub fn export_path(&self) -> PathBuf {
-        self.root.join("export.json")
-    }
-
     pub fn prepare_engine_dir(&self) -> Result<PathBuf> {
         let dir = self.engine_config_dir();
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -350,19 +346,6 @@ impl Profile {
             settings_present: false,
             bytes: bytes.len() as u64,
         })
-    }
-
-    pub fn clear_profile_data(&self) -> Result<()> {
-        for name in ["session.json", "export.json"] {
-            let path = self.root.join(name);
-            if path.is_dir() {
-                fs::remove_dir_all(&path)
-                    .with_context(|| format!("removing {}", path.display()))?;
-            } else if path.exists() {
-                fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
-            }
-        }
-        Ok(())
     }
 
     pub fn destroy_private(self) {

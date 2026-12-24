@@ -40,13 +40,13 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 | Zoom | implemented-partial | per-tab zoom forwarded to engine. |
 | Fullscreen | implemented-partial | fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete. |
 | Light/dark/system themes | implemented-partial | explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited. |
-| Settings/profile UI | implemented-partial | settings panel, clear/export/reset permissions; no full profile manager. |
+| Settings/profile UI | implemented-partial | settings panel plus scoped destructive confirmations, native export/import chooser integration and reset-permission confirmation; no full profile manager. |
 | Camera/mic/geolocation/notifications prompts | implemented-partial | permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support. |
 | Per-site permissions | implemented-partial | ready branch binds prompts to originating tab/top-level normalized origin including port, rejects stale navigation/tab-close responses, and persists per-origin decisions; exact iframe origin is unavailable in Servo 0.9. |
 | Cookie/storage isolation | implemented-partial | private-process cookie test passes; persistent cross-restart engine storage is unreliable in Servo 0.9. |
 | Certificate error page | implemented-partial | self-signed TLS fails closed and shows a clear vendored Servo warning without an override button; see `docs/evidence/ready-p0d-tls-warning.png`. Servo does not expose cert state for a browser-chrome security verdict. |
-| Clear browsing data | implemented-partial | shell data clear plus Servo memory/storage clear APIs; deletion guarantees not independently audited. |
-| Import/export | implemented-partial | explicit export and limited import helpers; no automatic personal-profile import. |
+| Clear browsing data | implemented-partial | ready branch requires explicit confirmation, supports scope/time-range for browser history, keeps bookmarks unless selected, persists in-memory deletion immediately, and honestly labels Servo site-data deletion as requested because no completion callback exists. |
+| Import/export | implemented-partial | export/import now use GPUI/xdg-desktop-portal file chooser requests rather than fixed/arbitrary paths; import shows a preview and settings are opt-in/sanitized. Portal end-to-end could not be evidenced on this VM because `/run/user/1000/bus` and xdg-desktop-portal are absent; failure is visible and no fallback path is used. |
 | Accessibility/focus keyboard | implemented-partial | focus handles/keyboard shortcuts exist; platform accessibility tree missing. |
 | HiDPI | implemented-partial | scale forwarded to renderer; only one Linux display environment verified. |
 | Loading/error/empty states | implemented-partial | redesigned empty state and load failures visible; upstream-quality error pages are incomplete. |

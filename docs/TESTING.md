@@ -81,6 +81,8 @@ These checks were run against real windows on the VM display. Key page, address,
 | workspace memory | switch Default ↔ Reference | each workspace returns to its runtime active tab | verified interactively and in video |
 | end-to-end GUI script | type, submit form, open select/context controls, theme, split, compact, settings, workspaces, resize | 38 s silent recording, video-only stream, 660 KiB | `redesign-gui-demo.mp4` |
 | final install smoke | extract final tar.xz, verify SHA-256, launch controlled fixture | extracted release binary opened and rendered the fixture | `redesign-install-smoke.png` |
+| P0-E destructive clear | open Clear all data, cancel, confirm with bookmarks unselected | cancel left history unchanged; confirmed state had history 0, bookmark 1, permissions 0 in synthetic profile JSON | `ready-p0e-clear-confirmation.png`, `ready-p0e-after-clear.png` |
+| P0-E native export dialog | click Export data in VM without xdg-desktop-portal session bus | no file written; visible truthful portal failure rather than arbitrary-path fallback | `ready-p0e-export-portal-error.png` |
 
 HiDPI behavior is **not claimed**: the VM verification display was effectively 1× scale. Wayland/macOS/Windows visual behavior is also untested.
 
