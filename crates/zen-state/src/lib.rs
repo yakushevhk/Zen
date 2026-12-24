@@ -1,9 +1,12 @@
 //! Browser state independent from a web engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+pub const MAX_CLOSED_TABS: usize = 50;
+pub const MAX_HISTORY_ENTRIES: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub Uuid);
@@ -263,6 +266,8 @@ pub struct BrowserState {
     pub downloads: Vec<Download>,
     pub split_groups: Vec<SplitGroup>,
     pub settings: BrowserSettings,
+    #[serde(skip)]
+    history_index: HashMap<String, usize>,
 }
 
 impl Default for BrowserState {
@@ -280,6 +285,7 @@ impl Default for BrowserState {
             downloads: Vec::new(),
             split_groups: Vec::new(),
             settings: BrowserSettings::default(),
+            history_index: HashMap::new(),
         }
     }
 }
@@ -324,9 +330,18 @@ impl BrowserState {
             tab: tab.clone(),
             position,
         });
-        self.closed.truncate(50);
+        if self.closed.len() > MAX_CLOSED_TABS {
+            let excess = self.closed.len() - MAX_CLOSED_TABS;
+            self.closed.drain(..excess);
+        }
         for group in &mut self.split_groups {
-            group.tabs.retain(|tab_id| *tab_id != id);
+            if let Some(index) = group.tabs.iter().position(|tab_id| *tab_id == id) {
+                group.tabs.remove(index);
+                if index < group.ratios.len() {
+                    group.ratios.remove(index);
+                }
+            }
+            normalize_split_ratios(group);
         }
         self.split_groups.retain(|group| group.tabs.len() > 1);
         if self.active_tab == Some(id) {
@@ -338,6 +353,7 @@ impl BrowserState {
                 .map(|tab| tab.id)
                 .or_else(|| self.tabs.last().map(|tab| tab.id));
         }
+        self.sync_active_workspace();
         Some(tab)
     }
 
@@ -368,6 +384,15 @@ impl BrowserState {
         self.active_workspace = id;
         if self.active_tab().is_none_or(|tab| tab.workspace != id) {
             self.active_tab = self.workspace_tabs(id).last().map(|tab| tab.id);
+        }
+    }
+
+    fn sync_active_workspace(&mut self) {
+        if let Some(workspace) = self
+            .active_tab
+            .and_then(|id| self.tab(id).map(|tab| tab.workspace))
+        {
+            self.active_workspace = workspace;
         }
     }
 
@@ -461,6 +486,20 @@ impl BrowserState {
     }
 
     pub fn split_tabs(&mut self, tabs: Vec<TabId>, layout: SplitLayout) -> Option<String> {
+        if tabs.len() < 2 || tabs.len() > 4 {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        if !tabs.iter().all(|id| seen.insert(*id)) {
+            return None;
+        }
+        let first_workspace = self.tab(*tabs.first()?)?.workspace;
+        if !tabs.iter().all(|id| {
+            self.tab(*id)
+                .is_some_and(|tab| tab.workspace == first_workspace)
+        }) {
+            return None;
+        }
         let group = SplitGroup::new(tabs, layout)?;
         let id = group.id.clone();
         self.split_groups
@@ -477,16 +516,17 @@ impl BrowserState {
         else {
             return false;
         };
-        if ratios.len() == group.tabs.len()
-            && ratios
-                .iter()
-                .all(|ratio| ratio.is_finite() && *ratio >= 0.0)
+        if ratios.len() != group.tabs.len()
+            || !ratios.iter().all(|ratio| ratio.is_finite() && *ratio > 0.0)
         {
-            group.ratios = ratios;
-            true
-        } else {
-            false
+            return false;
         }
+        let sum: f32 = ratios.iter().sum();
+        if !sum.is_finite() || sum <= 0.0 {
+            return false;
+        }
+        group.ratios = ratios.into_iter().map(|ratio| ratio / sum).collect();
+        true
     }
 
     pub fn unsplit(&mut self, group_id: &str) -> bool {
@@ -511,13 +551,44 @@ impl BrowserState {
         if private {
             return;
         }
+        let url = url.into();
+        let mut title = title.into();
+        let key = canonical_history_key(&url);
+        if self.history_index.len() != self.history.len() {
+            self.rebuild_history_index();
+        }
+        if let Some(index) = self.history_index.get(&key).copied() {
+            let existing = self.history.remove(index);
+            if title.trim().is_empty() {
+                title = existing.title;
+            }
+            self.rebuild_history_index();
+        }
+        if title.trim().is_empty() {
+            title = url.clone();
+        }
+        let index = self.history.len();
         self.history.push(HistoryEntry {
-            url: url.into(),
-            title: title.into(),
+            url,
+            title,
             timestamp_unix,
             private,
         });
-        self.history.truncate(20_000);
+        self.history_index.insert(key, index);
+        if self.history.len() > MAX_HISTORY_ENTRIES {
+            let excess = self.history.len() - MAX_HISTORY_ENTRIES;
+            self.history.drain(..excess);
+            self.rebuild_history_index();
+        }
+    }
+
+    fn rebuild_history_index(&mut self) {
+        self.history_index = self
+            .history
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (canonical_history_key(&entry.url), index))
+            .collect();
     }
 
     pub fn toggle_bookmark(&mut self, tab: TabId) -> bool {
@@ -540,6 +611,121 @@ impl BrowserState {
         true
     }
 
+    pub fn normalize(&mut self) {
+        if self.workspaces.is_empty() {
+            self.workspaces
+                .push(Workspace::new("Default", "#8b8b93", "folder"));
+        }
+        if !self
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == self.active_workspace)
+        {
+            self.active_workspace = self.workspaces[0].id;
+        }
+        let valid_workspaces: HashSet<_> = self
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.id)
+            .collect();
+        let fallback_workspace = self.active_workspace;
+        let mut seen_tabs = HashSet::new();
+        self.tabs.retain_mut(|tab| {
+            if !seen_tabs.insert(tab.id) {
+                return false;
+            }
+            if !valid_workspaces.contains(&tab.workspace) {
+                tab.workspace = fallback_workspace;
+            }
+            if !tab.zoom.is_finite() || tab.zoom <= 0.0 {
+                tab.zoom = 1.0;
+            }
+            true
+        });
+        if let Some(workspace) = self
+            .active_tab
+            .and_then(|id| self.tab(id).map(|tab| tab.workspace))
+        {
+            self.active_workspace = workspace;
+        } else {
+            self.active_tab = self
+                .workspace_tabs(self.active_workspace)
+                .last()
+                .map(|tab| tab.id);
+        }
+
+        let live_ids: HashSet<_> = self.tabs.iter().map(|tab| tab.id).collect();
+        let mut closed_ids = HashSet::new();
+        self.closed.retain_mut(|closed| {
+            closed_ids.insert(closed.tab.id)
+                && !live_ids.contains(&closed.tab.id)
+                && valid_workspaces.contains(&closed.tab.workspace)
+        });
+        if self.closed.len() > MAX_CLOSED_TABS {
+            let excess = self.closed.len() - MAX_CLOSED_TABS;
+            self.closed.drain(..excess);
+        }
+
+        let mut seen_bookmarks = HashSet::new();
+        self.bookmarks.retain(|bookmark| {
+            !bookmark.url.trim().is_empty()
+                && seen_bookmarks.insert(canonical_history_key(&bookmark.url))
+        });
+
+        let entries = std::mem::take(&mut self.history);
+        self.history_index.clear();
+        for entry in entries {
+            if !entry.private {
+                self.add_history(entry.url, entry.title, entry.timestamp_unix, entry.private);
+            }
+        }
+
+        let tab_workspaces: HashMap<_, _> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.id, tab.workspace))
+            .collect();
+        let groups = std::mem::take(&mut self.split_groups);
+        let mut used_in_groups = HashSet::new();
+        for mut group in groups {
+            let mut workspace = None;
+            let mut seen_in_group = HashSet::new();
+            let mut tabs = Vec::new();
+            let mut ratios = Vec::new();
+            for (index, tab_id) in group.tabs.iter().copied().enumerate() {
+                let Some(tab_workspace) = tab_workspaces.get(&tab_id).copied() else {
+                    continue;
+                };
+                if !seen_in_group.insert(tab_id) || used_in_groups.contains(&tab_id) {
+                    continue;
+                }
+                if let Some(expected) = workspace {
+                    if tab_workspace != expected {
+                        continue;
+                    }
+                } else {
+                    workspace = Some(tab_workspace);
+                }
+                tabs.push(tab_id);
+                if index < group.ratios.len() {
+                    ratios.push(group.ratios[index]);
+                }
+            }
+            if (2..=4).contains(&tabs.len()) {
+                group.tabs = tabs;
+                group.ratios = ratios;
+                normalize_split_ratios(&mut group);
+                used_in_groups.extend(group.tabs.iter().copied());
+                self.split_groups.push(group);
+            }
+        }
+
+        if !self.settings.sidebar_width.is_finite() {
+            self.settings.sidebar_width = default_sidebar_width();
+        }
+        self.settings.sidebar_width = self.settings.sidebar_width.clamp(208.0, 320.0);
+    }
+
     pub fn search_tabs(&self, query: &str) -> Vec<&Tab> {
         let query = query.to_lowercase();
         self.tabs
@@ -550,6 +736,37 @@ impl BrowserState {
                     || tab.url.to_lowercase().contains(&query)
             })
             .collect()
+    }
+}
+
+fn canonical_history_key(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|parsed| parsed.as_str().to_owned())
+        .unwrap_or_else(|_| url.trim().to_owned())
+}
+
+fn normalize_split_ratios(group: &mut SplitGroup) {
+    let len = group.tabs.len();
+    if len == 0 {
+        group.ratios.clear();
+        return;
+    }
+    let valid = group.ratios.len() == len
+        && group
+            .ratios
+            .iter()
+            .all(|ratio| ratio.is_finite() && *ratio > 0.0);
+    if !valid {
+        group.ratios = vec![1.0 / len as f32; len];
+        return;
+    }
+    let sum: f32 = group.ratios.iter().sum();
+    if !sum.is_finite() || sum <= 0.0 {
+        group.ratios = vec![1.0 / len as f32; len];
+    } else {
+        for ratio in &mut group.ratios {
+            *ratio /= sum;
+        }
     }
 }
 
@@ -615,6 +832,256 @@ mod tests {
         assert!(SplitGroup::new(ids[..2].to_vec(), SplitLayout::Horizontal).is_some());
         assert!(SplitGroup::new(ids[..4].to_vec(), SplitLayout::Grid).is_some());
         assert!(SplitGroup::new(ids, SplitLayout::Grid).is_none());
+    }
+
+    #[test]
+    fn closed_tabs_evict_oldest_and_reopen_newest() {
+        let mut state = BrowserState::default();
+        let ids = (0..51)
+            .map(|index| state.new_tab(format!("https://example.test/{index}"), false))
+            .collect::<Vec<_>>();
+        for id in &ids {
+            state.close_tab(*id);
+        }
+        assert_eq!(state.closed.len(), 50);
+        assert!(!state.closed.iter().any(|closed| closed.tab.id == ids[0]));
+        assert_eq!(state.reopen_closed_tab(), Some(ids[50]));
+    }
+
+    #[test]
+    fn history_evicts_oldest_and_keeps_latest() {
+        let mut state = BrowserState::default();
+        for index in 0..20_001 {
+            state.add_history(
+                format!("https://example.test/{index}"),
+                format!("page {index}"),
+                index,
+                false,
+            );
+        }
+        assert_eq!(state.history.len(), 20_000);
+        assert_eq!(state.history.first().unwrap().url, "https://example.test/1");
+        assert_eq!(
+            state.history.last().unwrap().url,
+            "https://example.test/20000"
+        );
+    }
+
+    #[test]
+    fn split_rejects_duplicate_unknown_or_cross_workspace_tabs() {
+        let mut state = BrowserState::default();
+        let first = state.new_tab("https://one.test", false);
+        let second = state.new_tab("https://two.test", false);
+        let other_workspace = state.add_workspace("Other", "#888888", "folder");
+        let third = state.new_tab("https://three.test", false);
+        assert_eq!(state.tab(third).unwrap().workspace, other_workspace);
+        assert!(
+            state
+                .split_tabs(vec![first, first], SplitLayout::Horizontal)
+                .is_none()
+        );
+        assert!(
+            state
+                .split_tabs(vec![first, TabId::new()], SplitLayout::Horizontal)
+                .is_none()
+        );
+        assert!(
+            state
+                .split_tabs(vec![first, third], SplitLayout::Horizontal)
+                .is_none()
+        );
+        assert!(
+            state
+                .split_tabs(vec![first, second], SplitLayout::Horizontal)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn split_ratios_are_positive_and_normalized() {
+        let mut state = BrowserState::default();
+        let first = state.new_tab("https://one.test", false);
+        let second = state.new_tab("https://two.test", false);
+        let group = state
+            .split_tabs(vec![first, second], SplitLayout::Horizontal)
+            .unwrap();
+        assert!(!state.update_split_ratios(&group, vec![0.0, 1.0]));
+        assert!(!state.update_split_ratios(&group, vec![f32::NAN, 1.0]));
+        assert!(state.update_split_ratios(&group, vec![3.0, 1.0]));
+        let ratios = &state.split_groups[0].ratios;
+        assert!((ratios[0] - 0.75).abs() < 0.0001);
+        assert!((ratios.iter().sum::<f32>() - 1.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn close_tab_normalizes_split_and_workspace_fallback() {
+        let mut state = BrowserState::default();
+        let first = state.new_tab("https://one.test", false);
+        let second = state.new_tab("https://two.test", false);
+        let group = state
+            .split_tabs(vec![first, second], SplitLayout::Horizontal)
+            .unwrap();
+        state.update_split_ratios(&group, vec![3.0, 1.0]);
+        state.select_tab(first);
+        state.close_tab(first);
+        assert!(state.split_groups.is_empty());
+
+        let default_workspace = state.workspaces[0].id;
+        let other_workspace = state.add_workspace("Other", "#888888", "folder");
+        let other_tab = state.new_tab("https://other.test", false);
+        assert_eq!(state.tab(other_tab).unwrap().workspace, other_workspace);
+        state.active_workspace = default_workspace;
+        state.active_tab = Some(other_tab);
+        state.close_tab(other_tab);
+        if let Some(active) = state.active_tab.and_then(|id| state.tab(id)) {
+            assert_eq!(active.workspace, state.active_workspace);
+        }
+    }
+
+    #[test]
+    fn canonical_history_dedup_keeps_latest_position_and_title() {
+        let mut state = BrowserState::default();
+        state.add_history("https://example.test", "Example", 10, false);
+        state.add_history("https://example.test/", "", 20, false);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].title, "Example");
+        assert_eq!(state.history[0].timestamp_unix, 20);
+    }
+
+    #[test]
+    fn normalize_repairs_unknown_ids_private_history_and_split_ratios() {
+        let mut state = BrowserState::default();
+        let first = state.new_tab("https://one.test", false);
+        let second = state.new_tab("https://two.test", false);
+        let unknown_tab = TabId::new();
+        state.active_tab = Some(unknown_tab);
+        state.active_workspace = WorkspaceId::new();
+        state.split_groups.push(SplitGroup {
+            id: "broken".into(),
+            tabs: vec![first, unknown_tab, first, second],
+            ratios: vec![f32::NAN, 0.5, 0.5, 0.5],
+            layout: SplitLayout::Horizontal,
+        });
+        state.closed.push(ClosedTab {
+            tab: state.tab(first).unwrap().clone(),
+            position: 0,
+        });
+        state.history.push(HistoryEntry {
+            url: "https://private.test".into(),
+            title: "private".into(),
+            timestamp_unix: 1,
+            private: true,
+        });
+        state.normalize();
+        assert!(
+            state
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.id == state.active_workspace)
+        );
+        assert_ne!(state.active_tab, Some(unknown_tab));
+        assert_eq!(state.split_groups.len(), 1);
+        assert_eq!(state.split_groups[0].tabs, vec![first, second]);
+        assert_eq!(state.split_groups[0].ratios.len(), 2);
+        assert!((state.split_groups[0].ratios.iter().sum::<f32>() - 1.0).abs() < 0.0001);
+        assert!(state.closed.is_empty());
+        assert!(state.history.iter().all(|entry| !entry.private));
+    }
+
+    fn assert_state_invariants(state: &BrowserState) {
+        if let Some(active) = state.active_tab {
+            let tab = state.tab(active).expect("active tab exists");
+            assert_eq!(tab.workspace, state.active_workspace);
+        }
+        assert!(state.closed.len() <= MAX_CLOSED_TABS);
+        assert!(state.history.len() <= MAX_HISTORY_ENTRIES);
+        assert!(state.history.iter().all(|entry| !entry.private));
+        let mut split_ids = HashSet::new();
+        for group in &state.split_groups {
+            assert!((2..=4).contains(&group.tabs.len()));
+            assert_eq!(group.tabs.len(), group.ratios.len());
+            assert!(
+                group
+                    .ratios
+                    .iter()
+                    .all(|ratio| ratio.is_finite() && *ratio > 0.0)
+            );
+            assert!((group.ratios.iter().sum::<f32>() - 1.0).abs() < 0.001);
+            let workspace = state
+                .tab(group.tabs[0])
+                .expect("split tab exists")
+                .workspace;
+            for id in &group.tabs {
+                assert!(split_ids.insert(*id));
+                assert_eq!(
+                    state.tab(*id).expect("split tab exists").workspace,
+                    workspace
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_close_move_reopen_unsplit_regression_sequence() {
+        let mut state = BrowserState::default();
+        let mut ids = (0..8)
+            .map(|index| state.new_tab(format!("https://example.test/{index}"), false))
+            .collect::<Vec<_>>();
+        let mut seed = 0x5eed_u64;
+        let mut random = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 32) as usize
+        };
+        for step in 0..500 {
+            match random() % 7 {
+                0 if !ids.is_empty() => {
+                    let index = random() % ids.len();
+                    let id = ids.remove(index);
+                    state.close_tab(id);
+                }
+                1 => {
+                    if let Some(id) = state.reopen_closed_tab() {
+                        ids.push(id);
+                    }
+                }
+                2 if ids.len() > 1 => {
+                    let id = ids[random() % ids.len()];
+                    state.move_tab(id, random() % ids.len());
+                }
+                3 => {
+                    let workspace = state.active_workspace;
+                    let pair = state
+                        .workspace_tabs(workspace)
+                        .take(2)
+                        .map(|tab| tab.id)
+                        .collect::<Vec<_>>();
+                    if pair.len() == 2 {
+                        state.split_tabs(pair, SplitLayout::Horizontal);
+                    }
+                }
+                4 => {
+                    if let Some(group) = state.split_groups.first().map(|group| group.id.clone()) {
+                        state.unsplit(&group);
+                    }
+                }
+                5 => {
+                    if let Some(group) = state.split_groups.first().map(|group| group.id.clone()) {
+                        let len = state
+                            .split_groups
+                            .iter()
+                            .find(|item| item.id == group)
+                            .map(|item| item.tabs.len())
+                            .unwrap_or(0);
+                        state.update_split_ratios(&group, vec![1.0; len]);
+                    }
+                }
+                _ => {
+                    state.add_history("https://example.test/repeated", "Repeated", step, false);
+                }
+            }
+            state.normalize();
+            assert_state_invariants(&state);
+        }
     }
 
     #[test]

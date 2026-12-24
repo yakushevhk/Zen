@@ -92,8 +92,9 @@ impl Profile {
             return Ok(None);
         }
         let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let state = serde_json::from_slice(&bytes)
+        let mut state: BrowserState = serde_json::from_slice(&bytes)
             .with_context(|| format!("decoding {}", path.display()))?;
+        state.normalize();
         Ok(Some(state))
     }
 
@@ -240,6 +241,37 @@ mod tests {
     fn profile_names_are_sanitized() {
         assert_eq!(sanitize_name("work/personal"), "work-personal");
         assert_eq!(sanitize_name(""), "default");
+    }
+
+    #[test]
+    fn load_session_normalizes_migrated_state() {
+        let root = std::env::temp_dir().join(format!(
+            "zen-profile-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        state.active_tab = Some(zen_state::TabId::new());
+        state.active_workspace = zen_state::WorkspaceId::new();
+        fs::write(profile.session_path(), serde_json::to_vec(&state).unwrap()).unwrap();
+        let loaded = profile.load_session().unwrap().unwrap();
+        assert!(
+            loaded
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.id == loaded.active_workspace)
+        );
+        assert_eq!(loaded.active_tab, None);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
