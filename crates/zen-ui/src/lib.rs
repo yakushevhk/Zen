@@ -76,6 +76,19 @@ pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
 const WARNING_STRIP_HEIGHT: f32 = 28.0;
 
+fn palette_layout(viewport_h: f32) -> (f32, f32) {
+    let top = if viewport_h < 500.0 { 24.0 } else { 72.0 };
+    let max_h = (viewport_h - top - 150.0).clamp(90.0, 320.0);
+    (top, max_h)
+}
+
+fn clamped_menu_x(pane_x: f32, pane_w: f32, menu_w: f32, viewport_right: f32, min_x: f32) -> f32 {
+    let right_edge = pane_x + pane_w;
+    (right_edge - menu_w - 4.0)
+        .max(pane_x + 4.0)
+        .min((viewport_right - menu_w - 4.0).max(min_x))
+}
+
 fn glance_overlay_size(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
     let width = (viewport_w - 48.0).clamp(120.0, 900.0);
     let height = (viewport_h - 176.0).clamp(120.0, 620.0);
@@ -469,6 +482,7 @@ pub struct BrowserView {
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
     palette_selection: usize,
+    palette_scroll: gpui::ScrollHandle,
     find_input: Entity<TextInput>,
     prompt_input: Entity<TextInput>,
     web_focus: FocusHandle,
@@ -777,6 +791,7 @@ impl BrowserView {
             address,
             palette_input,
             palette_selection: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
             find_input,
             prompt_input,
             web_focus: cx.focus_handle().tab_stop(true),
@@ -1849,6 +1864,14 @@ impl BrowserView {
             let len = count + 1;
             let current = self.palette_selection.min(len - 1) as isize;
             self.palette_selection = (current + delta).rem_euclid(len as isize) as usize;
+            // Rows are direct children of the scroll container; selection 0 means the
+            // typed-query action, so row N maps to child index N - 1.
+            if self.palette_selection > 0 {
+                self.palette_scroll
+                    .scroll_to_item(self.palette_selection - 1);
+            } else {
+                self.palette_scroll.scroll_to_item(0);
+            }
         }
         cx.notify();
     }
@@ -2290,7 +2313,7 @@ impl BrowserView {
     fn compact_sidebar_hidden(&self) -> bool {
         matches!(
             self.state.settings.compact,
-            CompactMode::HideSidebar | CompactMode::HideBoth | CompactMode::HideToolbar
+            CompactMode::HideSidebar | CompactMode::HideBoth
         )
     }
 
@@ -3101,13 +3124,16 @@ impl BrowserView {
                 let active = self.state.active_tab == Some(id);
                 let icon = self.tab_icon(tab, colors.fg_muted);
                 let ghost_title = tab.display_title().to_string();
+                let split_selected = self.split_selection.contains(&id);
                 div()
                     .id(("essential-tile", uuid_key(&id.0)))
                     .group("essential-tile")
                     .size(px(46.0))
                     .rounded_lg()
                     .border_1()
-                    .border_color(if active {
+                    .border_color(if split_selected {
+                        colors.accent.opacity(0.7)
+                    } else if active {
                         colors.border_strong
                     } else {
                         gpui::transparent_black()
@@ -3805,8 +3831,13 @@ impl BrowserView {
         let menu_h = 132.0_f32;
         let pane_x = pane.x + origin_x;
         let pane_y = pane.y + origin_y;
-        let right_edge = pane_x + pane.width;
-        let x = (right_edge - menu_w - 4.0).max(pane_x + 4.0);
+        let viewport_w = self
+            .panes
+            .iter()
+            .map(|pane| pane.x + pane.width)
+            .fold(0.0_f32, f32::max)
+            + origin_x;
+        let x = clamped_menu_x(pane_x, pane.width, menu_w, viewport_w, origin_x + 4.0);
         let below = pane_y + 36.0;
         let y = if below + menu_h > viewport_h + origin_y {
             (pane_y + pane.height - menu_h - 4.0).max(origin_y + 4.0)
@@ -4914,8 +4945,12 @@ impl BrowserView {
             )
     }
 
-    fn render_palette(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_palette(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        // Cap the overlay inside short viewports: fixed top offset plus input, hint
+        // and padding must leave the results area visible at 420px heights.
+        let viewport_h = f32::from(window.viewport_size().height);
+        let (top, palette_max_h) = palette_layout(viewport_h);
         let query = self.palette_input.read(cx).text().to_string();
         let results = self.state.search_tabs(&query);
         let result_count = results.len().min(12);
@@ -4928,7 +4963,7 @@ impl BrowserView {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(72.0))
+            .pt(px(top))
             .child(
                 div()
                     .id("palette-backdrop")
@@ -4960,8 +4995,9 @@ impl BrowserView {
                     .child(
                         div()
                             .id("palette-results-scroll")
-                            .max_h(px(320.0))
+                            .max_h(px(palette_max_h))
                             .overflow_y_scroll()
+                            .track_scroll(&self.palette_scroll)
                             .flex()
                             .flex_col()
                             .children(
@@ -7282,7 +7318,9 @@ impl Render for BrowserView {
                 self.show_history || self.show_downloads || self.show_bookmarks,
                 |el| el.child(self.render_panel(cx)),
             )
-            .when(self.show_palette, |el| el.child(self.render_palette(cx)))
+            .when(self.show_palette, |el| {
+                el.child(self.render_palette(window, cx))
+            })
             .when(self.show_settings, |el| el.child(self.render_settings(cx)))
             .when(self.permission_request.is_some(), |el| {
                 el.child(self.render_permission(cx))
@@ -7432,10 +7470,10 @@ pub fn wake_channel() -> (
 mod tests {
     use super::{
         ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
-        choose_hibernation_candidates, connection_security, drain_coalesced_mouse_inputs,
-        find_bar_width, find_response_applies, glance_overlay_size, history_is_private,
-        inherited_private, push_bounded_mouse_input, shifted_split_ratios,
-        suspension_check_is_stale,
+        choose_hibernation_candidates, clamped_menu_x, connection_security,
+        drain_coalesced_mouse_inputs, find_bar_width, find_response_applies, glance_overlay_size,
+        history_is_private, inherited_private, palette_layout, push_bounded_mouse_input,
+        shifted_split_ratios, suspension_check_is_stale,
     };
     use std::collections::HashSet;
 
@@ -7604,6 +7642,38 @@ mod tests {
             None,
             "https://a.test"
         ));
+    }
+
+    #[test]
+    fn palette_layout_stays_inside_short_viewports() {
+        let (top, max_h) = palette_layout(420.0);
+        assert!(
+            top + max_h + 150.0 <= 420.0 + 1.0,
+            "420px: top {top} max_h {max_h}"
+        );
+        assert!(max_h >= 90.0);
+        let (top_wide, max_wide) = palette_layout(900.0);
+        assert_eq!(top_wide, 72.0);
+        assert!(max_wide <= 320.0);
+        let (_, max_tiny) = palette_layout(320.0);
+        assert!(
+            max_tiny >= 90.0,
+            "tiny viewport keeps a usable results area"
+        );
+    }
+
+    #[test]
+    fn clamped_menu_x_never_overflows_right_edge() {
+        // Rightmost narrow pane on a small viewport: menu must shift left, not clip.
+        let x = clamped_menu_x(620.0, 80.0, 168.0, 700.0, 4.0);
+        assert!(x + 168.0 <= 700.0 - 4.0 + 0.01, "x {x}");
+        // Normal wide pane keeps right alignment.
+        let wide = clamped_menu_x(200.0, 500.0, 168.0, 1280.0, 4.0);
+        assert!((wide - (700.0 - 168.0 - 4.0)).abs() < 0.01);
+        // Extremely narrow pane clamps to the left margin instead of negative coords.
+        let tiny = clamped_menu_x(4.0, 40.0, 168.0, 200.0, 4.0);
+        assert!(tiny >= 4.0);
+        assert!(tiny + 168.0 <= 200.0 - 4.0 + 0.01);
     }
 
     #[test]
