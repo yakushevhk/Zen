@@ -7,19 +7,81 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use euclid::Size2D;
 use euclid::default::Size2D as UntypedSize2D;
 use gleam::gl::{self, Gl};
 use image::RgbaImage;
-use servo::{DeviceIntRect, RenderingContext};
+use servo::{DeviceIntRect, RefreshDriver, RenderingContext};
 use surfman::chains::{PreserveBuffer, SwapChain};
 use surfman::{
     Adapter, Connection, Context, ContextAttributeFlags, ContextAttributes, Device, Error, GLApi,
     GLVersion, NativeWidget, Surface, SurfaceAccess, SurfaceTexture, SurfaceType,
 };
+
+#[derive(Clone)]
+pub struct ZenRefreshDriver {
+    frame_starts: Arc<AtomicUsize>,
+    sender: crossbeam_channel::Sender<Box<dyn Fn() + Send + 'static>>,
+}
+
+impl ZenRefreshDriver {
+    fn new() -> Self {
+        let (sender, receiver) = crossbeam_channel::unbounded::<Box<dyn Fn() + Send + 'static>>();
+        let frame_starts = Arc::new(AtomicUsize::new(0));
+        let worker_starts = frame_starts.clone();
+        std::thread::Builder::new()
+            .name("zen-refresh-driver".into())
+            .spawn(move || {
+                loop {
+                    let Ok(first) = receiver.recv() else {
+                        break;
+                    };
+                    let mut pending = vec![first];
+                    let deadline = Instant::now() + Duration::from_millis(33);
+                    loop {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        match receiver.recv_timeout(deadline - now) {
+                            Ok(callback) => pending.push(callback),
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => break,
+                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    worker_starts.fetch_add(1, Ordering::Relaxed);
+                    for callback in pending.drain(..) {
+                        callback();
+                    }
+                }
+            })
+            .expect("could not start refresh driver thread");
+        Self {
+            frame_starts,
+            sender,
+        }
+    }
+
+    pub fn shared() -> &'static Self {
+        static DRIVER: OnceLock<ZenRefreshDriver> = OnceLock::new();
+        DRIVER.get_or_init(ZenRefreshDriver::new)
+    }
+
+    pub fn frame_starts(&self) -> usize {
+        self.frame_starts.load(Ordering::Relaxed)
+    }
+}
+
+impl RefreshDriver for ZenRefreshDriver {
+    fn observe_next_frame(&self, start_frame_callback: Box<dyn Fn() + Send + 'static>) {
+        let _ = self.sender.send(start_frame_callback);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderBackend {
@@ -78,6 +140,16 @@ impl ZenRenderingContext {
 
     pub fn backend(&self) -> RenderBackend {
         self.backend
+    }
+
+    /// Reads pixels in the BGRA byte order required by GPUI's image atlas.
+    /// The image crate has no distinct BGRA buffer type, so RgbaImage is only a container here.
+    pub fn read_to_bgra_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+        self.inner.read_to_bgra_image(source_rectangle)
+    }
+
+    pub fn last_readback_direct_bgra(&self) -> bool {
+        self.inner.last_readback_direct_bgra()
     }
 }
 
@@ -145,6 +217,10 @@ impl RenderingContext for ZenRenderingContext {
         self.inner.destroy_texture(surface_texture)
     }
 
+    fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
+        Some(Rc::new(ZenRefreshDriver::shared().clone()))
+    }
+
     fn connection(&self) -> Option<Connection> {
         Some(self.inner.device.borrow().connection())
     }
@@ -159,6 +235,8 @@ struct SurfmanRenderingContext {
     glow_gl: Arc<glow::Context>,
     device: RefCell<Device>,
     context: RefCell<Context>,
+    readback_format: gl::GLenum,
+    last_readback_direct_bgra: Cell<bool>,
 }
 
 impl Drop for SurfmanRenderingContext {
@@ -196,12 +274,25 @@ impl SurfmanRenderingContext {
         let glow_gl = unsafe {
             glow::Context::from_loader_function(|name| device.get_proc_address(&context, name))
         };
+        const IMPLEMENTATION_COLOR_READ_FORMAT: gl::GLenum = 0x8B9B;
+        let mut implementation_format = [0];
+        unsafe {
+            gleam_gl.get_integer_v(IMPLEMENTATION_COLOR_READ_FORMAT, &mut implementation_format);
+        }
+        let readback_format =
+            if matches!(gl_api, GLApi::GL) || implementation_format[0] as gl::GLenum == gl::BGRA {
+                gl::BGRA
+            } else {
+                gl::RGBA
+            };
         let _ = &mut context;
         Ok(Self {
             gleam_gl,
             glow_gl: Arc::new(glow_gl),
             device: RefCell::new(device),
             context: RefCell::new(context),
+            readback_format,
+            last_readback_direct_bgra: Cell::new(false),
         })
     }
 
@@ -267,6 +358,45 @@ impl SurfmanRenderingContext {
         for y in 0..height / 2 {
             let (top, bottom) = pixels.split_at_mut((height - y - 1) * stride);
             top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+        }
+        RgbaImage::from_raw(
+            source_rectangle.width() as u32,
+            source_rectangle.height() as u32,
+            pixels,
+        )
+    }
+
+    fn last_readback_direct_bgra(&self) -> bool {
+        self.last_readback_direct_bgra.get()
+    }
+
+    fn read_to_bgra_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+        let framebuffer = self
+            .framebuffer()
+            .map_or(0, |framebuffer| framebuffer.0.into());
+        self.gleam_gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
+        self.gleam_gl.bind_vertex_array(0);
+        let direct_bgra = self.readback_format == gl::BGRA;
+        self.last_readback_direct_bgra.set(direct_bgra);
+        let mut pixels = self.gleam_gl.read_pixels(
+            source_rectangle.min.x,
+            source_rectangle.min.y,
+            source_rectangle.width(),
+            source_rectangle.height(),
+            self.readback_format,
+            gl::UNSIGNED_BYTE,
+        );
+        let source_rectangle = source_rectangle.to_usize();
+        let stride = source_rectangle.width() * 4;
+        let height = source_rectangle.height();
+        for y in 0..height / 2 {
+            let (top, bottom) = pixels.split_at_mut((height - y - 1) * stride);
+            top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+        }
+        if !direct_bgra {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
         }
         RgbaImage::from_raw(
             source_rectangle.width() as u32,

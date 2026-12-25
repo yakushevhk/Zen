@@ -6,17 +6,18 @@ pub use design::install_theme;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ely_core::buttons::{ButtonVariant, IconButton};
-use ely_core::forms::{Choice, Input, InputEvent, Select, TextInput};
+use ely_core::forms::{Checkbox, Choice, Input, InputEvent, Select, TextInput};
 use ely_core::motion::Spinner;
 use ely_core::primitives::{DragGhost, FocusScope, Icon, IconName};
 use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{
     App, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable,
     ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -25,11 +26,14 @@ use gpui::{
 };
 use image::Frame;
 use smallvec::SmallVec;
-use zen_engine::{EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, servo};
-use zen_profiles::Profile;
+use zen_engine::{
+    EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin, servo,
+    valid_favicon_rgba,
+};
+use zen_profiles::{ImportOptions, Profile};
 use zen_state::{
-    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId, ThemeMode,
-    normalize_url_or_search,
+    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabGroup, TabId,
+    TabLifecycle, ThemeMode, normalize_url_or_search,
 };
 
 actions!(
@@ -37,6 +41,7 @@ actions!(
     [
         NewTab,
         CloseTab,
+        CloseWindow,
         ReopenTab,
         FocusAddress,
         Reload,
@@ -69,6 +74,233 @@ pub const SIDEBAR_DEFAULT_WIDTH: f32 = 244.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
+const WARNING_STRIP_HEIGHT: f32 = 28.0;
+
+fn glance_overlay_size(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
+    let width = (viewport_w - 48.0).clamp(120.0, 900.0);
+    let height = (viewport_h - 176.0).clamp(120.0, 620.0);
+    (width, height)
+}
+
+fn find_bar_width(viewport_w: f32) -> f32 {
+    (viewport_w - 48.0).clamp(180.0, 420.0)
+}
+
+pub fn find_count_script(query: &str) -> String {
+    let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(() => {{ \
+            const q = {quoted}; \
+            const hay = (document.body?.innerText || '').toLowerCase(); \
+            const needle = q.toLowerCase(); \
+            const count = needle ? hay.split(needle).length - 1 : 0; \
+            window.__zenFind = {{ q, i: -1 }}; \
+            return count; \
+        }})()"
+    )
+}
+
+pub fn find_step_script(query: &str, backwards: bool) -> String {
+    let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    let direction = if backwards { -1 } else { 1 };
+    format!(
+        "(() => {{ \
+            const q = {quoted}; \
+            if (!q || !document.body) return 0; \
+            const needle = q.toLowerCase(); \
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); \
+            const matches = []; \
+            let node; \
+            while ((node = walker.nextNode())) {{ \
+                const text = (node.nodeValue || '').toLowerCase(); \
+                let idx = 0; \
+                while ((idx = text.indexOf(needle, idx)) !== -1) {{ \
+                    matches.push([node, idx]); \
+                    idx += Math.max(needle.length, 1); \
+                }} \
+            }} \
+            if (!matches.length) return 0; \
+            const state = window.__zenFind && window.__zenFind.q === q \
+                ? window.__zenFind \
+                : {{ q, i: -1 }}; \
+            if (state.i < 0) {{ \
+                state.i = {direction} === 1 ? 0 : matches.length - 1; \
+            }} else {{ \
+                state.i = (state.i + {direction} + matches.length) % matches.length; \
+            }} \
+            window.__zenFind = state; \
+            const [target, offset] = matches[state.i]; \
+            const range = document.createRange(); \
+            range.setStart(target, offset); \
+            range.setEnd(target, Math.min(offset + q.length, (target.nodeValue || '').length)); \
+            const selection = document.getSelection(); \
+            if (selection) {{ \
+                selection.removeAllRanges(); \
+                selection.addRange(range); \
+            }} \
+            if (target.parentElement && target.parentElement.scrollIntoView) {{ \
+                target.parentElement.scrollIntoView({{ block: 'nearest' }}); \
+            }} \
+            return matches.length; \
+        }})()"
+    )
+}
+
+fn find_response_applies(
+    response_generation: u64,
+    current_generation: u64,
+    response_tab: zen_state::TabId,
+    active_tab: Option<zen_state::TabId>,
+) -> bool {
+    response_generation == current_generation && active_tab == Some(response_tab)
+}
+const MAX_PENDING_MOUSE_INPUTS: usize = 256;
+const MAX_LIVE_BACKGROUND_TABS: usize = 8;
+
+type PendingMouseInputs = std::collections::VecDeque<(TabId, servo::InputEvent)>;
+
+fn push_bounded_mouse_input(queue: &mut PendingMouseInputs, tab: TabId, event: servo::InputEvent) {
+    let is_move = matches!(event, servo::InputEvent::MouseMove(_));
+    if queue.len() >= MAX_PENDING_MOUSE_INPUTS {
+        let removal = queue
+            .iter()
+            .position(|(_, queued)| matches!(queued, servo::InputEvent::MouseMove(_)));
+        if let Some(index) = removal {
+            queue.remove(index);
+        } else if is_move {
+            return;
+        } else {
+            queue.pop_front();
+        }
+    }
+    queue.push_back((tab, event));
+}
+
+type SuspensionCheckCell = Rc<RefCell<Option<Result<String, String>>>>;
+/// In-flight suspension check: result cell, visibility epoch and URL captured when the
+/// check started. The check is only allowed to close the tab if none of them changed.
+type SuspensionCheckEntry = (SuspensionCheckCell, u64, String);
+
+/// A suspension check may only close its tab while this returns false: the opt-in was
+/// not turned off, no visibility change (tab activation/split/unsplit) happened since
+/// the check started, and the tab did not navigate.
+fn suspension_check_is_stale(
+    enabled: bool,
+    current_epoch: u64,
+    check_epoch: u64,
+    current_url: Option<&str>,
+    check_url: &str,
+) -> bool {
+    !enabled || current_epoch != check_epoch || current_url != Some(check_url)
+}
+
+fn auto_hibernation_enabled(settings_enabled: bool) -> bool {
+    settings_enabled
+        || std::env::var("ZEN_HIBERNATE_INACTIVE")
+            .ok()
+            .is_some_and(|value| value == "1" || value == "true")
+}
+
+fn max_live_background_tabs() -> usize {
+    std::env::var("ZEN_MAX_LIVE_BACKGROUND_TABS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(MAX_LIVE_BACKGROUND_TABS)
+}
+
+fn choose_hibernation_candidates(
+    recency: &[TabId],
+    live: &HashSet<TabId>,
+    visible: &HashSet<TabId>,
+    excluded: &HashSet<TabId>,
+    max_live_background: usize,
+) -> Vec<TabId> {
+    let mut live_background = 0;
+    let mut candidates = Vec::new();
+    for tab in recency {
+        if !live.contains(tab) || visible.contains(tab) {
+            continue;
+        }
+        live_background += 1;
+        if live_background > max_live_background && !excluded.contains(tab) {
+            candidates.push(*tab);
+        }
+    }
+    candidates
+}
+
+// Best-effort in-page heuristic, not engine-verified dirty state. It combines the
+// document-start mutation-event counter injected through Servo's UserContentManager
+// (zen_engine::DIRTY_TRACKER_SCRIPT) with a point-in-time DOM snapshot. Limits:
+// the tracker lives in the page realm so a page can tamper with it; programmatic
+// value writes fire no events and are only caught by the snapshot; state mutated
+// after the check but before close cannot be observed. Hidden tabs receive no user
+// input, so the user-typing race is closed, but script-driven mutation is not.
+pub const SUSPENSION_SAFETY_SCRIPT: &str = r#"(() => {
+  try {
+    const inspect = (doc, depth) => {
+      let unknown = false;
+      const win = doc.defaultView;
+      const mutated = !!(win && win.__zenMutationEvents > 0);
+      const media = [...doc.querySelectorAll('audio,video')].some((el) => el.currentTime > 0 && !el.ended);
+      const dirty = [...doc.querySelectorAll('input,textarea,select')].some((el) => {
+        if (el.tagName === 'SELECT') {
+          const options = [...el.options];
+          let initial = options.findIndex((option) => option.defaultSelected);
+          if (!el.multiple && initial < 0) initial = options.findIndex((option) => !option.disabled);
+          return options.some((option, index) => option.selected !== (el.multiple ? option.defaultSelected : index === initial));
+        }
+        if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+        return el.value !== el.defaultValue;
+      });
+      const editable = [...doc.querySelectorAll('[contenteditable]')].some((el) => el.isContentEditable && el.textContent.trim().length > 0 && mutated);
+      let childMedia = false;
+      let childDirty = false;
+      let childEditable = false;
+      if (depth < 4) {
+        for (const frame of doc.querySelectorAll('iframe,frame')) {
+          try {
+            const child = frame.contentDocument;
+            if (!child) {
+              unknown = true;
+            } else {
+              const result = inspect(child, depth + 1);
+              childMedia ||= result.media;
+              childDirty ||= result.dirty;
+              childEditable ||= result.editable;
+              unknown ||= result.unknown;
+            }
+          } catch (error) {
+            unknown = true;
+          }
+        }
+      } else if (doc.querySelector('iframe,frame')) {
+        unknown = true;
+      }
+      return { media: media || childMedia, dirty: mutated || dirty || childDirty, editable: editable || childEditable, unknown };
+    };
+    const result = inspect(document, 0);
+    return `${result.media || result.dirty || result.editable || result.unknown ? 'blocked' : 'safe'}|${Math.round(window.scrollX || 0)}|${Math.round(window.scrollY || 0)}`;
+  } catch (error) {
+    return 'error|0|0';
+  }
+})()"#;
+
+fn drain_coalesced_mouse_inputs(queue: &mut PendingMouseInputs) -> Vec<(TabId, servo::InputEvent)> {
+    let mut coalesced: Vec<(TabId, servo::InputEvent)> = Vec::new();
+    for (tab, event) in queue.drain(..) {
+        if matches!(event, servo::InputEvent::MouseMove(_))
+            && let Some((last_tab, last_event)) = coalesced.last_mut()
+            && *last_tab == tab
+            && matches!(last_event, servo::InputEvent::MouseMove(_))
+        {
+            *last_event = event;
+            continue;
+        }
+        coalesced.push((tab, event));
+    }
+    coalesced
+}
 
 #[derive(Clone, Debug)]
 struct Pane {
@@ -101,6 +333,39 @@ struct SidebarWidthDrag {
     anchor: Rc<Cell<Option<gpui::Pixels>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectionSecurity {
+    HttpsUnknown,
+    HttpInsecure,
+    NonNetwork,
+}
+
+fn connection_security(url: &str) -> ConnectionSecurity {
+    if url.starts_with("https://") {
+        ConnectionSecurity::HttpsUnknown
+    } else if url.starts_with("http://") {
+        ConnectionSecurity::HttpInsecure
+    } else {
+        ConnectionSecurity::NonNetwork
+    }
+}
+
+fn security_icon(security: ConnectionSecurity) -> IconName {
+    match security {
+        ConnectionSecurity::HttpsUnknown => IconName::Shield,
+        ConnectionSecurity::HttpInsecure => IconName::TriangleAlert,
+        ConnectionSecurity::NonNetwork => IconName::Globe,
+    }
+}
+
+fn inherited_private(state: &BrowserState, parent: TabId, window_private: bool) -> bool {
+    window_private || state.tab(parent).is_some_and(|parent| parent.private)
+}
+
+fn history_is_private(state: &BrowserState, tab: TabId, window_private: bool) -> bool {
+    window_private || state.tab(tab).is_none_or(|tab| tab.private)
+}
+
 fn shifted_split_ratios(
     start: &[f32],
     index: usize,
@@ -117,13 +382,82 @@ fn shifted_split_ratios(
     next
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearTimeRange {
+    All,
+    Day,
+    Hour,
+}
+
+#[derive(Clone, Debug)]
+enum ClearRequestKind {
+    AllData,
+    ActiveSite(String),
+    Permissions,
+}
+
+#[derive(Clone, Debug)]
+struct ClearDataRequest {
+    kind: ClearRequestKind,
+    history: bool,
+    bookmarks: bool,
+    permissions: bool,
+    site_data: bool,
+    range: ClearTimeRange,
+}
+
+impl ClearDataRequest {
+    fn all_data() -> Self {
+        Self {
+            kind: ClearRequestKind::AllData,
+            history: true,
+            bookmarks: false,
+            permissions: true,
+            site_data: true,
+            range: ClearTimeRange::All,
+        }
+    }
+
+    fn active_site(url: String) -> Self {
+        Self {
+            kind: ClearRequestKind::ActiveSite(url),
+            history: false,
+            bookmarks: false,
+            permissions: false,
+            site_data: true,
+            range: ClearTimeRange::All,
+        }
+    }
+
+    fn permissions() -> Self {
+        Self {
+            kind: ClearRequestKind::Permissions,
+            history: false,
+            bookmarks: false,
+            permissions: true,
+            site_data: false,
+            range: ClearTimeRange::All,
+        }
+    }
+}
+
+struct ImportConfirmation {
+    path: PathBuf,
+    staged: zen_profiles::StagedImport,
+    import_settings: bool,
+}
+
 pub struct BrowserView {
     profile: Profile,
     state: BrowserState,
     engine: Option<EngineRuntime>,
+    engine_wake: UnboundedSender<()>,
     engine_error: Option<String>,
+    content_unsandboxed: bool,
+    remote_unsafe_allowed: bool,
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
+    palette_selection: usize,
     find_input: Entity<TextInput>,
     prompt_input: Entity<TextInput>,
     web_focus: FocusHandle,
@@ -140,24 +474,41 @@ pub struct BrowserView {
     show_settings: bool,
     find_visible: bool,
     find_matches: Option<usize>,
-    find_result: Rc<RefCell<Option<usize>>>,
+    find_result: Rc<RefCell<Option<(u64, TabId, usize)>>>,
+    find_generation: u64,
+    find_failed: bool,
+    find_query_text: String,
     status: String,
     content_size: (u32, u32),
     pane_sizes: HashMap<TabId, (u32, u32, u32)>,
     panes: Vec<Pane>,
     _glance: Option<TabId>,
     glance_url: Option<String>,
+    glance_opener: Option<TabId>,
     split_selection: Vec<TabId>,
-    permission_request: Option<(TabId, String, servo::PermissionRequest)>,
+    permission_request: Option<(TabId, String, String, servo::PermissionRequest)>,
+    clear_confirmation: Option<ClearDataRequest>,
+    import_confirmation: Option<ImportConfirmation>,
     address_query: String,
     address_selection: usize,
     embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
     pending_mouse_inputs: std::collections::VecDeque<(TabId, servo::InputEvent)>,
+    mouse_flush_scheduled: bool,
+    animating_tabs: HashSet<TabId>,
+    animation_pump_scheduled: bool,
+    tab_recency: Vec<TabId>,
+    suspension_checks: HashMap<TabId, SuspensionCheckEntry>,
+    visibility_epoch: u64,
+    suspension_blocked: HashSet<TabId>,
+    scroll_offsets: HashMap<TabId, (f64, f64)>,
+    state_dirty: bool,
+    state_save_scheduled: bool,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
     compact_hover: bool,
     system_dark: bool,
     private: bool,
+    crash_recovery: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,6 +541,7 @@ impl BrowserView {
         mut state: BrowserState,
         private: bool,
         preload_tabs: bool,
+        crashed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -204,6 +556,20 @@ impl BrowserView {
         if state.active_tab.is_none() {
             state.active_tab = state.tabs.last().map(|tab| tab.id);
         }
+        if !preload_tabs {
+            let mut initially_live = HashSet::new();
+            if let Some(active) = state.active_tab {
+                initially_live.insert(active);
+                if let Some(group) = state.split_for_tab(active) {
+                    initially_live.extend(group.tabs.iter().copied());
+                }
+            }
+            for tab in &mut state.tabs {
+                if !initially_live.contains(&tab.id) && tab.lifecycle != TabLifecycle::Crashed {
+                    tab.lifecycle = TabLifecycle::Suspended;
+                }
+            }
+        }
 
         let mut config = EngineConfig {
             config_dir: profile
@@ -215,12 +581,19 @@ impl BrowserView {
         if std::env::var("ZEN_DISABLE_MULTIPROCESS").is_ok() {
             config.multiprocess = false;
         }
-        if std::env::var("ZEN_ENABLE_SANDBOX").is_ok() {
+        let enable_sandbox = std::env::var("ZEN_ENABLE_SANDBOX").is_ok();
+        let disable_sandbox = std::env::var("ZEN_DISABLE_SANDBOX").is_ok();
+        // Contradictory flags are a configuration error: fail closed by refusing
+        // engine startup rather than guessing which one the operator meant.
+        let contradictory_sandbox_flags = enable_sandbox && disable_sandbox;
+        if enable_sandbox && !disable_sandbox {
             config.sandbox = true;
         }
-        if std::env::var("ZEN_DISABLE_SANDBOX").is_ok() {
-            config.sandbox = false;
+        if std::env::var("ZEN_UNSAFE_ALLOW_REMOTE").is_ok() {
+            config.allow_remote_unsandboxed = true;
         }
+        let content_unsandboxed = !config.sandbox;
+        let remote_unsafe_allowed = config.allow_remote_unsandboxed;
 
         let dark = match state.settings.theme {
             ThemeMode::Dark => true,
@@ -232,11 +605,19 @@ impl BrowserView {
         };
         Theme::set_mode_now(if dark { Mode::Dark } else { Mode::Light }, cx);
         let (wake_sender, wake_receiver) = unbounded();
-        let engine = match EngineRuntime::new(config, wake_sender) {
-            Ok(engine) => Some(engine),
-            Err(error) => {
-                log::error!("engine init failed: {error:#}");
-                None
+        let engine_wake = wake_sender.clone();
+        let engine = if contradictory_sandbox_flags {
+            log::error!(
+                "ZEN_ENABLE_SANDBOX and ZEN_DISABLE_SANDBOX are both set; refusing engine startup (fail-closed)"
+            );
+            None
+        } else {
+            match EngineRuntime::new(config, wake_sender) {
+                Ok(engine) => Some(engine),
+                Err(error) => {
+                    log::error!("engine init failed: {error:#}");
+                    None
+                }
             }
         };
         if let Some(engine) = &engine {
@@ -244,8 +625,12 @@ impl BrowserView {
         }
         let engine_error = if engine.is_none() {
             Some(
-                "Servo engine failed to initialize; browser chrome is running without web content"
-                    .into(),
+                if contradictory_sandbox_flags {
+                    "Contradictory sandbox flags: ZEN_ENABLE_SANDBOX and ZEN_DISABLE_SANDBOX are both set. Unset one of them and restart."
+                } else {
+                    "Servo engine failed to initialize; browser chrome is running without web content."
+                }
+                .to_string(),
             )
         } else {
             None
@@ -253,33 +638,13 @@ impl BrowserView {
         let mut wake_receiver = wake_receiver;
         cx.spawn(async move |this, cx| {
             while wake_receiver.next().await.is_some() {
+                while wake_receiver.try_recv().is_ok() {}
                 if this.update(cx, |view, cx| view.pump_engine(cx)).is_err() {
                     break;
                 }
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                if this.update(cx, |view, cx| view.pump_engine(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-                if this.update(cx, |view, _| view.save_session()).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-
         let address = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Search or enter address")
@@ -337,9 +702,13 @@ impl BrowserView {
         );
         subscriptions.push(
             cx.subscribe(&find_input, |this, input, event: &InputEvent, cx| {
-                if *event == InputEvent::Changed || *event == InputEvent::Submit {
+                if *event == InputEvent::Changed {
                     let query = input.read(cx).text().to_string();
+                    this.find_query_text = query.clone();
                     this.find_in_page(&query);
+                } else if *event == InputEvent::Submit {
+                    // Enter steps to the next match instead of restarting the search.
+                    this.find_step(false);
                 }
             }),
         );
@@ -367,13 +736,28 @@ impl BrowserView {
             }
         }));
 
+        let initial_tab_recency = state
+            .active_tab
+            .into_iter()
+            .chain(state.tabs.iter().map(|tab| tab.id).rev())
+            .fold(Vec::new(), |mut recency, tab| {
+                if !recency.contains(&tab) {
+                    recency.push(tab);
+                }
+                recency
+            });
+        let engine_present = engine.is_some();
         let mut view = Self {
             profile,
             state,
             engine,
+            engine_wake,
             engine_error,
+            content_unsandboxed: content_unsandboxed && engine_present,
+            remote_unsafe_allowed,
             address,
             palette_input,
+            palette_selection: 0,
             find_input,
             prompt_input,
             web_focus: cx.focus_handle().tab_stop(true),
@@ -391,23 +775,40 @@ impl BrowserView {
             find_visible: false,
             find_matches: None,
             find_result: Rc::new(RefCell::new(None)),
+            find_generation: 0,
+            find_failed: false,
+            find_query_text: String::new(),
             status: String::new(),
             content_size: (1024, 768),
             pane_sizes: HashMap::new(),
             panes: Vec::new(),
             _glance: None,
             glance_url: None,
+            glance_opener: None,
             split_selection: Vec::new(),
             permission_request: None,
+            clear_confirmation: None,
+            import_confirmation: None,
             address_query: String::new(),
             address_selection: 0,
             embedder_controls: HashMap::new(),
             pending_mouse_inputs: std::collections::VecDeque::new(),
+            mouse_flush_scheduled: false,
+            animating_tabs: HashSet::new(),
+            animation_pump_scheduled: false,
+            tab_recency: initial_tab_recency,
+            suspension_checks: HashMap::new(),
+            visibility_epoch: 0,
+            suspension_blocked: HashSet::new(),
+            scroll_offsets: HashMap::new(),
+            state_dirty: false,
+            state_save_scheduled: false,
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
             compact_hover: false,
             system_dark: true,
             private,
+            crash_recovery: crashed && !private,
             _subscriptions: subscriptions,
         };
         if let Some(active) = view.state.active_tab {
@@ -453,17 +854,113 @@ impl BrowserView {
         &self.state
     }
 
+    fn wake_engine(&self) {
+        let _ = self.engine_wake.unbounded_send(());
+    }
+
     pub fn save_session(&self) {
         if let Err(error) = self.profile.save_session(&self.state) {
             log::error!("session save failed: {error:#}");
         }
     }
 
+    fn mark_state_dirty(&mut self) {
+        let was_dirty = self.state_dirty;
+        self.state_dirty = true;
+        if !was_dirty {
+            self.wake_engine();
+        }
+    }
+
+    fn schedule_state_save(&mut self, cx: &mut Context<Self>) {
+        if !self.state_dirty || self.state_save_scheduled {
+            return;
+        }
+        self.state_save_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |view, _| {
+                view.state_save_scheduled = false;
+                view.save_session_if_dirty();
+            });
+        })
+        .detach();
+    }
+
+    fn save_session_if_dirty(&mut self) {
+        if !self.state_dirty {
+            return;
+        }
+        self.save_session();
+        self.state_dirty = false;
+    }
+
     fn queue_mouse_input(&mut self, tab: TabId, event: servo::InputEvent) {
-        self.pending_mouse_inputs.push_back((tab, event));
+        let was_empty = self.pending_mouse_inputs.is_empty();
+        push_bounded_mouse_input(&mut self.pending_mouse_inputs, tab, event);
+        if was_empty {
+            self.wake_engine();
+        }
+    }
+
+    fn queue_mouse_input_and_flush(
+        &mut self,
+        tab: TabId,
+        event: servo::InputEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_mouse_input(tab, event);
+        if self.mouse_flush_scheduled {
+            return;
+        }
+        self.mouse_flush_scheduled = true;
+        cx.defer_in(window, |this, _, cx| {
+            this.mouse_flush_scheduled = false;
+            this.pump_engine(cx);
+        });
+    }
+
+    fn drain_coalesced_mouse_inputs(&mut self) -> Vec<(TabId, servo::InputEvent)> {
+        drain_coalesced_mouse_inputs(&mut self.pending_mouse_inputs)
+    }
+
+    fn schedule_animation_pump(&mut self, cx: &mut Context<Self>) {
+        if self.animation_pump_scheduled {
+            return;
+        }
+        self.animation_pump_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.animation_pump_scheduled = false;
+                if !view.animating_tabs.is_empty() || !view.suspension_checks.is_empty() {
+                    view.pump_engine(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn pump_engine(&mut self, cx: &mut Context<Self>) {
+        self.schedule_state_save(cx);
+        for (tab, input) in self.drain_coalesced_mouse_inputs() {
+            let select_opening_click_release = matches!(
+                &input,
+                servo::InputEvent::MouseButton(event)
+                    if event.action == servo::MouseButtonAction::Up
+                        && event.button == servo::MouseButton::Primary
+            ) && self
+                .embedder_controls
+                .get(&tab)
+                .and_then(|controls| controls.first())
+                .is_some_and(|control| matches!(control, servo::EmbedderControl::SelectElement(_)));
+            if !select_opening_click_release && let Some(engine) = &self.engine {
+                engine.input(tab, input);
+            }
+        }
         let shared = {
             let Some(engine) = &mut self.engine else {
                 return;
@@ -477,21 +974,20 @@ impl BrowserView {
             self.handle_engine_event(event, cx);
         }
         if self.permission_request.is_none()
-            && let Some(active) = self.state.active_tab
-            && let Some((feature, request)) = shared.take_permission_request(active)
+            && let Some((tab, feature, origin, request)) = shared.take_permission_request()
         {
-            let host = self
-                .state
-                .tab(active)
-                .and_then(|tab| servo::ServoUrl::parse(&tab.url).ok())
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            match self.state.permission_decision(&host, &feature) {
-                PermissionDecision::Allow => request.allow(),
-                PermissionDecision::Deny => request.deny(),
-                PermissionDecision::Ask => {
-                    self.permission_request = Some((active, feature, request));
-                    changed = true;
+            if self.state.tab(tab).is_none() || origin.is_empty() {
+                request.deny();
+                self.status = "Denied stale or unknown-origin permission request".into();
+                changed = true;
+            } else {
+                match self.state.permission_decision(&origin, &feature) {
+                    PermissionDecision::Allow => request.allow(),
+                    PermissionDecision::Deny => request.deny(),
+                    PermissionDecision::Ask => {
+                        self.permission_request = Some((tab, feature, origin, request));
+                        changed = true;
+                    }
                 }
             }
         }
@@ -514,44 +1010,32 @@ impl BrowserView {
                 }
             }
         }
-        if let Some(matches) = self.find_result.borrow_mut().take() {
-            self.find_matches = Some(matches);
-            changed = true;
-        }
-        for tab in &self.state.tabs {
-            if let Some(frame) = shared.take_frame(tab.id) {
-                let old = self.frame_cache.get(&tab.id).map(|image| image.id);
-                let render = render_image(frame);
-                if old != Some(render.id) {
-                    self.frame_cache.insert(tab.id, render);
-                    changed = true;
+        if let Some((generation, tab, matches)) = self.find_result.borrow_mut().take() {
+            // Generation fencing: a late response from an older query, a previous tab
+            // or before a navigation is discarded instead of overwriting fresh state.
+            if find_response_applies(generation, self.find_generation, tab, self.state.active_tab) {
+                if matches == usize::MAX {
+                    self.find_matches = None;
+                    self.find_failed = true;
+                } else {
+                    self.find_matches = Some(matches);
+                    self.find_failed = false;
                 }
-            }
-        }
-        if let Some(glance) = self._glance
-            && let Some(frame) = shared.take_frame(glance)
-        {
-            let old = self.frame_cache.get(&glance).map(|image| image.id);
-            let render = render_image(frame);
-            if old != Some(render.id) {
-                self.frame_cache.insert(glance, render);
                 changed = true;
             }
         }
-        if let Some((tab, input)) = self.pending_mouse_inputs.pop_front() {
-            let select_opening_click_release = matches!(
-                &input,
-                servo::InputEvent::MouseButton(event)
-                    if event.action == servo::MouseButtonAction::Up
-                        && event.button == servo::MouseButton::Primary
-            ) && self
-                .embedder_controls
-                .get(&tab)
-                .and_then(|controls| controls.first())
-                .is_some_and(|control| matches!(control, servo::EmbedderControl::SelectElement(_)));
-            if !select_opening_click_release && let Some(engine) = &self.engine {
-                engine.input(tab, input);
+        for (tab, frame) in shared.drain_dirty_frames() {
+            let old = self.frame_cache.get(&tab).map(|image| image.id);
+            let render = render_image(frame);
+            if old != Some(render.id) {
+                self.frame_cache.insert(tab, render);
+                changed = true;
             }
+        }
+        self.process_suspension_checks();
+        self.enforce_hibernation_policy();
+        if !self.animating_tabs.is_empty() || !self.suspension_checks.is_empty() {
+            self.schedule_animation_pump(cx);
         }
         if changed {
             cx.notify();
@@ -561,7 +1045,17 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
-                let private = self.state.tab(tab).is_some_and(|tab| tab.private);
+                if self._glance == Some(tab) {
+                    // Track redirects inside the ephemeral view so promote/split use
+                    // the actual final URL rather than the captured request URL.
+                    self.glance_url = Some(url.clone());
+                } else if self.glance_opener == Some(tab) && self._glance.is_some() {
+                    // The opener navigated away: the preview loses its context.
+                    self.close_glance();
+                }
+                self.suspension_checks.remove(&tab);
+                self.suspension_blocked.remove(&tab);
+                let private = history_is_private(&self.state, tab, self.private);
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.url = url.clone();
                 }
@@ -576,16 +1070,35 @@ impl BrowserView {
                         .map_or(0, |time| time.as_secs() as i64);
                     self.state.add_history(url, "", now, private);
                 }
+                self.mark_state_dirty();
             }
             EngineEvent::TitleChanged { tab, title } => {
+                let mut history_update = None;
                 if let Some(item) = self.state.tab_mut(tab)
                     && let Some(title) = title.filter(|title| !title.trim().is_empty())
                 {
-                    item.title = title;
+                    item.title = title.clone();
+                    history_update = Some((item.url.clone(), title));
                 }
+                if let Some((url, title)) = history_update {
+                    self.state.update_history_title(&url, &title);
+                }
+                self.mark_state_dirty();
             }
             EngineEvent::LoadChanged { tab, status } => {
+                if matches!(
+                    status,
+                    EngineLoadStatus::Started | EngineLoadStatus::HeadParsed
+                ) {
+                    self.suspension_checks.remove(&tab);
+                }
+                let mut restore_scroll = None;
+                let mut restore_finished = false;
                 if let Some(item) = self.state.tab_mut(tab) {
+                    let complete = matches!(
+                        status,
+                        EngineLoadStatus::Complete | EngineLoadStatus::Stopped
+                    );
                     item.load = Some(match status {
                         EngineLoadStatus::Started | EngineLoadStatus::HeadParsed => {
                             LoadState::Loading
@@ -594,31 +1107,56 @@ impl BrowserView {
                             LoadState::Complete
                         }
                     });
+                    restore_finished = complete && item.lifecycle == TabLifecycle::Restoring;
                 }
+                if restore_finished {
+                    if let Some(item) = self.state.tab_mut(tab) {
+                        item.lifecycle = TabLifecycle::Loaded;
+                    }
+                    self.status = "Sleeping tab reloaded; page state was not preserved".into();
+                    self.benchmark_event("restore_complete");
+                    restore_scroll = self.scroll_offsets.remove(&tab);
+                }
+                if let Some((x, y)) = restore_scroll
+                    && let Some(engine) = &self.engine
+                {
+                    let script = format!("window.scrollTo({x}, {y})");
+                    engine.evaluate(tab, script, |_| {});
+                    self.wake_engine();
+                }
+                self.mark_state_dirty();
             }
             EngineEvent::Crashed { tab, reason } => {
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.load = Some(LoadState::Crashed(reason.clone()));
+                    item.lifecycle = TabLifecycle::Crashed;
                 }
                 self.status = format!("Tab crashed: {reason}");
+                self.mark_state_dirty();
             }
             EngineEvent::Closed { tab } => {
                 self.close_tab(tab);
             }
-            EngineEvent::NewViewCreated { parent: _, tab } => {
-                self.state.new_tab("about:blank", false);
+            EngineEvent::NewViewCreated { parent, tab } => {
+                let private = inherited_private(&self.state, parent, self.private);
+                self.state.new_tab("about:blank", private);
                 if let Some(last) = self.state.tabs.last_mut() {
                     last.id = tab;
                 }
                 self.state.active_tab = Some(tab);
+                self.mark_state_dirty();
             }
-            EngineEvent::GlanceRequested { url, .. } => {
+            EngineEvent::GlanceRequested { tab, url } => {
+                // A new request replaces any existing glance; the old ephemeral engine
+                // tab is closed first so repeat/late requests cannot orphan it.
+                self.close_glance();
                 let glance = TabId::new();
                 if let Some(engine) = &mut self.engine {
                     match engine.create_tab(glance, &url, dpi::PhysicalSize::new(900, 620), 1.0) {
                         Ok(()) => {
                             self._glance = Some(glance);
                             self.glance_url = Some(url.clone());
+                            self.glance_opener = Some(tab);
                         }
                         Err(error) => {
                             log::error!("creating glance view failed: {error:#}");
@@ -652,15 +1190,14 @@ impl BrowserView {
                 height,
                 rgba,
             } => {
-                if width > 0 && height > 0 && rgba.len() >= (width * height * 4) as usize {
-                    let image =
-                        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba);
-                    if let Some(image) = image {
-                        self.favicon_cache.insert(
-                            tab,
-                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(image), 1))),
-                        );
-                    }
+                if valid_favicon_rgba(width, height, rgba.len())
+                    && let Some(image) =
+                        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)
+                {
+                    self.favicon_cache.insert(
+                        tab,
+                        Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(image), 1))),
+                    );
                 }
             }
             EngineEvent::HistoryChanged {
@@ -670,33 +1207,316 @@ impl BrowserView {
             } => {
                 self.navigation_history.insert(tab, (entries, current));
             }
+            EngineEvent::AnimatingChanged { tab, animating } => {
+                if animating {
+                    self.animating_tabs.insert(tab);
+                } else {
+                    self.animating_tabs.remove(&tab);
+                }
+            }
+            EngineEvent::NavigationBlocked { tab, url } => {
+                // Fail-closed posture: the engine denied this navigation because content
+                // is unsandboxed and no deliberate opt-in was given. Surface a native
+                // error page; the page never started loading, so nothing remote ran.
+                if let Some(tab_state) = self.state.tab_mut(tab) {
+                    tab_state.load = Some(LoadState::Failed(format!(
+                        "Blocked remote navigation to {url}: web content is not sandboxed on this platform (Servo Linux sandbox is unavailable). Only loopback/local pages load by default. For deliberate testing, restart with ZEN_UNSAFE_ALLOW_REMOTE=1. Never enter real passwords or payment data."
+                    )));
+                }
+                self.status = format!("Blocked unsafe remote navigation to {url}");
+                self.mark_state_dirty();
+            }
             EngineEvent::ConsoleMessage { .. }
             | EngineEvent::FrameReady { .. }
-            | EngineEvent::AnimatingChanged { .. }
             | EngineEvent::NavigationRequested { .. }
             | EngineEvent::NewViewRequested { .. } => {}
         }
     }
 
-    fn create_engine_tab(&mut self, id: TabId, url: &str) {
-        let Some(engine) = &mut self.engine else {
+    fn benchmark_event(&self, event: &str) {
+        let Ok(path) = std::env::var("ZEN_BENCHMARK_EVENTS") else {
             return;
         };
+        let Ok(ms) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return;
+        };
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(file, "{{\"event\":\"{event}\",\"ms\":{}}}", ms.as_millis());
+        }
+    }
+
+    fn touch_tab_recency(&mut self, id: TabId) {
+        self.tab_recency.retain(|tab| *tab != id);
+        self.tab_recency.insert(0, id);
+    }
+
+    fn visible_tabs(&self) -> HashSet<TabId> {
+        let mut visible: HashSet<TabId> = self.panes.iter().map(|pane| pane.tab).collect();
+        if let Some(active) = self.state.active_tab {
+            visible.insert(active);
+        }
+        visible
+    }
+
+    fn can_suspend_tab(&self, id: TabId) -> bool {
+        let visible = self.visible_tabs();
+        self.state.tab(id).is_some()
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|engine| engine.tab(id).is_some())
+            && !visible.contains(&id)
+            && !self.suspension_blocked.contains(&id)
+            && !self.suspension_checks.contains_key(&id)
+            && self.state.tab(id).is_some_and(|tab| {
+                !tab.pinned
+                    && !tab.essential
+                    && tab.lifecycle != TabLifecycle::Suspended
+                    && tab.lifecycle != TabLifecycle::Restoring
+                    && tab.lifecycle != TabLifecycle::Crashed
+                    && !matches!(tab.load, Some(LoadState::Loading))
+                    && !matches!(tab.load, Some(LoadState::Crashed(_)))
+            })
+    }
+
+    fn start_suspension_check(&mut self, id: TabId) {
+        if !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
+            || !self.can_suspend_tab(id)
+        {
+            return;
+        }
+        let url = self
+            .state
+            .tab(id)
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let epoch = self.visibility_epoch;
+        let cell: SuspensionCheckCell = Rc::new(RefCell::new(None));
+        let callback_cell = cell.clone();
+        let started = self.engine.as_ref().is_some_and(|engine| {
+            engine.evaluate(id, SUSPENSION_SAFETY_SCRIPT, move |result| {
+                let result = result
+                    .map_err(|error| format!("{error:?}"))
+                    .and_then(|value| match value {
+                        servo::JSValue::String(report) => Ok(report),
+                        other => Err(format!("unexpected suspension check result {other:?}")),
+                    });
+                *callback_cell.borrow_mut() = Some(result);
+            })
+        });
+        if started {
+            log::debug!("starting tab suspension safety check for {id:?}");
+            self.suspension_checks.insert(id, (cell, epoch, url));
+            self.wake_engine();
+        } else {
+            self.suspension_blocked.insert(id);
+        }
+    }
+
+    fn complete_suspension(&mut self, id: TabId, scroll_x: f64, scroll_y: f64) {
+        if !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
+            || !self.can_suspend_tab(id)
+        {
+            return;
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.close_tab(id);
+        }
+        self.frame_cache.remove(&id);
+        self.navigation_history.remove(&id);
+        self.pane_sizes.remove(&id);
+        self.embedder_controls.remove(&id);
+        self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
+        self.animating_tabs.remove(&id);
+        self.scroll_offsets.insert(id, (scroll_x, scroll_y));
+        if let Some(tab) = self.state.tab_mut(id) {
+            tab.lifecycle = TabLifecycle::Suspended;
+        }
+        log::debug!("suspended inactive tab {id:?}");
+        self.status = "Inactive tab asleep; selecting it reloads the page".into();
+        self.mark_state_dirty();
+    }
+
+    fn process_suspension_checks(&mut self) {
+        let enabled = auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs);
+        if !enabled {
+            // The opt-in was turned off after checks started: every in-flight result is
+            // stale and must never close a tab.
+            self.suspension_checks.clear();
+            return;
+        }
+        let epoch = self.visibility_epoch;
+        let finished: Vec<(TabId, u64, String, Result<String, String>)> = self
+            .suspension_checks
+            .iter()
+            .filter_map(|(tab, (cell, check_epoch, url))| {
+                cell.borrow_mut()
+                    .take()
+                    .map(|result| (*tab, *check_epoch, url.clone(), result))
+            })
+            .collect();
+        for (tab, check_epoch, check_url, result) in finished {
+            self.suspension_checks.remove(&tab);
+            let stale = suspension_check_is_stale(
+                true,
+                epoch,
+                check_epoch,
+                self.state.tab(tab).map(|tab| tab.url.as_str()),
+                &check_url,
+            );
+            if stale {
+                // The tab was activated/shown in a split or navigated while the check
+                // was in flight; the result no longer describes current page state.
+                log::debug!("discarding stale suspension check for {tab:?}");
+                continue;
+            }
+            let report = match result {
+                Ok(report) => report,
+                Err(_) => {
+                    self.suspension_blocked.insert(tab);
+                    continue;
+                }
+            };
+            let mut parts = report.split('|');
+            let verdict = parts.next().unwrap_or("error");
+            let scroll_x = parts
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let scroll_y = parts
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if verdict == "safe" {
+                self.complete_suspension(tab, scroll_x, scroll_y);
+            } else {
+                log::debug!("tab suspension blocked for {tab:?}: {verdict}");
+                self.suspension_blocked.insert(tab);
+            }
+        }
+    }
+
+    fn enforce_hibernation_policy(&mut self) {
+        if self.engine.is_none() {
+            return;
+        }
+        let hibernation_opted_in =
+            auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs);
+        if !hibernation_opted_in && !self.suspension_checks.is_empty() {
+            // Opt-in turned off mid-check: discard everything in flight.
+            self.suspension_checks.clear();
+        }
+        self.tab_recency
+            .retain(|tab| self.state.tab(*tab).is_some());
+        for tab in self.state.tabs.iter().rev() {
+            if !self.tab_recency.contains(&tab.id) {
+                self.tab_recency.push(tab.id);
+            }
+        }
+
+        let visible = self.visible_tabs();
+        let mut live = HashSet::new();
+        let mut excluded = HashSet::new();
+        if let Some(engine) = &self.engine {
+            for tab in &self.state.tabs {
+                if engine.tab(tab.id).is_some() {
+                    live.insert(tab.id);
+                }
+                if tab.pinned
+                    || tab.essential
+                    || matches!(tab.load, Some(LoadState::Loading))
+                    || matches!(
+                        tab.lifecycle,
+                        TabLifecycle::Restoring | TabLifecycle::Crashed
+                    )
+                    || self.suspension_blocked.contains(&tab.id)
+                    || self.suspension_checks.contains_key(&tab.id)
+                {
+                    excluded.insert(tab.id);
+                }
+            }
+        }
+
+        let candidates = if hibernation_opted_in {
+            choose_hibernation_candidates(
+                &self.tab_recency,
+                &live,
+                &visible,
+                &excluded,
+                max_live_background_tabs(),
+            )
+        } else {
+            Vec::new()
+        };
+        let mut lifecycle_updates = Vec::new();
+        for tab in &self.state.tabs {
+            let next = if visible.contains(&tab.id) {
+                match tab.lifecycle {
+                    TabLifecycle::Background => Some((tab.id, TabLifecycle::Loaded)),
+                    _ => None,
+                }
+            } else if live.contains(&tab.id) && tab.lifecycle == TabLifecycle::Loaded {
+                Some((tab.id, TabLifecycle::Background))
+            } else {
+                None
+            };
+            lifecycle_updates.extend(next);
+        }
+        for (id, lifecycle) in lifecycle_updates {
+            if let Some(tab) = self.state.tab_mut(id) {
+                tab.lifecycle = lifecycle;
+            }
+        }
+        let candidates: Vec<_> = candidates.into_iter().take(4).collect();
+        if !candidates.is_empty() {
+            log::debug!("tab hibernation candidates {candidates:?}");
+        }
+        for candidate in candidates {
+            self.start_suspension_check(candidate);
+        }
+    }
+
+    fn create_engine_tab(&mut self, id: TabId, url: &str) {
+        let was_suspended = self
+            .state
+            .tab(id)
+            .is_some_and(|tab| tab.lifecycle == TabLifecycle::Suspended);
         let (width, height) = self.content_size;
-        if engine.tab(id).is_none()
-            && let Err(error) = engine.create_tab(
+        let mut created = false;
+        if let Some(engine) = &mut self.engine
+            && engine.tab(id).is_none()
+        {
+            match engine.create_tab(
                 id,
                 url,
                 dpi::PhysicalSize::new(width.max(1), height.max(1)),
                 1.0,
-            )
-        {
-            log::error!("creating engine tab failed: {error:#}");
-            self.status = "Could not create web view".into();
+            ) {
+                Ok(()) => created = true,
+                Err(error) => {
+                    log::error!("creating engine tab failed: {error:#}");
+                    self.status = "Could not create web view".into();
+                }
+            }
         }
+        if created && was_suspended {
+            if let Some(tab) = self.state.tab_mut(id) {
+                tab.lifecycle = TabLifecycle::Restoring;
+            }
+            self.status =
+                "Restoring sleeping tab by reloading it; page state was not preserved".into();
+            self.mark_state_dirty();
+        }
+        self.wake_engine();
     }
 
     fn navigate_active(&mut self, input: &str, cx: &mut Context<Self>) {
+        self.invalidate_find();
         let url = normalize_url_or_search(input, &self.state.settings.search_engine);
         if let Some(active) = self.state.active_tab {
             if self
@@ -709,31 +1529,65 @@ impl BrowserView {
                 {
                     self.status = format!("Navigation failed: {error:#}");
                 }
+                self.wake_engine();
             } else {
                 self.create_engine_tab(active, &url);
             }
             if let Some(tab) = self.state.tab_mut(active) {
                 tab.url = url.clone();
                 tab.load = Some(LoadState::Loading);
+                self.mark_state_dirty();
             }
         }
         cx.notify();
     }
 
     fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) -> TabId {
-        let id = self.state.new_tab(url, private);
+        let id = self.state.new_tab(url, private || self.private);
+        self.invalidate_find();
+        self.touch_tab_recency(id);
+        self.suspension_blocked.remove(&id);
+        self.mark_state_dirty();
         self.create_engine_tab(id, url);
         self.address.update(cx, |input, cx| input.set_text(url, cx));
+        self.requery_find_for_active_tab();
         cx.notify();
         id
     }
 
+    fn cleanup_view_state(&mut self, id: TabId) {
+        self.frame_cache.remove(&id);
+        self.favicon_cache.remove(&id);
+        self.navigation_history.remove(&id);
+        self.pane_sizes.remove(&id);
+        self.embedder_controls.remove(&id);
+        self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
+        self.split_selection.retain(|tab| *tab != id);
+        self.workspace_tab_memory.retain(|_, tab| *tab != id);
+        self.animating_tabs.remove(&id);
+        self.tab_recency.retain(|tab| *tab != id);
+        self.suspension_checks.remove(&id);
+        self.suspension_blocked.remove(&id);
+        self.scroll_offsets.remove(&id);
+        if self._glance == Some(id) {
+            self._glance = None;
+            self.glance_url = None;
+            self.glance_opener = None;
+        }
+    }
+
     fn close_tab(&mut self, id: TabId) {
+        self.invalidate_find();
+        if self._glance == Some(id) || self.glance_opener == Some(id) {
+            self.close_glance();
+        }
         if let Some(engine) = &mut self.engine {
             engine.close_tab(id);
+            self.wake_engine();
         }
-        self.frame_cache.remove(&id);
+        self.cleanup_view_state(id);
         self.state.close_tab(id);
+        self.mark_state_dirty();
         if let Some(active) = self.state.active_tab {
             let url = self
                 .state
@@ -746,6 +1600,9 @@ impl BrowserView {
 
     fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.state.reopen_closed_tab() {
+            self.touch_tab_recency(id);
+            self.suspension_blocked.remove(&id);
+            self.mark_state_dirty();
             let url = self
                 .state
                 .tab(id)
@@ -757,10 +1614,22 @@ impl BrowserView {
     }
 
     fn select_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if self
+            .state
+            .tab(id)
+            .is_some_and(|tab| tab.lifecycle == TabLifecycle::Suspended)
+        {
+            self.benchmark_event("restore_click");
+        }
+        self.visibility_epoch += 1;
+        self.invalidate_find();
+        self.touch_tab_recency(id);
+        self.suspension_blocked.remove(&id);
         if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
             self.workspace_tab_memory.insert(workspace, id);
         }
         if self.state.select_tab(id) {
+            self.mark_state_dirty();
             let url = self
                 .state
                 .tab(id)
@@ -778,6 +1647,7 @@ impl BrowserView {
                     engine.set_focused(tab.id, tab.id == id);
                 }
             }
+            self.requery_find_for_active_tab();
             cx.notify();
         }
     }
@@ -804,6 +1674,7 @@ impl BrowserView {
     fn active_engine_call(&self, f: impl FnOnce(&EngineRuntime, TabId)) {
         if let (Some(engine), Some(active)) = (&self.engine, self.state.active_tab) {
             f(engine, active);
+            self.wake_engine();
         }
     }
 
@@ -833,7 +1704,40 @@ impl BrowserView {
         matches
     }
 
+    /// Single shared open/close path for the command palette: opening always starts
+    /// with a fresh query and selection, so stale text can never leak into commands.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette = !self.show_palette;
+        if self.show_palette {
+            self.palette_selection = 0;
+            self.palette_input
+                .update(cx, |input, cx| input.set_text("", cx));
+            let focus = self.palette_input.read(cx).focus().clone();
+            window.focus(&focus, cx);
+        } else {
+            window.focus(&self.web_focus.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    fn step_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let query = self.palette_input.read(cx).text().to_string();
+        let count = self.state.search_tabs(&query).len().min(12);
+        if count == 0 {
+            self.palette_selection = 0;
+        } else {
+            let len = count + 1;
+            let current = self.palette_selection.min(len - 1) as isize;
+            self.palette_selection = (current + delta).rem_euclid(len as isize) as usize;
+        }
+        cx.notify();
+    }
+
     fn step_address_selection(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        if self.show_palette && self.palette_input.read(cx).focus().is_focused(window) {
+            self.step_palette_selection(delta, cx);
+            return;
+        }
         if !self.address.read(cx).focus().is_focused(window) {
             return;
         }
@@ -878,6 +1782,7 @@ impl BrowserView {
         } else {
             ThemeMode::Light
         };
+        self.mark_state_dirty();
         if let Some(engine) = &self.engine {
             engine
                 .theme(matches!(self.state.settings.theme, ThemeMode::System) && self.system_dark);
@@ -902,6 +1807,7 @@ impl BrowserView {
             CompactMode::Off => CompactMode::HideBoth,
             _ => CompactMode::Off,
         };
+        self.mark_state_dirty();
         cx.notify();
     }
 
@@ -915,6 +1821,7 @@ impl BrowserView {
             .clamp(0.3, 5.0);
             if let Some(tab) = self.state.tab_mut(active) {
                 tab.zoom = zoom;
+                self.mark_state_dirty();
             }
             self.active_engine_call(|engine, id| {
                 engine.zoom(id, zoom);
@@ -923,35 +1830,97 @@ impl BrowserView {
         }
     }
 
-    fn find_in_page(&mut self, query: &str) {
+    /// Invalidate any in-flight find query: responses tagged with an older generation
+    /// or a different tab are discarded instead of overwriting fresh state.
+    fn invalidate_find(&mut self) {
+        self.find_generation = self.find_generation.wrapping_add(1);
         self.find_matches = None;
+        self.find_failed = false;
+    }
+
+    /// Tab activation changes which page the query applies to: re-run the open
+    /// query against the newly active tab instead of showing stale counts or a
+    /// perpetual loading indicator.
+    fn requery_find_for_active_tab(&mut self) {
+        if self.find_visible && !self.find_query_text.trim().is_empty() {
+            let query = self.find_query_text.clone();
+            self.find_in_page(&query);
+        }
+    }
+
+    fn find_in_page(&mut self, query: &str) {
+        self.find_generation = self.find_generation.wrapping_add(1);
+        let generation = self.find_generation;
+        self.find_matches = None;
+        self.find_failed = false;
         *self.find_result.borrow_mut() = None;
         if query.trim().is_empty() {
             return;
         }
-        let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
-        let script = format!(
-            "(() => {{ const q = {quoted}; const hay = (document.body?.innerText || '').toLowerCase(); const needle = q.toLowerCase(); const count = needle ? hay.split(needle).length - 1 : 0; if (window.find) window.find(q, false, false, true, false, false, false); return count; }})()"
-        );
+        let script = find_count_script(query);
         let result_cell = self.find_result.clone();
-        self.active_engine_call(|engine, id| {
-            engine.evaluate(id, script, move |result| {
+        let query_owned = query.to_string();
+        // The response lands inside a later engine pump; waking here guarantees
+        // the applying pump runs even on a fully idle page (no rAF/video activity).
+        let wake = self.engine_wake.clone();
+        let mut issued = false;
+        if let (Some(engine), Some(active)) = (&self.engine, self.state.active_tab) {
+            let cell = result_cell.clone();
+            if engine.evaluate(active, script, move |result| {
                 if let Ok(servo::JSValue::Number(count)) = result {
-                    *result_cell.borrow_mut() = Some(count.max(0.0) as usize);
+                    *cell.borrow_mut() = Some((generation, active, count.max(0.0) as usize));
+                } else {
+                    log::warn!(
+                        "find-in-page evaluation failed for query {query_owned:?}: {result:?}"
+                    );
+                    *cell.borrow_mut() = Some((generation, active, usize::MAX));
                 }
-            });
+                let _ = wake.unbounded_send(());
+            }) {
+                issued = true;
+                self.wake_engine();
+            }
+        }
+        if !issued {
+            // No engine or no webview for the active tab: say so instead of
+            // showing a perpetual loading indicator.
+            if let Some(active) = self.state.active_tab {
+                *result_cell.borrow_mut() = Some((generation, active, usize::MAX));
+            } else {
+                self.find_failed = true;
+            }
+        }
+    }
+
+    /// Step the in-page find selection. Servo 0.9 has no `window.find`, so stepping
+    /// is a real TreeWalker/Range/Selection implementation evaluated in the page:
+    /// the selection object genuinely changes (and scrolls into view); whether the
+    /// highlight is painted depends on Servo's selection rendering.
+    fn find_step(&mut self, backwards: bool) {
+        let query = self.find_query_text.clone();
+        if query.trim().is_empty() {
+            return;
+        }
+        let script = find_step_script(&query, backwards);
+        self.active_engine_call(|engine, id| {
+            engine.evaluate(id, script, |_| {});
         });
     }
 
     fn execute_palette_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let query_lower = query.to_lowercase();
-        if let Some(tab) = self
-            .state
-            .search_tabs(query)
-            .first()
-            .copied()
-            .map(|tab| tab.id)
-        {
+        if query_lower == "ungroup" || query_lower.starts_with("group") {
+            self.run_group_command(query.trim(), cx);
+            self.show_palette = false;
+            cx.notify();
+            return;
+        }
+        let matches = self.state.search_tabs(query);
+        let index = self.palette_selection.min(matches.len());
+        if index > 0 && index <= matches.len() {
+            let tab = matches[index - 1].id;
+            self.select_tab(tab, cx);
+        } else if let Some(tab) = matches.first().copied().map(|tab| tab.id) {
             self.select_tab(tab, cx);
         } else if let Some(url) = self
             .state
@@ -991,7 +1960,107 @@ impl BrowserView {
         cx.notify();
     }
 
+    /// Palette-driven group commands, always operating on the active tab. They never
+    /// close pages: `ungroup` dissolves the group entity only.
+    fn run_group_command(&mut self, query: &str, _cx: &mut Context<Self>) {
+        let lower = query.to_lowercase();
+        let Some(active) = self.state.active_tab else {
+            self.status = "No active tab to group".into();
+            return;
+        };
+        let rest = query
+            .split_whitespace()
+            .skip(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if lower == "ungroup" {
+            let group = self.state.tab(active).and_then(|tab| tab.group.clone());
+            match group {
+                Some(group) if self.state.ungroup(&group) => {
+                    self.status = "Group dissolved; tabs kept open".into();
+                    self.mark_state_dirty();
+                }
+                _ => self.status = "Active tab is not in a group".into(),
+            }
+            return;
+        }
+        if lower.starts_with("group new") || lower == "group" {
+            if self
+                .state
+                .tab(active)
+                .is_some_and(|tab| tab.pinned || tab.essential)
+            {
+                self.status = "Pinned and essential tabs cannot be grouped".into();
+                return;
+            }
+            let workspace = self.state.active_workspace;
+            let name = if lower == "group" {
+                String::new()
+            } else {
+                rest.clone()
+            };
+            // A name matching an existing group in this workspace reuses it, so the
+            // palette is also the keyboard path for adding tabs to existing groups.
+            let existing = if name.is_empty() {
+                None
+            } else {
+                self.state
+                    .tab_groups
+                    .iter()
+                    .find(|group| {
+                        group.workspace == workspace && group.name.eq_ignore_ascii_case(&name)
+                    })
+                    .map(|group| group.id.clone())
+            };
+            let reused = existing.is_some();
+            let group = existing.or_else(|| self.state.create_group(workspace, &name));
+            if let Some(group) = group {
+                if self.state.assign_tab_to_group(active, &group) {
+                    let label = self
+                        .state
+                        .group(&group)
+                        .map(|group| group.name.clone())
+                        .unwrap_or_default();
+                    self.status = format!("Active tab moved to group {label}");
+                    self.mark_state_dirty();
+                } else {
+                    // Only dissolve a group this command created; never destroy a
+                    // pre-existing group because one assignment failed.
+                    if !reused {
+                        self.state.ungroup(&group);
+                    }
+                    self.status = "Active tab cannot be grouped here".into();
+                }
+            }
+            return;
+        }
+        if lower.starts_with("group rename") {
+            let group = self.state.tab(active).and_then(|tab| tab.group.clone());
+            match group {
+                Some(group) if !rest.is_empty() && self.state.rename_group(&group, &rest) => {
+                    self.status = format!("Group renamed to {rest}");
+                    self.mark_state_dirty();
+                }
+                Some(_) => self.status = "Usage: group rename <name>".into(),
+                None => self.status = "Active tab is not in a group".into(),
+            }
+            return;
+        }
+        if lower.starts_with("group remove") {
+            if self.state.remove_tab_from_group(active) {
+                self.status = "Tab removed from group".into();
+                self.mark_state_dirty();
+            } else {
+                self.status = "Active tab is not in a group".into();
+            }
+            return;
+        }
+        self.status =
+            "Commands: group [new] <name>, group rename <name>, group remove, ungroup".into();
+    }
+
     fn split_active_with_recent(&mut self, layout: SplitLayout, cx: &mut Context<Self>) {
+        self.visibility_epoch += 1;
         let workspace_tabs: Vec<_> = self
             .state
             .ordered_workspace_tabs(self.state.active_workspace)
@@ -1044,13 +2113,21 @@ impl BrowserView {
                 self.create_engine_tab(*id, &url);
             }
         }
+        // A tab shown in a split must never stay hidden inside a collapsed group.
+        for id in &selected {
+            self.state.ensure_group_expanded_for_tab(*id);
+        }
         if self.state.split_tabs(selected, layout).is_some() {
             self.split_selection.clear();
+            self.mark_state_dirty();
         }
         cx.notify();
     }
 
     fn select_workspace(&mut self, id: zen_state::WorkspaceId, cx: &mut Context<Self>) {
+        if self.state.active_workspace != id {
+            self.close_glance();
+        }
         if id == self.state.active_workspace {
             return;
         }
@@ -1064,6 +2141,7 @@ impl BrowserView {
             .copied()
             .filter(|tab| self.state.tab(*tab).is_some_and(|tab| tab.workspace == id));
         self.state.select_workspace(id);
+        self.mark_state_dirty();
         if let Some(remembered) = remembered {
             self.state.active_tab = Some(remembered);
         }
@@ -1074,10 +2152,12 @@ impl BrowserView {
     }
 
     fn unsplit_active(&mut self, cx: &mut Context<Self>) {
+        self.visibility_epoch += 1;
         if let Some(active) = self.state.active_tab
             && let Some(group) = self.state.split_for_tab(active).cloned()
         {
             self.state.unsplit(&group.id);
+            self.mark_state_dirty();
             self.status.clear();
         }
         cx.notify();
@@ -1111,7 +2191,12 @@ impl BrowserView {
         } else {
             0.0
         };
-        (x, 0.0)
+        let y = if self.content_unsandboxed {
+            WARNING_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        (x, y)
     }
 
     fn content_rect(&self, viewport: gpui::Size<gpui::Pixels>) -> (f32, f32, f32, f32) {
@@ -1122,7 +2207,7 @@ impl BrowserView {
             0.0
         };
         let width = (f32::from(viewport.width) - sidebar).max(1.0);
-        let height = f32::from(viewport.height).max(1.0);
+        let height = (f32::from(viewport.height) - y).max(1.0);
         (x, y, width, height)
     }
 
@@ -1183,6 +2268,7 @@ impl BrowserView {
         );
         if let Some(engine) = &self.engine {
             engine.input(active, servo::InputEvent::Keyboard(event));
+            self.wake_engine();
         }
     }
 
@@ -1229,6 +2315,7 @@ impl BrowserView {
                     }
                 }
             }
+            self.wake_engine();
         }
     }
 
@@ -1440,19 +2527,6 @@ impl BrowserView {
         }
     }
 
-    fn favicon_url(url: &str) -> Option<String> {
-        let url = servo::ServoUrl::parse(url).ok()?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return None;
-        }
-        let host = url.host_str()?;
-        let port = url
-            .port()
-            .map(|port| format!(":{port}"))
-            .unwrap_or_default();
-        Some(format!("{}://{host}{port}/favicon.ico", url.scheme()))
-    }
-
     fn tab_icon(&self, tab: &Tab, muted: gpui::Hsla) -> gpui::AnyElement {
         if matches!(tab.load, Some(LoadState::Loading)) {
             return Spinner::new(("tab-loading", uuid_key(&tab.id.0)))
@@ -1466,22 +2540,126 @@ impl BrowserView {
                 .rounded_sm()
                 .into_any_element();
         }
-        if let Some(favicon) = Self::favicon_url(&tab.url) {
-            return img(favicon)
-                .size(px(16.0))
-                .rounded_sm()
-                .with_fallback(move || {
-                    Icon::new(IconName::Globe)
-                        .size(IconSize::Sm)
-                        .color(muted)
-                        .into_any_element()
-                })
-                .into_any_element();
-        }
         Icon::new(IconName::Globe)
             .size(IconSize::Sm)
             .color(muted)
             .into_any_element()
+    }
+
+    fn render_group_header(
+        &mut self,
+        group: &TabGroup,
+        member_count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme.colors.clone();
+        let owner = cx.entity_id();
+        let group_id = group.id.clone();
+        let collapsed = group.collapsed;
+        let toggle_id = group.id.clone();
+        let ungroup_id = group.id.clone();
+        div()
+            .id(("tab-group", string_key(&group_id)))
+            .group("tab-group-header")
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .px_2()
+            .h(px(28.0))
+            .mt_1()
+            .hover(|el| el.bg(colors.hover.opacity(0.5)))
+            .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                if drag.owner == owner {
+                    style.border_color(colors.accent)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener({
+                let group_id = group_id.clone();
+                move |this, drag: &BrowserTabDrag, _, cx| {
+                    if drag.owner == owner {
+                        if this.state.assign_tab_to_group(drag.tab, &group_id) {
+                            this.mark_state_dirty();
+                            this.status = "Tab added to group".into();
+                        } else {
+                            this.status =
+                                "Only unpinned tabs from this workspace can join a group".into();
+                        }
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.toggle_group_collapsed(&toggle_id);
+                    this.mark_state_dirty();
+                    cx.notify();
+                }),
+            )
+            .child(
+                Icon::new(if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(IconSize::Xs)
+                .color(colors.fg_muted),
+            )
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(IconSize::Sm)
+                    .color(colors.accent),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(colors.fg)
+                    .child(group.name.clone()),
+            )
+            .child(
+                div()
+                    .min_w(px(20.0))
+                    .h(px(18.0))
+                    .px_1()
+                    .rounded_md()
+                    .bg(colors.overlay)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(colors.fg_muted)
+                    .child(format!("{member_count}")),
+            )
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("tab-group-header", |el| el.visible())
+                    .child(
+                        Self::button(
+                            ("ungroup", string_key(&group_id)),
+                            IconName::X,
+                            "Ungroup (tabs stay open)",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                if this.state.ungroup(&ungroup_id) {
+                                    this.status = "Group dissolved; tabs kept open".into();
+                                    this.mark_state_dirty();
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Sm),
+                    ),
+            )
     }
 
     fn render_tab_row(
@@ -1539,6 +2717,7 @@ impl BrowserView {
             .on_drop(cx.listener(move |this, drag: &BrowserTabDrag, _, cx| {
                 if drag.owner == owner && drag.tab != id {
                     this.state.move_tab_before(drag.tab, id);
+                    this.mark_state_dirty();
                     cx.notify();
                 }
             }))
@@ -1578,6 +2757,13 @@ impl BrowserView {
                     .text_color(if active { colors.fg } else { colors.fg_muted })
                     .child(title),
             )
+            .when(tab.lifecycle == TabLifecycle::Suspended, |el| {
+                el.child(
+                    Icon::new(IconName::Moon)
+                        .size(IconSize::Xs)
+                        .color(colors.fg_muted),
+                )
+            })
             .when(essential, |el| {
                 el.child(
                     Icon::new(IconName::Sparkles)
@@ -1614,7 +2800,7 @@ impl BrowserView {
 
     fn render_address_input(
         &self,
-        secure: bool,
+        security: ConnectionSecurity,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1677,19 +2863,13 @@ impl BrowserView {
                     } else {
                         ControlSize::Lg
                     })
-                    .prefix(
-                        Icon::new(if secure {
-                            IconName::Lock
-                        } else {
-                            IconName::Globe
-                        })
-                        .size(IconSize::Sm)
-                        .color(if secure {
-                            colors.success
-                        } else {
-                            colors.fg_muted
-                        }),
-                    )
+                    .prefix(Icon::new(security_icon(security)).size(IconSize::Sm).color(
+                        match security {
+                            ConnectionSecurity::HttpsUnknown => colors.fg_muted,
+                            ConnectionSecurity::HttpInsecure => colors.warning,
+                            ConnectionSecurity::NonNetwork => colors.fg_muted,
+                        },
+                    ))
                     .clearable(),
             )
     }
@@ -1721,7 +2901,7 @@ impl BrowserView {
                 )
             })
             .unwrap_or_default();
-        let secure = active_url.starts_with("https://");
+        let security = connection_security(&active_url);
         let split_active = self
             .state
             .active_tab
@@ -1791,8 +2971,49 @@ impl BrowserView {
             pinned_elements.push(self.render_tab_row(&tab, true, cx).into_any_element());
         }
         let mut tab_elements = Vec::new();
-        for tab in normal_tabs {
-            tab_elements.push(self.render_tab_row(&tab, false, cx).into_any_element());
+        // Grouped rendering: when the first member of a group is reached, the header and
+        // all of its members render as one contiguous block; ungrouped tabs keep position.
+        let mut rendered_groups: HashSet<String> = HashSet::new();
+        let visible_split: HashSet<TabId> = self.visible_tabs();
+        for tab in &normal_tabs {
+            if let Some(group_id) = tab.group.clone() {
+                if rendered_groups.contains(&group_id) {
+                    continue;
+                }
+                rendered_groups.insert(group_id.clone());
+                let Some(group) = self
+                    .state
+                    .tab_groups
+                    .iter()
+                    .find(|group| group.id == group_id)
+                    .cloned()
+                else {
+                    tab_elements.push(self.render_tab_row(tab, false, cx).into_any_element());
+                    continue;
+                };
+                let members: Vec<Tab> = normal_tabs
+                    .iter()
+                    .filter(|member| member.group.as_deref() == Some(group_id.as_str()))
+                    .cloned()
+                    .collect();
+                tab_elements.push(
+                    self.render_group_header(&group, members.len(), cx)
+                        .into_any_element(),
+                );
+                for member in members {
+                    // Defense in depth: active or split-visible members must never be
+                    // hidden even if the group is collapsed.
+                    let must_show = self.state.active_tab == Some(member.id)
+                        || visible_split.contains(&member.id);
+                    if group.collapsed && !must_show {
+                        continue;
+                    }
+                    let row = self.render_tab_row(&member, false, cx).into_any_element();
+                    tab_elements.push(div().pl_4().child(row).into_any_element());
+                }
+                continue;
+            }
+            tab_elements.push(self.render_tab_row(tab, false, cx).into_any_element());
         }
         let workspaces = self
             .state
@@ -1833,6 +3054,7 @@ impl BrowserView {
                         move |this, drag: &BrowserTabDrag, _, cx| {
                             if drag.owner == sidebar_owner {
                                 this.state.move_tab_to_workspace(drag.tab, workspace_id);
+                                this.mark_state_dirty();
                                 cx.notify();
                             }
                         }
@@ -1990,7 +3212,7 @@ impl BrowserView {
                         div()
                             .relative()
                             .w_full()
-                            .child(self.render_address_input(secure, false, cx))
+                            .child(self.render_address_input(security, false, cx))
                             .when(!address_focused, |el| {
                                 el.child(
                                     div()
@@ -2015,19 +3237,19 @@ impl BrowserView {
                                             }),
                                         )
                                         .child(
-                                            Icon::new(if secure {
-                                                IconName::Lock
-                                            } else {
-                                                IconName::Globe
-                                            })
-                                            .size(IconSize::Sm)
-                                            .color(
-                                                if secure {
-                                                    colors.success
-                                                } else {
-                                                    colors.fg_muted
-                                                },
-                                            ),
+                                            Icon::new(security_icon(security))
+                                                .size(IconSize::Sm)
+                                                .color(match security {
+                                                    ConnectionSecurity::HttpsUnknown => {
+                                                        colors.fg_muted
+                                                    }
+                                                    ConnectionSecurity::HttpInsecure => {
+                                                        colors.warning
+                                                    }
+                                                    ConnectionSecurity::NonNetwork => {
+                                                        colors.fg_muted
+                                                    }
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -2241,7 +3463,7 @@ impl BrowserView {
         let url = tab
             .map(|tab| tab.url.clone())
             .unwrap_or_else(|| "about:blank".into());
-        let secure = url.starts_with("https://");
+        let security = connection_security(&url);
         let icon = tab.map_or_else(
             || {
                 Icon::new(IconName::Globe)
@@ -2255,7 +3477,7 @@ impl BrowserView {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_address_input(secure, true, cx))
+                .child(self.render_address_input(security, true, cx))
                 .into_any_element()
         } else {
             div()
@@ -2435,6 +3657,7 @@ impl BrowserView {
                                             .map(|group| group.id.clone())
                                         {
                                             this.state.unsplit(&group);
+                                            this.mark_state_dirty();
                                         }
                                         this.pane_layout_menu = None;
                                         cx.notify();
@@ -2732,78 +3955,80 @@ impl BrowserView {
                         if this.state.active_tab != Some(target) {
                             this.select_tab(target, cx);
                         }
-                        if let Some(engine) = &this.engine {
-                            engine.input(
-                                target,
-                                servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                                    servo::MouseButtonAction::Down,
-                                    servo::MouseButton::Primary,
-                                    point,
-                                )),
-                            );
-                        }
+                        this.queue_mouse_input_and_flush(
+                            target,
+                            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                servo::MouseButtonAction::Down,
+                                servo::MouseButton::Primary,
+                                point,
+                            )),
+                            window,
+                            cx,
+                        );
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     if let Some((target, point)) = this.web_target(event.position) {
-                        this.queue_mouse_input(
+                        this.queue_mouse_input_and_flush(
                             target,
                             servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
                                 servo::MouseButtonAction::Up,
                                 servo::MouseButton::Primary,
                                 point,
                             )),
+                            window,
+                            cx,
                         );
                     }
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if let Some((target, point)) = this.web_target(event.position) {
                         if this.state.active_tab != Some(target) {
                             this.select_tab(target, cx);
                         }
-                        if let Some(engine) = &this.engine {
-                            engine.input(
-                                target,
-                                servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
-                                    servo::MouseButtonAction::Down,
-                                    servo::MouseButton::Secondary,
-                                    point,
-                                )),
-                            );
-                        }
+                        this.queue_mouse_input_and_flush(
+                            target,
+                            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                                servo::MouseButtonAction::Down,
+                                servo::MouseButton::Secondary,
+                                point,
+                            )),
+                            window,
+                            cx,
+                        );
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseUpEvent, _, _| {
-                    if let Some((target, point)) = this.web_target(event.position)
-                        && let Some(engine) = &this.engine
-                    {
-                        engine.input(
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if let Some((target, point)) = this.web_target(event.position) {
+                        this.queue_mouse_input_and_flush(
                             target,
                             servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
                                 servo::MouseButtonAction::Up,
                                 servo::MouseButton::Secondary,
                                 point,
                             )),
+                            window,
+                            cx,
                         );
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                if let Some((target, point)) = this.web_target(event.position)
-                    && let Some(engine) = &this.engine
-                {
-                    engine.input(
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if let Some((target, point)) = this.web_target(event.position) {
+                    this.queue_mouse_input_and_flush(
                         target,
                         servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point)),
+                        window,
+                        cx,
                     );
                 }
             }))
@@ -2841,6 +4066,7 @@ impl BrowserView {
                             modifiers,
                         )),
                     );
+                    this.wake_engine();
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
@@ -2878,6 +4104,7 @@ impl BrowserView {
                         80.0 / f32::from(extent).max(1.0),
                     );
                     if this.state.update_split_ratios(&drag.group, next) {
+                        this.mark_state_dirty();
                         cx.notify();
                     }
                 }),
@@ -2901,14 +4128,22 @@ impl BrowserView {
             })
     }
 
-    fn render_find_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let viewport_width = f32::from(window.viewport_size().width);
+        let width = find_bar_width(viewport_width);
+        let top = 8.0
+            + if self.content_unsandboxed {
+                WARNING_STRIP_HEIGHT
+            } else {
+                0.0
+            };
         div()
             .absolute()
-            .top(px(16.0))
+            .top(px(top))
             .right(px(20.0))
             .h(px(40.0))
-            .w(px(420.0))
+            .w(px(width))
             .flex()
             .items_center()
             .gap_2()
@@ -2931,10 +4166,41 @@ impl BrowserView {
                     .text_xs()
                     .text_color(theme.colors.fg_muted)
                     .whitespace_nowrap()
-                    .child(
-                        self.find_matches
-                            .map_or("Find".into(), |count| format!("{count}")),
-                    ),
+                    .child(if self.find_failed {
+                        "Unavailable".to_string()
+                    } else if self.find_query_text.trim().is_empty() {
+                        "Find".to_string()
+                    } else if let Some(count) = self.find_matches {
+                        format!("{count}")
+                    } else {
+                        "…".to_string()
+                    }),
+            )
+            .child(
+                Self::button(
+                    "find-prev",
+                    IconName::ChevronUp,
+                    "Previous match",
+                    self.find_matches.unwrap_or(0) == 0,
+                    cx.listener(|this, _, _, cx| {
+                        this.find_step(true);
+                        cx.notify();
+                    }),
+                )
+                .size(ControlSize::Md),
+            )
+            .child(
+                Self::button(
+                    "find-next",
+                    IconName::ChevronDown,
+                    "Next match",
+                    self.find_matches.unwrap_or(0) == 0,
+                    cx.listener(|this, _, _, cx| {
+                        this.find_step(false);
+                        cx.notify();
+                    }),
+                )
+                .size(ControlSize::Md),
             )
             .child(
                 Self::button(
@@ -2942,8 +4208,10 @@ impl BrowserView {
                     IconName::X,
                     "Close find",
                     false,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.find_visible = false;
+                        this.invalidate_find();
+                        window.focus(&this.web_focus.clone(), cx);
                         cx.notify();
                     }),
                 )
@@ -3075,17 +4343,27 @@ impl BrowserView {
             || self.show_bookmarks
             || self.show_settings
             || self.find_visible
-            || self.pane_layout_menu.is_some();
+            || self.pane_layout_menu.is_some()
+            || self.clear_confirmation.is_some()
+            || self.import_confirmation.is_some();
         self.show_palette = false;
         self.show_menu = false;
         self.show_history = false;
         self.show_downloads = false;
         self.show_bookmarks = false;
         self.show_settings = false;
+        if self.find_visible {
+            self.invalidate_find();
+        }
         self.find_visible = false;
         self.pane_layout_menu = None;
+        self.clear_confirmation = None;
+        self.import_confirmation = None;
         self.split_selection.clear();
         self.embedder_controls.clear();
+        if self._glance.is_some() {
+            self.close_glance();
+        }
         if had_overlay {
             window.focus(&self.web_focus.clone(), cx);
         }
@@ -3193,6 +4471,7 @@ impl BrowserView {
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
                             this.state.toggle_bookmark(active);
+                            this.mark_state_dirty();
                         }
                         cx.notify();
                     },
@@ -3209,6 +4488,7 @@ impl BrowserView {
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
                             this.state.toggle_pinned(active);
+                            this.mark_state_dirty();
                         }
                         cx.notify();
                     },
@@ -3225,6 +4505,7 @@ impl BrowserView {
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
                             this.state.toggle_essential(active);
+                            this.mark_state_dirty();
                         }
                         cx.notify();
                     },
@@ -3342,9 +4623,7 @@ impl BrowserView {
                     false,
                     cx,
                     |this, window, cx| {
-                        this.show_palette = true;
-                        let focus = this.palette_input.read(cx).focus().clone();
-                        window.focus(&focus, cx);
+                        this.toggle_palette(window, cx);
                     },
                 )
                 .into_any_element(),
@@ -3395,66 +4674,103 @@ impl BrowserView {
         let theme = cx.theme();
         let query = self.palette_input.read(cx).text().to_string();
         let results = self.state.search_tabs(&query);
+        let result_count = results.len().min(12);
+        let selection = self.palette_selection;
+        // Centered responsively: the overlay fills the window and centers a column that
+        // shrinks on narrow windows instead of being clipped by a fixed pixel offset.
         div()
             .absolute()
-            .top(px(80.0))
-            .left_1_2()
-            .ml(px(-300.0))
-            .w(px(600.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.overlay)
-            .shadow_lg()
-            .p_3()
+            .inset_0()
             .flex()
-            .flex_col()
-            .gap_2()
-            .child(Input::new(&self.palette_input).clearable())
-            .children(
-                results
-                    .into_iter()
-                    .take(12)
-                    .map(|tab| {
-                        let id = tab.id;
-                        div()
-                            .id(("palette-tab", uuid_key(&id.0)))
-                            .p_2()
-                            .rounded_md()
-                            .hover(|el| el.bg(theme.colors.hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_tab(id, cx);
-                                    this.show_palette = false;
-                                }),
-                            )
-                            .child(div().text_sm().child(tab.display_title().to_string()))
-                            .child(
+            .justify_center()
+            .items_start()
+            .pt(px(80.0))
+            .child(
+                div()
+                    .w(gpui::relative(0.92))
+                    .max_w(px(620.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Input::new(&self.palette_input).clearable())
+                    .children(
+                        results
+                            .into_iter()
+                            .take(12)
+                            .enumerate()
+                            .map(|(row, tab)| {
+                                let id = tab.id;
+                                let selected = selection == row + 1
+                                    || (selection == 0 && row == 0);
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.colors.fg_muted)
-                                    .child(tab.url.clone()),
-                            )
-                    })
-                    .collect::<Vec<_>>(),
+                                    .id(("palette-tab", uuid_key(&id.0)))
+                                    .p_2()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .when(selected, |el| el.bg(theme.colors.selection))
+                                    .hover(|el| el.bg(theme.colors.hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.select_tab(id, cx);
+                                            this.show_palette = false;
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .whitespace_nowrap()
+                                            .child(tab.display_title().to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.fg_muted)
+                                            .whitespace_nowrap()
+                                            .child(tab.url.clone()),
+                                    )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.fg_muted)
+                            .child(if result_count == 0 {
+                                "No open tab matches. Enter navigates or searches; group commands: group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
+                            } else {
+                                "Up/Down choose, Enter opens the selected tab, Escape closes. Commands: group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
+                            }),
+                    ),
             )
-            .child(div().text_xs().text_color(theme.colors.fg_muted).child(
-                "Enter selects the first result, or navigates/searches when no tab matches.",
-            ))
     }
 
     fn respond_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if let Some((tab, feature, request)) = self.permission_request.take() {
-            let host = self
+        if let Some((tab, feature, origin, request)) = self.permission_request.take() {
+            let current_origin = self
                 .state
                 .tab(tab)
-                .and_then(|tab| servo::ServoUrl::parse(&tab.url).ok())
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            if !host.is_empty() {
+                .and_then(|tab| normalized_origin(&tab.url));
+            if self.state.tab(tab).is_none() || current_origin.as_deref() != Some(origin.as_str()) {
+                request.deny();
+                self.status =
+                    "Denied stale permission request after navigation or tab close".into();
+                cx.notify();
+                return;
+            }
+            if matches!(
+                feature.as_str(),
+                "camera" | "microphone" | "geolocation" | "notifications"
+            ) {
+                self.mark_state_dirty();
                 self.state.set_permission_decision(
-                    &host,
+                    &origin,
                     &feature,
                     if allow {
                         PermissionDecision::Allow
@@ -3465,13 +4781,272 @@ impl BrowserView {
             }
             if allow {
                 request.allow();
-                self.status = format!("Permission allowed for {host}: {feature}");
+                self.status = format!("Permission allowed for {origin}: {feature}");
             } else {
                 request.deny();
-                self.status = format!("Permission denied for {host}: {feature}");
+                self.status = format!("Permission denied for {origin}: {feature}");
             }
         }
         cx.notify();
+    }
+
+    fn start_export(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_new_path(&self.profile.root, Some("zen-export.json"));
+        cx.spawn(async move |view, cx| {
+            let chosen = receiver.await;
+            let _ = view.update(cx, |this, cx| {
+                match chosen {
+                    Ok(Ok(Some(destination))) => {
+                        match this.profile.export_user_data(&this.state, &destination) {
+                            Ok(()) => {
+                                this.status = format!(
+                                    "Exported sanitized non-private data to {}",
+                                    destination.display()
+                                );
+                            }
+                            Err(error) => this.status = format!("Export failed: {error:#}"),
+                        }
+                    }
+                    Ok(Ok(None)) => this.status = "Export cancelled; no file written".into(),
+                    Ok(Err(error)) => this.status = format!("Export file dialog failed: {error}"),
+                    Err(_) => this.status = "Export file dialog closed unexpectedly".into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_import(&mut self, cx: &mut Context<Self>) {
+        self.status = "Opening file chooser; nothing imported yet".into();
+        cx.notify();
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a Zen export JSON or bookmarks HTML file".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let chosen = receiver.await;
+            let _ = view.update(cx, |this, cx| {
+                match chosen {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        let path = paths[0].clone();
+                        match this.profile.stage_import(&path) {
+                            Ok(staged) => {
+                                this.import_confirmation = Some(ImportConfirmation {
+                                    path,
+                                    staged,
+                                    import_settings: false,
+                                });
+                            }
+                            Err(error) => this.status = format!("Import preview failed: {error:#}"),
+                        }
+                    }
+                    Ok(Ok(Some(_))) | Ok(Ok(None)) => {
+                        this.status = "Import cancelled; nothing changed".into()
+                    }
+                    Ok(Err(error)) => this.status = format!("Import file dialog failed: {error}"),
+                    Err(_) => this.status = "Import file dialog closed unexpectedly".into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_import(&mut self, cx: &mut Context<Self>) {
+        let Some(confirmation) = self.import_confirmation.take() else {
+            return;
+        };
+        let added = self.profile.apply_import(
+            &confirmation.staged,
+            &mut self.state,
+            ImportOptions {
+                import_settings: confirmation.import_settings,
+            },
+        );
+        self.status = format!(
+            "Import complete: {added} new bookmarks added; duplicates and invalid entries skipped{}",
+            if confirmation.import_settings {
+                "; sanitized settings imported"
+            } else {
+                "; settings not imported"
+            }
+        );
+        self.mark_state_dirty();
+        cx.notify();
+    }
+
+    fn confirm_clear_data(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.clear_confirmation.take() else {
+            return;
+        };
+        match request.kind.clone() {
+            ClearRequestKind::Permissions => {
+                let count = self.state.settings.permission_overrides.len();
+                self.state.settings.permission_overrides.clear();
+                self.status = format!("Reset {count} stored per-site permission decisions");
+            }
+            ClearRequestKind::ActiveSite(url) => {
+                let requested = self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.clear_site_data_for_url(&url));
+                self.status = if requested {
+                    "Active site deletion requested; Servo exposes no completion/result callback"
+                        .into()
+                } else {
+                    "No active HTTP site data could be targeted".into()
+                };
+            }
+            ClearRequestKind::AllData => {
+                let mut completed = Vec::new();
+                if request.history {
+                    let cutoff = match request.range {
+                        ClearTimeRange::All => None,
+                        ClearTimeRange::Day | ClearTimeRange::Hour => {
+                            let seconds = if request.range == ClearTimeRange::Hour {
+                                3600
+                            } else {
+                                24 * 3600
+                            };
+                            let now = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|duration| duration.as_secs())
+                                .unwrap_or(0);
+                            Some(now.saturating_sub(seconds) as i64)
+                        }
+                    };
+                    let removed = self.state.clear_history_since(cutoff);
+                    completed.push(format!("{removed} history entries"));
+                }
+                if request.bookmarks {
+                    let count = self.state.bookmarks.len();
+                    self.state.bookmarks.clear();
+                    completed.push(format!("{count} bookmarks"));
+                }
+                if request.permissions {
+                    let count = self.state.settings.permission_overrides.len();
+                    self.state.settings.permission_overrides.clear();
+                    completed.push(format!("{count} permission decisions"));
+                }
+                self.state.normalize();
+                let save_result = self.profile.save_session(&self.state);
+                let site_message = if request.site_data {
+                    if let Some(engine) = &self.engine {
+                        engine.clear_site_data();
+                        "; site cookies/storage/cache deletion requested (Servo exposes no completion result)"
+                    } else {
+                        "; engine unavailable, site data not cleared"
+                    }
+                } else {
+                    ""
+                };
+                self.status = match save_result {
+                    Ok(()) => format!(
+                        "Cleared {} from browser state{site_message}",
+                        if completed.is_empty() {
+                            "no selected items".into()
+                        } else {
+                            completed.join(", ")
+                        }
+                    ),
+                    Err(error) => format!(
+                        "In-memory data cleared but persistence failed: {error:#}{site_message}"
+                    ),
+                };
+            }
+        }
+        self.mark_state_dirty();
+        cx.notify();
+    }
+
+    fn finish_crash_recovery(&mut self, restore: bool, cx: &mut Context<Self>) {
+        if !restore {
+            let tab_ids = self.state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+            if let Some(engine) = &mut self.engine {
+                for id in &tab_ids {
+                    engine.close_tab(*id);
+                }
+            }
+            self.state.tabs.clear();
+            self.state.closed.clear();
+            self.state.split_groups.clear();
+            self.state.active_tab = None;
+            self.mark_state_dirty();
+            self.frame_cache.clear();
+            self.favicon_cache.clear();
+            self.navigation_history.clear();
+            self.pane_sizes.clear();
+            self.embedder_controls.clear();
+            self.pending_mouse_inputs.clear();
+            let tab = self.state.new_tab("about:blank", self.private);
+            self.create_engine_tab(tab, "about:blank");
+            self.address
+                .update(cx, |input, cx| input.set_text("about:blank", cx));
+            self.status = "Started fresh after incomplete shutdown".into();
+        } else {
+            self.status = "Restored session after incomplete shutdown".into();
+        }
+        self.crash_recovery = false;
+        self.mark_state_dirty();
+        cx.notify();
+    }
+
+    fn render_crash_recovery(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(430.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Browser did not shut down cleanly"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child("Restore the previous tabs or start with a clean tab. History, bookmarks and settings are kept either way."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("crash-start-fresh", "Start fresh")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.finish_crash_recovery(false, cx)
+                                    })),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("crash-restore", "Restore session")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.finish_crash_recovery(true, cx)
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     fn render_permission(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3479,13 +5054,12 @@ impl BrowserView {
         let feature = self
             .permission_request
             .as_ref()
-            .map(|(_, feature, _)| feature.clone())
+            .map(|(_, feature, _, _)| feature.clone())
             .unwrap_or_default();
-        let url = self
+        let origin = self
             .permission_request
             .as_ref()
-            .and_then(|(tab, _, _)| self.state.tab(*tab))
-            .map(|tab| tab.url.clone())
+            .map(|(_, _, origin, _)| origin.clone())
             .unwrap_or_default();
         div()
             .absolute()
@@ -3507,7 +5081,15 @@ impl BrowserView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(format!("Allow {feature}?")),
             )
-            .child(div().text_sm().text_color(theme.colors.fg_muted).child(url))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.colors.fg_muted)
+                    .child(format!("Requested by {origin}")),
+            )
+            .child(div().text_xs().text_color(theme.colors.fg_muted).child(
+                "Servo 0.9 reports only the top-level origin; exact iframe origin is unavailable.",
+            ))
             .child(
                 div()
                     .flex()
@@ -3526,6 +5108,300 @@ impl BrowserView {
                             ),
                     ),
             )
+    }
+
+    fn render_clear_confirmation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(request) = self.clear_confirmation.clone() else {
+            return div().into_any_element();
+        };
+        let entity = cx.entity().downgrade();
+        let mut content = Vec::new();
+        let (title, warning) = match &request.kind {
+            ClearRequestKind::AllData => (
+                "Clear browser data?",
+                "This cannot be undone. Choose exactly what to delete; bookmarks are not deleted unless selected.",
+            ),
+            ClearRequestKind::ActiveSite(_url) => (
+                "Clear active site data?",
+                "Cookies, local storage and session storage for the active site will be requested for deletion.",
+            ),
+            ClearRequestKind::Permissions => (
+                "Reset per-site permissions?",
+                "Stored allow/deny decisions for all sites will be removed. Future requests ask again.",
+            ),
+        };
+        content.push(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title)
+                .into_any_element(),
+        );
+        content.push(
+            div()
+                .text_sm()
+                .text_color(theme.colors.fg_muted)
+                .child(warning)
+                .into_any_element(),
+        );
+        if let ClearRequestKind::ActiveSite(url) = &request.kind {
+            content.push(
+                div()
+                    .text_sm()
+                    .text_color(theme.colors.warning)
+                    .child(format!("Target page: {url}"))
+                    .into_any_element(),
+            );
+        }
+        if matches!(request.kind, ClearRequestKind::AllData) {
+            let history_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-history", request.history)
+                    .label("Browsing history")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = history_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.history = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let bookmarks_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-bookmarks", request.bookmarks)
+                    .label("Bookmarks (off by default)")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = bookmarks_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.bookmarks = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let permissions_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-permissions", request.permissions)
+                    .label("Per-site permission decisions")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = permissions_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.permissions = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let site_entity = entity.clone();
+            content.push(
+                Checkbox::new("clear-site-data", request.site_data)
+                    .label("Cookies, site storage and cache")
+                    .on_change(move |checked, _, app| {
+                        if let Some(entity) = site_entity.upgrade() {
+                            entity.update(app, |this, _| {
+                                if let Some(request) = &mut this.clear_confirmation {
+                                    request.site_data = checked;
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+            let range_entity = entity.clone();
+            let selected = match request.range {
+                ClearTimeRange::All => "all",
+                ClearTimeRange::Day => "day",
+                ClearTimeRange::Hour => "hour",
+            };
+            content.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(div().text_sm().child("History time range"))
+                    .child(
+                        Select::new(
+                            "clear-time-range",
+                            vec![
+                                Choice::new("all", "All time"),
+                                Choice::new("day", "Last 24 hours"),
+                                Choice::new("hour", "Last hour"),
+                            ],
+                        )
+                        .selected(selected)
+                        .size(ControlSize::Md)
+                        .on_change(move |value, _, app| {
+                            let range = match value.as_ref() {
+                                "hour" => ClearTimeRange::Hour,
+                                "day" => ClearTimeRange::Day,
+                                _ => ClearTimeRange::All,
+                            };
+                            if let Some(entity) = range_entity.upgrade() {
+                                entity.update(app, |this, _| {
+                                    if let Some(request) = &mut this.clear_confirmation {
+                                        request.range = range;
+                                    }
+                                });
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            content.push(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.fg_muted)
+                    .child("Time range applies to browser history. Servo site-data clearing is all-or-active-site and exposes no completion callback.")
+                    .into_any_element(),
+            );
+        }
+        content.push(
+            div()
+                .flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    ely_core::buttons::Button::new("clear-cancel", "Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.clear_confirmation = None;
+                            this.status = "Clear data cancelled; nothing changed".into();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    ely_core::buttons::Button::new("clear-confirm", "Delete selected data")
+                        .variant(ButtonVariant::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm_clear_data(cx))),
+                )
+                .into_any_element(),
+        );
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_import_confirmation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(confirmation) = self.import_confirmation.as_ref() else {
+            return div().into_any_element();
+        };
+        let entity = cx.entity().downgrade();
+        let import_settings = confirmation.import_settings;
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Import browser data?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child(format!(
+                                "{}: {} valid bookmarks, {} valid history entries, {:.1} KiB. Duplicates, private entries, invalid URLs and oversized files are skipped or rejected.",
+                                confirmation.staged.preview.format,
+                                confirmation.staged.preview.bookmarks,
+                                confirmation.staged.preview.history,
+                                confirmation.staged.preview.bytes as f32 / 1024.0
+                            )),
+                    )
+                    .when(confirmation.staged.preview.settings_present, |el| {
+                        el.child(
+                            Checkbox::new("import-settings", import_settings)
+                                .label("Import sanitized settings (off by default)")
+                                .on_change(move |checked, _, app| {
+                                    if let Some(entity) = entity.upgrade() {
+                                        entity.update(app, |this, _| {
+                                            if let Some(confirmation) =
+                                                &mut this.import_confirmation
+                                            {
+                                                confirmation.import_settings = checked;
+                                            }
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.fg_muted)
+                            .child(format!(
+                                "Source: {} — sha256 {}… (staged copy; the file is never reread)",
+                                confirmation.path.display(),
+                                &confirmation.staged.digest[..16]
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("import-cancel", "Cancel").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.import_confirmation = None;
+                                        this.status = "Import cancelled; nothing changed".into();
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("import-confirm", "Import previewed data")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_import(cx))),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn take_active_control(&mut self) -> Option<servo::EmbedderControl> {
@@ -3947,11 +5823,42 @@ impl BrowserView {
         }
     }
 
+    /// Single owner of glance teardown: every exit path (close button, Escape,
+    /// promote, split, replacement, opener close, workspace switch) goes through this
+    /// so the ephemeral engine tab and its caches can never be orphaned.
+    fn close_glance(&mut self) {
+        if let Some(id) = self._glance.take() {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.close_tab(id);
+            }
+            self.cleanup_view_state(id);
+        }
+        self.glance_url = None;
+        self.glance_opener = None;
+    }
+
     fn render_glance(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 96.0).clamp(420.0, 900.0);
-        let height = (f32::from(viewport.height) - 170.0).clamp(300.0, 620.0);
+        // Fit inside the viewport first, then apply comfort bounds: on narrow or short
+        // windows the glance shrinks below 420x300 instead of overflowing the screen.
+        let (width, height) =
+            glance_overlay_size(f32::from(viewport.width), f32::from(viewport.height));
+        let scale = window.scale_factor();
+        if let Some(glance_id) = self._glance {
+            let size = (
+                (width * scale).round().max(1.0) as u32,
+                (height * scale).round().max(1.0) as u32,
+            );
+            let key = (size.0, size.1, (scale * 1000.0).round() as u32);
+            if self.pane_sizes.get(&glance_id) != Some(&key) {
+                self.pane_sizes.insert(glance_id, key);
+                if let Some(engine) = &self.engine {
+                    engine.resize(glance_id, dpi::PhysicalSize::new(size.0, size.1));
+                    engine.set_scale(glance_id, scale);
+                }
+            }
+        }
         let origin_x = (f32::from(viewport.width) - width) / 2.0;
         let origin_y = 56.0_f32;
         let glance = self._glance;
@@ -4001,13 +5908,11 @@ impl BrowserView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.glance_url.clone() {
-                                                if let Some(id) = this._glance.take()
-                                                    && let Some(engine) = this.engine.as_mut()
-                                                {
-                                                    engine.close_tab(id);
-                                                }
-                                                this.glance_url = None;
-                                                this.navigate_active(&url, cx);
+                                                this.close_glance();
+                                                // Promote opens the actual (post-redirect) page
+                                                // in a new tab: the opener's own page is never
+                                                // clobbered and an unrelated active tab is untouched.
+                                                this.new_tab(&url, false, cx);
                                             }
                                         }),
                                     ))
@@ -4018,12 +5923,7 @@ impl BrowserView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.glance_url.clone() {
-                                                if let Some(id) = this._glance.take()
-                                                    && let Some(engine) = this.engine.as_mut()
-                                                {
-                                                    engine.close_tab(id);
-                                                }
-                                                this.glance_url = None;
+                                                this.close_glance();
                                                 let source = this.state.active_tab;
                                                 let glance_tab = this.new_tab(&url, false, cx);
                                                 if let Some(source) = source {
@@ -4039,6 +5939,11 @@ impl BrowserView {
                                                         )
                                                         .is_some()
                                                     {
+                                                        this.status =
+                                                            "Glance opened in split view".into();
+                                                    } else {
+                                                        this.status =
+                                                            "Could not create split view".into();
                                                     }
                                                 }
                                             }
@@ -4050,12 +5955,7 @@ impl BrowserView {
                                         "Close glance",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            if let Some(id) = this._glance.take()
-                                                && let Some(engine) = this.engine.as_mut()
-                                            {
-                                                engine.close_tab(id);
-                                            }
-                                            this.glance_url = None;
+                                            this.close_glance();
                                             cx.notify();
                                         }),
                                     )),
@@ -4076,16 +5976,14 @@ impl BrowserView {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                    if let Some(id) = glance
-                                        && let Some(engine) = &this.engine
-                                    {
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    if let Some(id) = glance {
                                         let point =
                                             servo::WebViewPoint::Page(euclid::Point2D::new(
                                                 f32::from(event.position.x) - origin_x,
                                                 f32::from(event.position.y) - origin_y - 34.0,
                                             ));
-                                        engine.input(
+                                        this.queue_mouse_input_and_flush(
                                             id,
                                             servo::InputEvent::MouseButton(
                                                 servo::MouseButtonEvent::new(
@@ -4094,22 +5992,22 @@ impl BrowserView {
                                                     point,
                                                 ),
                                             ),
+                                            window,
+                                            cx,
                                         );
                                     }
                                 }),
                             )
                             .on_mouse_up(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
-                                    if let Some(id) = glance
-                                        && let Some(engine) = &this.engine
-                                    {
+                                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                    if let Some(id) = glance {
                                         let point =
                                             servo::WebViewPoint::Page(euclid::Point2D::new(
                                                 f32::from(event.position.x) - origin_x,
                                                 f32::from(event.position.y) - origin_y - 34.0,
                                             ));
-                                        engine.input(
+                                        this.queue_mouse_input_and_flush(
                                             id,
                                             servo::InputEvent::MouseButton(
                                                 servo::MouseButtonEvent::new(
@@ -4118,6 +6016,8 @@ impl BrowserView {
                                                     point,
                                                 ),
                                             ),
+                                            window,
+                                            cx,
                                         );
                                     }
                                 }),
@@ -4353,7 +6253,10 @@ impl BrowserView {
                         _ => "order",
                     };
                     if let Some(entity) = entity.upgrade() {
-                        entity.update(app, |this, cx| apply(this, value, cx));
+                        entity.update(app, |this, cx| {
+                            apply(this, value, cx);
+                            this.mark_state_dirty();
+                        });
                     }
                 }),
             )
@@ -4525,7 +6428,33 @@ impl BrowserView {
                             this.state.settings.ctrl_tab_recent = value == "recent";
                             cx.notify();
                         },
-                    )),
+                    ))
+                    .child(self.settings_select(
+                        "settings-hibernate",
+                        "Sleep inactive tabs",
+                        if settings.hibernate_inactive_tabs {
+                            "on"
+                        } else {
+                            "off"
+                        },
+                        vec![("off", "Off"), ("on", "On")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.hibernate_inactive_tabs = value == "on";
+                            this.mark_state_dirty();
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.fg_muted)
+                            .child(if settings.hibernate_inactive_tabs {
+                                "On: inactive tabs beyond the most recent eight are closed and reloaded when selected. Reloading discards page state; unsaved site data may be lost."
+                            } else {
+                                "Off: background tabs stay fully loaded. Tabs restored as sleeping from a previous session stay asleep and load only when selected."
+                            }),
+                    ),
             )
             .child(div().h(px(1.0)).bg(colors.border))
             .child(
@@ -4552,7 +6481,7 @@ impl BrowserView {
                         div()
                             .text_sm()
                             .text_color(colors.warning)
-                            .child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and currently unstable here. Not production-certified."),
+                            .child("Experimental engine security: content runs in separate processes by default; Servo Linux sandbox is opt-in and unstable here (memory profiler panic and missing sandboxed-process wait were reproduced). Not production-certified; do not enter real passwords or payment data."),
                     )
                     .child(
                         div()
@@ -4563,48 +6492,33 @@ impl BrowserView {
                                 ely_core::buttons::Button::new("clear-data", "Clear all data")
                                     .variant(ButtonVariant::Danger)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(engine) = &this.engine {
-                                            engine.clear_site_data();
-                                        }
-                                        if let Err(error) = this.profile.clear_profile_data() {
-                                            this.status = format!("Clear data failed: {error:#}");
-                                        } else {
-                                            this.state.history.clear();
-                                            this.state.bookmarks.clear();
-                                            this.status = "Profile data cleared".into();
-                                        }
+                                        this.clear_confirmation = Some(ClearDataRequest::all_data());
                                         cx.notify();
                                     }))
                                     .into_any_element(),
                                 ely_core::buttons::Button::new("export-data", "Export data")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let destination = this.profile.export_path();
-                                        match this.profile.export_user_data(&this.state, &destination) {
-                                            Ok(()) => this.status = format!("Exported to {}", destination.display()),
-                                            Err(error) => this.status = format!("Export failed: {error:#}"),
-                                        }
-                                        cx.notify();
-                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| this.start_export(cx)))
+                                    .into_any_element(),
+                                ely_core::buttons::Button::new("import-data", "Import data")
+                                    .on_click(cx.listener(|this, _, _, cx| this.start_import(cx)))
                                     .into_any_element(),
                                 ely_core::buttons::Button::new("clear-site-data", "Clear active site")
                                     .variant(ButtonVariant::Danger)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let cleared = this.state.active_tab().map(|tab| tab.url.clone()).is_some_and(|url| {
-                                            this.engine.as_ref().is_some_and(|engine| engine.clear_site_data_for_url(&url))
-                                        });
-                                        this.status = if cleared {
-                                            "Active site cookies/storage cleared".into()
+                                        if let Some(url) = this.state.active_tab().map(|tab| tab.url.clone())
+                                            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+                                        {
+                                            this.clear_confirmation = Some(ClearDataRequest::active_site(url));
                                         } else {
-                                            "No active HTTP site data to clear".into()
-                                        };
+                                            this.status = "No active HTTP site data to clear".into();
+                                        }
                                         cx.notify();
                                     }))
                                     .into_any_element(),
                                 ely_core::buttons::Button::new("reset-permissions", "Reset permissions")
                                     .variant(ButtonVariant::Danger)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.settings.permission_overrides.clear();
-                                        this.status = "Per-site permission decisions reset".into();
+                                        this.clear_confirmation = Some(ClearDataRequest::permissions());
                                         cx.notify();
                                     }))
                                     .into_any_element(),
@@ -4665,6 +6579,9 @@ impl Render for BrowserView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, _, cx| this.reopen_tab(cx)))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
+                window.remove_window();
+            }))
             .on_action(
                 cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)),
             )
@@ -4701,18 +6618,14 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(-1, cx)))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
-                this.show_palette = !this.show_palette;
-                if this.show_palette {
-                    let focus = this.palette_input.read(cx).focus().clone();
-                    window.focus(&focus, cx);
-                }
-                cx.notify();
+                this.toggle_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleCompact, _, cx| this.toggle_compact(cx)))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
                 if let Some(active) = this.state.active_tab {
                     this.state.toggle_bookmark(active);
+                    this.mark_state_dirty();
                 }
                 cx.notify();
             }))
@@ -4730,6 +6643,7 @@ impl Render for BrowserView {
             }))
             .on_action(cx.listener(|this, _: &FindInPage, window, cx| {
                 this.find_visible = true;
+                this.requery_find_for_active_tab();
                 let focus = this.find_input.read(cx).focus().clone();
                 window.focus(&focus, cx);
                 cx.notify();
@@ -4775,12 +6689,46 @@ impl Render for BrowserView {
                         (drag.start_width + signed).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
                     if (this.state.settings.sidebar_width - width).abs() > 0.5 {
                         this.state.settings.sidebar_width = width;
+                        this.mark_state_dirty();
                         cx.notify();
                     }
                 }),
             )
-            .when(self.find_visible, |el| el.child(self.render_find_bar(cx)))
+            .when(self.content_unsandboxed, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .h(px(WARNING_STRIP_HEIGHT))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .bg(colors.warning.opacity(0.14))
+                        .border_b_1()
+                        .border_color(colors.warning.opacity(0.5))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(IconSize::Sm)
+                                .color(colors.warning),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.fg)
+                                .child(if self.remote_unsafe_allowed {
+                                    "Unsafe mode: web content is not sandboxed (Servo Linux sandbox unavailable); remote navigation enabled by explicit opt-in. Never enter real passwords or payment data.".to_string()
+                                } else {
+                                    "Unsafe mode: web content is not sandboxed; only loopback/local pages load. Restart with ZEN_UNSAFE_ALLOW_REMOTE=1 for deliberate remote testing.".to_string()
+                                }),
+                        ),
+                )
+            })
             .child(content)
+            .when(self.find_visible, |el| {
+                el.child(self.render_find_bar(window, cx))
+            })
             .when(compact_overlay, |el| {
                 el.child(
                     div()
@@ -4824,10 +6772,7 @@ impl Render for BrowserView {
                 )
             })
             .when(
-                !self.status.is_empty()
-                    && !self.show_settings
-                    && !self.show_palette
-                    && !self.show_menu,
+                !self.status.is_empty() && !self.show_palette && !self.show_menu,
                 |el| {
                     el.child(
                         div()
@@ -4841,8 +6786,8 @@ impl Render for BrowserView {
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.overlay.opacity(0.94))
-                            .text_xs()
-                            .text_color(colors.fg_muted)
+                            .text_sm()
+                            .text_color(colors.fg)
                             .occlude()
                             .child(self.status.clone()),
                     )
@@ -4857,6 +6802,12 @@ impl Render for BrowserView {
             .when(self.show_settings, |el| el.child(self.render_settings(cx)))
             .when(self.permission_request.is_some(), |el| {
                 el.child(self.render_permission(cx))
+            })
+            .when(self.clear_confirmation.is_some(), |el| {
+                el.child(self.render_clear_confirmation(cx))
+            })
+            .when(self.import_confirmation.is_some(), |el| {
+                el.child(self.render_import_confirmation(cx))
             })
             .when(
                 self.state
@@ -4915,7 +6866,10 @@ impl Render for BrowserView {
                 "resize-bottom-right",
                 ResizeEdge::BottomRight,
                 gpui::CursorStyle::ResizeUpLeftDownRight,
-            ));
+            ))
+            .when(self.crash_recovery, |el| {
+                el.child(self.render_crash_recovery(cx))
+            });
         FocusScope::new(&self.web_focus)
             .root()
             .size_full()
@@ -4927,10 +6881,17 @@ fn uuid_key(uuid: &uuid::Uuid) -> u64 {
     u64::from_le_bytes(uuid.as_bytes()[..8].try_into().unwrap_or_default())
 }
 
-fn render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+fn string_key(value: &str) -> u64 {
+    // FNV-1a: stable element keys for string-identified entities such as tab groups.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
     }
+    hash
+}
+
+fn render_image(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
         rgba.width(),
         rgba.height(),
@@ -4945,6 +6906,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-t", NewTab, Some("ZenBrowser")),
         KeyBinding::new("ctrl-w", CloseTab, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-shift-w", CloseWindow, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-t", ReopenTab, Some("ZenBrowser")),
         KeyBinding::new("ctrl-l", FocusAddress, Some("ZenBrowser")),
         KeyBinding::new("ctrl-r", Reload, Some("ZenBrowser")),
@@ -4981,7 +6943,47 @@ pub fn wake_channel() -> (
 
 #[cfg(test)]
 mod tests {
-    use super::shifted_split_ratios;
+    use super::{
+        ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
+        choose_hibernation_candidates, connection_security, drain_coalesced_mouse_inputs,
+        find_bar_width, find_response_applies, glance_overlay_size, history_is_private,
+        inherited_private, push_bounded_mouse_input, shifted_split_ratios,
+        suspension_check_is_stale,
+    };
+    use std::collections::HashSet;
+
+    use zen_engine::servo;
+    use zen_state::BrowserState;
+
+    #[test]
+    fn security_indicator_does_not_claim_validated_https() {
+        assert_eq!(
+            connection_security("https://example.test"),
+            ConnectionSecurity::HttpsUnknown
+        );
+        assert_eq!(
+            connection_security("http://example.test"),
+            ConnectionSecurity::HttpInsecure
+        );
+        assert_eq!(
+            connection_security("about:blank"),
+            ConnectionSecurity::NonNetwork
+        );
+    }
+
+    #[test]
+    fn private_inheritance_and_unregistered_history_rules() {
+        let mut state = BrowserState::default();
+        let normal = state.new_tab("https://normal.test", false);
+        let private = state.new_tab("https://private.test", true);
+        assert!(!inherited_private(&state, normal, false));
+        assert!(inherited_private(&state, private, false));
+        assert!(inherited_private(&state, normal, true));
+        assert!(!history_is_private(&state, normal, false));
+        assert!(history_is_private(&state, private, false));
+        assert!(history_is_private(&state, zen_state::TabId::new(), false));
+        assert!(history_is_private(&state, normal, true));
+    }
 
     #[test]
     fn split_ratio_pair_preserves_sum_and_floor() {
@@ -4992,5 +6994,160 @@ mod tests {
         let clamped = shifted_split_ratios(&[0.25, 0.25], 0, 1, 1.0, 0.1);
         assert!((clamped[0] - 0.4).abs() < 0.0001);
         assert!((clamped[1] - 0.1).abs() < 0.0001);
+    }
+
+    #[test]
+    fn mouse_input_queue_is_bounded_and_preserves_click_order() {
+        let tab = zen_state::TabId::new();
+        let point = servo::WebViewPoint::Page(euclid::Point2D::new(0.0, 0.0));
+        let click = || {
+            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                servo::MouseButtonAction::Down,
+                servo::MouseButton::Primary,
+                point,
+            ))
+        };
+        let movement = || servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point));
+        let mut queue = PendingMouseInputs::new();
+        queue.push_back((tab, click()));
+        for _ in 0..MAX_PENDING_MOUSE_INPUTS {
+            push_bounded_mouse_input(&mut queue, tab, movement());
+        }
+        assert_eq!(queue.len(), MAX_PENDING_MOUSE_INPUTS);
+        assert!(matches!(
+            queue.front().map(|(_, event)| event),
+            Some(servo::InputEvent::MouseButton(_))
+        ));
+        push_bounded_mouse_input(&mut queue, tab, click());
+        let clicks = queue
+            .iter()
+            .filter(|(_, event)| matches!(event, servo::InputEvent::MouseButton(_)))
+            .count();
+        assert_eq!(clicks, 2);
+    }
+
+    #[test]
+    fn hibernation_policy_keeps_recent_live_background_tabs() {
+        let tabs: Vec<_> = (0..12).map(|_| zen_state::TabId::new()).collect();
+        let live = tabs.iter().copied().collect();
+        let visible = [tabs[0], tabs[3], tabs[4], tabs[5]].into_iter().collect();
+        let excluded = [tabs[1]].into_iter().collect();
+        let candidates = choose_hibernation_candidates(&tabs, &live, &visible, &excluded, 2);
+        assert_eq!(
+            candidates,
+            vec![tabs[6], tabs[7], tabs[8], tabs[9], tabs[10], tabs[11]]
+        );
+    }
+
+    #[test]
+    fn hibernation_policy_ignores_closed_or_suspended_tabs() {
+        let tabs: Vec<_> = (0..5).map(|_| zen_state::TabId::new()).collect();
+        let live = [tabs[0], tabs[1], tabs[3]].into_iter().collect();
+        let visible = HashSet::new();
+        let excluded = HashSet::new();
+        let candidates = choose_hibernation_candidates(&tabs, &live, &visible, &excluded, 1);
+        assert_eq!(candidates, vec![tabs[1], tabs[3]]);
+    }
+
+    #[test]
+    fn consecutive_mouse_movement_coalesces_without_crossing_clicks() {
+        let tab = zen_state::TabId::new();
+        let point = servo::WebViewPoint::Page(euclid::Point2D::new(0.0, 0.0));
+        let movement = || servo::InputEvent::MouseMove(servo::MouseMoveEvent::new(point));
+        let click = || {
+            servo::InputEvent::MouseButton(servo::MouseButtonEvent::new(
+                servo::MouseButtonAction::Down,
+                servo::MouseButton::Primary,
+                point,
+            ))
+        };
+        let mut queue = PendingMouseInputs::new();
+        queue.push_back((tab, movement()));
+        queue.push_back((tab, movement()));
+        queue.push_back((tab, click()));
+        queue.push_back((tab, movement()));
+        queue.push_back((tab, movement()));
+        let drained = drain_coalesced_mouse_inputs(&mut queue);
+        assert_eq!(drained.len(), 3);
+        assert!(matches!(&drained[0].1, servo::InputEvent::MouseMove(_)));
+        assert!(matches!(&drained[1].1, servo::InputEvent::MouseButton(_)));
+        assert!(matches!(&drained[2].1, servo::InputEvent::MouseMove(_)));
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn suspension_check_staleness_covers_toggle_activation_and_navigation() {
+        // Fresh check: same epoch, same URL, feature enabled.
+        assert!(!suspension_check_is_stale(
+            true,
+            7,
+            7,
+            Some("https://a.test"),
+            "https://a.test"
+        ));
+        // Opt-in turned off mid-check.
+        assert!(suspension_check_is_stale(
+            false,
+            7,
+            7,
+            Some("https://a.test"),
+            "https://a.test"
+        ));
+        // Tab activation/split/unsplit bumped the visibility epoch.
+        assert!(suspension_check_is_stale(
+            true,
+            8,
+            7,
+            Some("https://a.test"),
+            "https://a.test"
+        ));
+        // Navigation changed the URL.
+        assert!(suspension_check_is_stale(
+            true,
+            7,
+            7,
+            Some("https://b.test"),
+            "https://a.test"
+        ));
+        // Tab closed entirely.
+        assert!(suspension_check_is_stale(
+            true,
+            7,
+            7,
+            None,
+            "https://a.test"
+        ));
+    }
+
+    #[test]
+    fn glance_overlay_size_stays_inside_narrow_and_short_viewports() {
+        let (w, h) = glance_overlay_size(1280.0, 900.0);
+        assert_eq!((w, h), (900.0, 620.0));
+        let (w, h) = glance_overlay_size(360.0, 300.0);
+        assert!(w + 48.0 <= 360.0 + 1.0, "width {w} overflows 360 viewport");
+        assert!(
+            56.0 + h + 34.0 <= 300.0 + 1.0,
+            "height {h} overflows 300 viewport"
+        );
+        let (w, h) = glance_overlay_size(800.0, 600.0);
+        assert!(w <= 800.0 - 47.0 && 56.0 + h + 34.0 <= 600.0 + 1.0);
+    }
+
+    #[test]
+    fn find_bar_width_clamps_to_viewport() {
+        assert_eq!(find_bar_width(1280.0), 420.0);
+        assert_eq!(find_bar_width(300.0), 252.0);
+        assert_eq!(find_bar_width(200.0), 180.0);
+    }
+
+    #[test]
+    fn find_response_fencing_rejects_stale_generation_and_inactive_tab() {
+        let tab = zen_state::TabId::new();
+        let other = zen_state::TabId::new();
+        assert!(find_response_applies(7, 7, tab, Some(tab)));
+        assert!(!find_response_applies(6, 7, tab, Some(tab)));
+        assert!(!find_response_applies(7, 7, tab, Some(other)));
+        assert!(!find_response_applies(7, 7, tab, None));
+        assert!(!find_response_applies(0, u64::MAX, tab, Some(tab)));
     }
 }

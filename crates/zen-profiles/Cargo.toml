@@ -10,4 +10,6 @@ publish = false
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
+url.workspace = true
 zen-state = { path = "../zen-state" }

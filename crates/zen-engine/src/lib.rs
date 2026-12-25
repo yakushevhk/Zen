@@ -15,15 +15,35 @@ use image::RgbaImage;
 use servo::{
     AllowOrDenyRequest, CreateNewWebViewRequest, EmbedderControl, EventLoopWaker, InputEvent,
     JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest, Opts, PermissionRequest,
-    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewPoint,
+    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, UserContentManager,
+    UserScript, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
 use surfman::Error as SurfmanError;
 use url::Url;
 use zen_state::TabId;
 
-pub use rendering::{RenderBackend, ZenRenderingContext};
+pub use rendering::{RenderBackend, ZenRefreshDriver, ZenRenderingContext};
 pub use servo;
+
+/// Property name shared with the suspension inspector in zen-ui. Both names must stay in sync.
+pub const MUTATION_COUNTER_PROPERTY: &str = "__zenMutationEvents";
+
+/// Document-start tracker injected through Servo's supported `UserContentManager` API.
+/// It records `input`/`change` events per frame window so the hibernation check can
+/// tell observed mutation events apart from a static DOM snapshot. This is an in-page
+/// heuristic: it runs in the page realm, so a hostile or broken page can tamper with it,
+/// and programmatic `value` writes that fire no events are only covered by the separate
+/// snapshot comparison.
+pub const DIRTY_TRACKER_SCRIPT: &str = r#"(() => {
+  if (window.__zenDirtyTrackerInstalled) return;
+  window.__zenDirtyTrackerInstalled = true;
+  window.__zenMutationEvents = 0;
+  const record = () => {
+    window.__zenMutationEvents = (window.__zenMutationEvents || 0) + 1;
+  };
+  window.addEventListener('input', record, true);
+  window.addEventListener('change', record, true);
+})()"#;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -31,6 +51,9 @@ pub struct EngineConfig {
     pub temporary_storage: bool,
     pub multiprocess: bool,
     pub sandbox: bool,
+    /// Deliberate per-launch opt-in: allow remote (non-loopback) navigation even though
+    /// content processes are not sandboxed. Has no effect when `sandbox` is active.
+    pub allow_remote_unsandboxed: bool,
     pub devtools: bool,
     pub user_agent: Option<String>,
 }
@@ -42,6 +65,7 @@ impl Default for EngineConfig {
             temporary_storage: false,
             multiprocess: true,
             sandbox: false,
+            allow_remote_unsandboxed: false,
             devtools: false,
             user_agent: Some(format!("ZenRust/0.1 Servo/0.9 ({})", std::env::consts::OS)),
         }
@@ -107,6 +131,10 @@ pub enum EngineEvent {
         tab: TabId,
         url: String,
     },
+    NavigationBlocked {
+        tab: TabId,
+        url: String,
+    },
     ConsoleMessage {
         tab: TabId,
         level: String,
@@ -153,22 +181,92 @@ impl From<LoadStatus> for EngineLoadStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct RenderPerfStats {
+    pub frames: u64,
+    pub paint_us: u64,
+    pub readback_us: u64,
+    pub present_us: u64,
+    pub pixels: u64,
+    pub direct_bgra_frames: u64,
+}
+
+impl RenderPerfStats {
+    fn add(
+        &mut self,
+        paint: Duration,
+        readback: Duration,
+        present: Duration,
+        pixels: usize,
+        direct_bgra: bool,
+    ) {
+        self.frames += 1;
+        if direct_bgra {
+            self.direct_bgra_frames += 1;
+        }
+        self.paint_us += paint.as_micros() as u64;
+        self.readback_us += readback.as_micros() as u64;
+        self.present_us += present.as_micros() as u64;
+        self.pixels += pixels as u64;
+    }
+}
+
 #[derive(Default)]
 pub struct SharedEngineState {
     events: RefCell<VecDeque<EngineEvent>>,
     frames: RefCell<HashMap<TabId, RgbaImage>>,
     dirty_frames: RefCell<HashSet<TabId>>,
+    paint_requests: RefCell<HashSet<TabId>>,
     frame_timestamps: RefCell<HashMap<TabId, Vec<Instant>>>,
     backends: RefCell<HashMap<TabId, RenderBackend>>,
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
-    permission_requests: RefCell<HashMap<TabId, VecDeque<(String, PermissionRequest)>>>,
+    permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
+    render_perf: RefCell<RenderPerfStats>,
+    sandbox_active: std::cell::Cell<bool>,
+    allow_remote_unsandboxed: std::cell::Cell<bool>,
+}
+
+/// True when a URL must stay inside the fail-closed local posture: loopback or
+/// non-network schemes only. Remote http/https requires either an active sandbox or
+/// the explicit per-launch unsafe opt-in.
+pub fn is_loopback_or_local_scheme(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return true;
+    };
+    match parsed.scheme() {
+        "http" | "https" | "ws" | "wss" => parsed
+            .host()
+            .map(|host| match host {
+                url::Host::Ipv4(ip) => ip.is_loopback(),
+                url::Host::Ipv6(ip) => ip.is_loopback(),
+                url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+            })
+            .unwrap_or(false),
+        _ => true,
+    }
+}
+
+impl SharedEngineState {
+    fn navigation_permitted(&self, url: &str) -> bool {
+        self.sandbox_active.get()
+            || self.allow_remote_unsandboxed.get()
+            || is_loopback_or_local_scheme(url)
+    }
 }
 
 impl SharedEngineState {
     fn push(&self, event: EngineEvent) {
         self.events.borrow_mut().push_back(event);
+    }
+
+    fn request_paint(&self, tab: TabId) {
+        self.paint_requests.borrow_mut().insert(tab);
+    }
+
+    fn drain_paint_requests(&self) -> Vec<TabId> {
+        self.paint_requests.borrow_mut().drain().collect()
     }
 
     pub fn drain_events(&self) -> Vec<EngineEvent> {
@@ -184,6 +282,24 @@ impl SharedEngineState {
             return None;
         }
         self.frames.borrow().get(&tab).cloned()
+    }
+
+    pub fn drain_dirty_frames(&self) -> Vec<(TabId, RgbaImage)> {
+        let dirty: Vec<TabId> = self.dirty_frames.borrow_mut().drain().collect();
+        dirty
+            .into_iter()
+            .filter_map(|tab| {
+                self.frames
+                    .borrow()
+                    .get(&tab)
+                    .cloned()
+                    .map(|frame| (tab, frame))
+            })
+            .collect()
+    }
+
+    pub fn take_render_perf_stats(&self) -> RenderPerfStats {
+        std::mem::take(&mut *self.render_perf.borrow_mut())
     }
 
     pub fn take_frame_timestamps(&self, tab: TabId) -> Vec<Instant> {
@@ -234,11 +350,24 @@ impl SharedEngineState {
         consume
     }
 
-    pub fn take_permission_request(&self, tab: TabId) -> Option<(String, PermissionRequest)> {
-        self.permission_requests
-            .borrow_mut()
-            .get_mut(&tab)?
-            .pop_front()
+    pub fn take_permission_request(&self) -> Option<(TabId, String, String, PermissionRequest)> {
+        self.permission_requests.borrow_mut().pop_front()
+    }
+
+    pub fn deny_permission_requests_for_tab(&self, tab: TabId) {
+        let requests = std::mem::take(&mut *self.permission_requests.borrow_mut());
+        for (request_tab, feature, origin, request) in requests {
+            if request_tab == tab {
+                request.deny();
+            } else {
+                self.permission_requests.borrow_mut().push_back((
+                    request_tab,
+                    feature,
+                    origin,
+                    request,
+                ));
+            }
+        }
     }
 }
 
@@ -269,11 +398,109 @@ pub struct EngineTab {
     pub rendering_context: Rc<ZenRenderingContext>,
 }
 
+fn push_bounded<T>(items: &mut Vec<T>, item: T, capacity: usize) {
+    items.push(item);
+    if items.len() > capacity {
+        let excess = items.len() - capacity;
+        items.drain(..excess);
+    }
+}
+
+const MAX_FAVICON_DIMENSION: u32 = 512;
+const MAX_FAVICON_RGBA_BYTES: usize = 1024 * 1024;
+
+pub fn valid_favicon_rgba(width: u32, height: u32, rgba_len: usize) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_FAVICON_DIMENSION
+        && height <= MAX_FAVICON_DIMENSION
+        && rgba_len == width as usize * height as usize * 4
+        && rgba_len <= MAX_FAVICON_RGBA_BYTES
+}
+
+fn convert_favicon_rgba(
+    width: u32,
+    height: u32,
+    format: servo::PixelFormat,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let channels = match format {
+        servo::PixelFormat::RGBA8 | servo::PixelFormat::BGRA8 => 4,
+        servo::PixelFormat::RGB8 => 3,
+        servo::PixelFormat::K8 => 1,
+        servo::PixelFormat::KA8 => 2,
+    };
+    let expected = width as usize * height as usize * channels;
+    if data.len() != expected || expected > MAX_FAVICON_RGBA_BYTES {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    match format {
+        servo::PixelFormat::RGBA8 => rgba.extend_from_slice(data),
+        servo::PixelFormat::BGRA8 => {
+            for px in data.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        }
+        servo::PixelFormat::RGB8 => {
+            for px in data.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        servo::PixelFormat::K8 => {
+            for px in data {
+                rgba.extend_from_slice(&[*px, *px, *px, 255]);
+            }
+        }
+        servo::PixelFormat::KA8 => {
+            for px in data.as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        }
+    }
+    valid_favicon_rgba(width, height, rgba.len()).then_some(rgba)
+}
+
+pub fn origin_string(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = url.port_or_known_default()?;
+    Some(format!("{}://{host}:{port}", url.scheme()))
+}
+
+pub fn normalized_origin(url: &str) -> Option<String> {
+    Url::parse(url).ok().as_ref().and_then(origin_string)
+}
+
+fn servo_config_dir(config: &EngineConfig) -> Option<PathBuf> {
+    (!config.temporary_storage).then(|| config.config_dir.clone())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineMemoryStats {
+    pub tabs: usize,
+    pub frames: usize,
+    pub dirty_frames: usize,
+    pub paint_requests: usize,
+    pub frame_timestamp_entries: usize,
+    pub frame_timestamps: usize,
+    pub permission_requests: usize,
+    pub embedder_controls: usize,
+    pub backends: usize,
+    pub pending_new_views: usize,
+}
+
 pub struct EngineRuntime {
     servo: Servo,
     shared: Rc<SharedEngineState>,
     tabs: HashMap<TabId, EngineTab>,
     config: EngineConfig,
+    last_frame_start_count: usize,
+    user_content_manager: Rc<UserContentManager>,
 }
 
 impl EngineRuntime {
@@ -282,7 +509,7 @@ impl EngineRuntime {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let opts = Opts {
-            config_dir: Some(config.config_dir.clone()),
+            config_dir: servo_config_dir(&config),
             temporary_storage: config.temporary_storage,
             multiprocess: config.multiprocess,
             sandbox: config.sandbox,
@@ -312,11 +539,25 @@ impl EngineRuntime {
             .preferences(preferences)
             .event_loop_waker(Box::new(ZenEventLoopWaker::new(wake_sender)))
             .build();
+        let user_content_manager = Rc::new(UserContentManager::new(&servo));
+        user_content_manager.add_script(Rc::new(UserScript::new(
+            DIRTY_TRACKER_SCRIPT.to_string(),
+            None,
+        )));
         Ok(Self {
             servo,
-            shared: Rc::new(SharedEngineState::default()),
+            shared: {
+                let shared = SharedEngineState::default();
+                shared.sandbox_active.set(config.sandbox);
+                shared
+                    .allow_remote_unsandboxed
+                    .set(config.allow_remote_unsandboxed);
+                Rc::new(shared)
+            },
             tabs: HashMap::new(),
             config,
+            last_frame_start_count: ZenRefreshDriver::shared().frame_starts(),
+            user_content_manager,
         })
     }
 
@@ -331,6 +572,70 @@ impl EngineRuntime {
     pub fn spin(&mut self) {
         self.servo.spin_event_loop();
         self.process_pending_new_views();
+
+        let frame_start_count = ZenRefreshDriver::shared().frame_starts();
+        let frame_started = frame_start_count != self.last_frame_start_count;
+        self.last_frame_start_count = frame_start_count;
+
+        let mut paint_tabs = HashSet::new();
+        for tab in self.shared.drain_paint_requests() {
+            let animating = self
+                .tabs
+                .get(&tab)
+                .is_some_and(|tab| tab.webview.animating());
+            if animating && !frame_started {
+                self.shared.request_paint(tab);
+            } else {
+                paint_tabs.insert(tab);
+            }
+        }
+        if frame_started {
+            for (id, tab) in &self.tabs {
+                if tab.webview.animating() {
+                    paint_tabs.insert(*id);
+                }
+            }
+        }
+        for tab in paint_tabs {
+            self.paint_and_capture(tab);
+        }
+    }
+
+    fn paint_and_capture(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get(&id) else {
+            return;
+        };
+        let paint_start = Instant::now();
+        tab.webview.paint();
+        let paint_elapsed = paint_start.elapsed();
+        let size = tab.rendering_context.size();
+        let rect = servo::DeviceIntRect::new(
+            servo::DeviceIntPoint::new(0, 0),
+            servo::DeviceIntPoint::new(size.width as i32, size.height as i32),
+        );
+        let readback_start = Instant::now();
+        let image = tab.rendering_context.read_to_bgra_image(rect);
+        let readback_elapsed = readback_start.elapsed();
+        let pixels = image
+            .as_ref()
+            .map_or(0, |image| image.width() as usize * image.height() as usize);
+        if let Some(image) = image {
+            self.shared.frames.borrow_mut().insert(id, image);
+            self.shared.dirty_frames.borrow_mut().insert(id);
+        }
+        let present_start = Instant::now();
+        tab.rendering_context.present();
+        let present_elapsed = present_start.elapsed();
+        self.shared.render_perf.borrow_mut().add(
+            paint_elapsed,
+            readback_elapsed,
+            present_elapsed,
+            pixels,
+            tab.rendering_context.last_readback_direct_bgra(),
+        );
+        let mut timestamps = self.shared.frame_timestamps.borrow_mut();
+        let timestamps = timestamps.entry(id).or_default();
+        push_bounded(timestamps, Instant::now(), 256);
     }
 
     pub fn create_tab(
@@ -341,6 +646,17 @@ impl EngineRuntime {
         scale: f32,
     ) -> Result<()> {
         let url = Url::parse(url).with_context(|| format!("parsing URL {url}"))?;
+        if !self.shared.navigation_permitted(url.as_str()) {
+            log::warn!(
+                "fail-closed: denied initial load of {url} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: id,
+                url: url.to_string(),
+            });
+            let blank = Url::parse("about:blank").expect("about:blank parses");
+            return self.create_tab_url(id, blank, size, scale, None);
+        }
         self.create_tab_url(id, url, size, scale, None)
     }
 
@@ -370,6 +686,7 @@ impl EngineRuntime {
         };
         let webview = builder
             .delegate(delegate)
+            .user_content_manager(self.user_content_manager.clone())
             .hidpi_scale_factor(euclid::Scale::new(scale))
             .build();
         webview.resize(size);
@@ -386,11 +703,40 @@ impl EngineRuntime {
     }
 
     pub fn close_tab(&mut self, id: TabId) -> bool {
+        self.shared.deny_permission_requests_for_tab(id);
         self.shared.frames.borrow_mut().remove(&id);
+        self.shared.dirty_frames.borrow_mut().remove(&id);
+        self.shared.paint_requests.borrow_mut().remove(&id);
         self.shared.frame_timestamps.borrow_mut().remove(&id);
         self.shared.backends.borrow_mut().remove(&id);
         self.shared.embedder_controls.borrow_mut().remove(&id);
+        self.shared
+            .pending_new_views
+            .borrow_mut()
+            .retain(|(parent, _)| *parent != id);
+        self.shared.clear_glance_pending(id);
         self.tabs.remove(&id).is_some()
+    }
+
+    pub fn memory_stats(&self) -> EngineMemoryStats {
+        EngineMemoryStats {
+            tabs: self.tabs.len(),
+            frames: self.shared.frames.borrow().len(),
+            dirty_frames: self.shared.dirty_frames.borrow().len(),
+            paint_requests: self.shared.paint_requests.borrow().len(),
+            frame_timestamp_entries: self.shared.frame_timestamps.borrow().len(),
+            frame_timestamps: self
+                .shared
+                .frame_timestamps
+                .borrow()
+                .values()
+                .map(Vec::len)
+                .sum(),
+            permission_requests: self.shared.permission_requests.borrow().len(),
+            embedder_controls: self.shared.embedder_controls.borrow().len(),
+            backends: self.shared.backends.borrow().len(),
+            pending_new_views: self.shared.pending_new_views.borrow().len(),
+        }
     }
 
     pub fn tab(&self, id: TabId) -> Option<&EngineTab> {
@@ -402,6 +748,18 @@ impl EngineRuntime {
         let Some(tab) = self.tabs.get(&id) else {
             return Err(anyhow!("tab not found"));
         };
+        // Embedder-initiated loads do not pass through the constellation navigation
+        // hook, so the fail-closed policy must be enforced here as well.
+        if !self.shared.navigation_permitted(url.as_str()) {
+            log::warn!(
+                "fail-closed: denied embedder navigation to {url} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: id,
+                url: url.to_string(),
+            });
+            return Ok(());
+        }
         tab.webview.load(url);
         Ok(())
     }
@@ -544,14 +902,19 @@ impl EngineRuntime {
         let Ok(url) = Url::parse(url) else {
             return false;
         };
-        let Some(host) = url.host_str() else {
+        let servo_url = servo::ServoUrl::parse(url.as_str()).ok();
+        let Some(host) = servo_url
+            .as_ref()
+            .and_then(net_traits::pub_domains::registered_domain_name)
+            .map(|host| host.to_string())
+        else {
             return false;
         };
         let storage =
             servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session;
         self.servo
             .site_data_manager()
-            .clear_site_data(&[host], storage);
+            .clear_site_data(&[host.as_str()], storage);
         true
     }
 
@@ -630,32 +993,14 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn notify_favicon_changed(&self, webview: WebView) {
-        if let Some(favicon) = webview.favicon() {
-            let mut rgba = Vec::new();
-            let data = favicon.data();
-            match favicon.format {
-                servo::PixelFormat::RGBA8 => rgba.extend_from_slice(data),
-                servo::PixelFormat::BGRA8 => {
-                    for px in data.as_chunks::<4>().0 {
-                        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-                    }
-                }
-                servo::PixelFormat::RGB8 => {
-                    for px in data.as_chunks::<3>().0 {
-                        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                    }
-                }
-                servo::PixelFormat::K8 => {
-                    for px in data {
-                        rgba.extend_from_slice(&[*px, *px, *px, 255]);
-                    }
-                }
-                servo::PixelFormat::KA8 => {
-                    for px in data.as_chunks::<2>().0 {
-                        rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
-                    }
-                }
-            }
+        if let Some(favicon) = webview.favicon()
+            && let Some(rgba) = convert_favicon_rgba(
+                favicon.width,
+                favicon.height,
+                favicon.format,
+                favicon.data(),
+            )
+        {
             self.shared.push(EngineEvent::FaviconChanged {
                 tab: self.tab,
                 width: favicon.width,
@@ -665,24 +1010,8 @@ impl WebViewDelegate for ZenWebViewDelegate {
         }
     }
 
-    fn notify_new_frame_ready(&self, webview: WebView) {
-        webview.paint();
-        let size = webview.rendering_context().size();
-        let rect = servo::DeviceIntRect::new(
-            servo::DeviceIntPoint::new(0, 0),
-            servo::DeviceIntPoint::new(size.width as i32, size.height as i32),
-        );
-        if let Some(image) = webview.rendering_context().read_to_image(rect) {
-            self.shared.frames.borrow_mut().insert(self.tab, image);
-            self.shared.dirty_frames.borrow_mut().insert(self.tab);
-        }
-        webview.rendering_context().present();
-        self.shared
-            .frame_timestamps
-            .borrow_mut()
-            .entry(self.tab)
-            .or_default()
-            .push(Instant::now());
+    fn notify_new_frame_ready(&self, _webview: WebView) {
+        self.shared.request_paint(self.tab);
         self.shared.push(EngineEvent::FrameReady { tab: self.tab });
     }
 
@@ -714,6 +1043,15 @@ impl WebViewDelegate for ZenWebViewDelegate {
         });
         if privileged {
             navigation_request.deny();
+        } else if !self.shared.navigation_permitted(url.as_ref()) {
+            log::warn!(
+                "fail-closed: denied remote navigation to {url} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: self.tab,
+                url: url.to_string(),
+            });
+            navigation_request.deny();
         } else if self.shared.consume_glance_pending(self.tab) {
             self.shared.push(EngineEvent::GlanceRequested {
                 tab: self.tab,
@@ -732,14 +1070,19 @@ impl WebViewDelegate for ZenWebViewDelegate {
             .push((self.tab, request));
     }
 
-    fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
-        let feature = format!("{:?}", request.feature());
-        self.shared
-            .permission_requests
-            .borrow_mut()
-            .entry(self.tab)
-            .or_default()
-            .push_back((feature.clone(), request));
+    fn request_permission(&self, webview: WebView, request: PermissionRequest) {
+        let feature = format!("{:?}", request.feature()).to_lowercase();
+        let origin = webview
+            .url()
+            .as_ref()
+            .and_then(origin_string)
+            .unwrap_or_default();
+        self.shared.permission_requests.borrow_mut().push_back((
+            self.tab,
+            feature.clone(),
+            origin,
+            request,
+        ));
         self.shared.push(EngineEvent::PermissionRequested {
             tab: self.tab,
             feature,
@@ -807,10 +1150,81 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_is_secure_by_default() {
+    fn config_default_is_fail_closed_unsandboxed() {
+        // The default is honest, not "secure": multiprocess isolation without a sandbox,
+        // no remote navigation without an explicit opt-in. Servo's Linux sandbox is
+        // unstable upstream (see docs/SECURITY.md), so content is unsandboxed by default
+        // and the remote-navigation gate is what enforces the fail-closed posture.
         let config = EngineConfig::default();
         assert!(config.multiprocess);
         assert!(!config.sandbox);
         assert!(!config.temporary_storage);
+        assert!(!config.allow_remote_unsandboxed);
+    }
+
+    #[test]
+    fn loopback_gate_matches_only_loopback_and_local_schemes() {
+        assert!(is_loopback_or_local_scheme("http://127.0.0.1:8123/x"));
+        assert!(is_loopback_or_local_scheme("http://localhost/a"));
+        assert!(is_loopback_or_local_scheme("http://[::1]:9/"));
+        assert!(is_loopback_or_local_scheme("about:blank"));
+        assert!(is_loopback_or_local_scheme("data:text/html,hi"));
+        assert!(is_loopback_or_local_scheme("file:///tmp/x"));
+        assert!(!is_loopback_or_local_scheme("https://example.com"));
+        assert!(!is_loopback_or_local_scheme("http://192.168.1.1"));
+        assert!(!is_loopback_or_local_scheme("https://127.0.0.1.evil.test"));
+    }
+
+    #[test]
+    fn normalized_origins_include_scheme_host_and_port() {
+        assert_eq!(
+            normalized_origin("https://Example.COM/path"),
+            Some("https://example.com:443".into())
+        );
+        assert_eq!(
+            normalized_origin("http://example.com:8080/path"),
+            Some("http://example.com:8080".into())
+        );
+        assert_eq!(
+            normalized_origin("https://[2001:db8::1]/"),
+            Some("https://[2001:db8::1]:443".into())
+        );
+        assert_eq!(normalized_origin("file:///tmp/test"), None);
+    }
+
+    #[test]
+    fn temporary_storage_disables_engine_config_dir() {
+        let mut config = EngineConfig::default();
+        assert_eq!(servo_config_dir(&config), Some(config.config_dir.clone()));
+        config.temporary_storage = true;
+        assert_eq!(servo_config_dir(&config), None);
+    }
+
+    #[test]
+    fn bounded_timestamp_ring_evicts_oldest_and_keeps_newest() {
+        let mut values = Vec::new();
+        for value in 0..300 {
+            push_bounded(&mut values, value, 256);
+        }
+        assert_eq!(values.len(), 256);
+        assert_eq!(values.first(), Some(&44));
+        assert_eq!(values.last(), Some(&299));
+    }
+
+    #[test]
+    fn favicon_conversion_bounds_dimensions_bytes_and_formats() {
+        let rgb = convert_favicon_rgba(1, 1, servo::PixelFormat::RGB8, &[1, 2, 3]).unwrap();
+        assert_eq!(rgb, vec![1, 2, 3, 255]);
+        let bgra = convert_favicon_rgba(1, 1, servo::PixelFormat::BGRA8, &[3, 2, 1, 4]).unwrap();
+        assert_eq!(bgra, vec![1, 2, 3, 4]);
+        assert!(convert_favicon_rgba(1, 1, servo::PixelFormat::RGB8, &[1, 2]).is_none());
+        assert!(convert_favicon_rgba(513, 1, servo::PixelFormat::K8, &[0; 513]).is_none());
+        assert!(
+            convert_favicon_rgba(512, 512, servo::PixelFormat::RGBA8, &vec![0; 512 * 512 * 4])
+                .is_some()
+        );
+        assert!(
+            convert_favicon_rgba(512, 513, servo::PixelFormat::K8, &vec![0; 512 * 513]).is_none()
+        );
     }
 }

@@ -186,11 +186,74 @@ fn main() {
         engine.close_tab(other);
         engine.close_tab(tab);
     }
+    let mut render_rows = Vec::new();
+    for pane_count in [1_usize, 2, 4] {
+        let size = match pane_count {
+            1 => PhysicalSize::new(800, 600),
+            2 => PhysicalSize::new(400, 600),
+            _ => PhysicalSize::new(400, 300),
+        };
+        let tabs: Vec<TabId> = (0..pane_count).map(|_| TabId::new()).collect();
+        for tab in &tabs {
+            engine.create_tab(*tab, &url, size, 1.0).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut complete = 0_usize;
+        while Instant::now() < deadline && complete < tabs.len() {
+            engine.spin();
+            for event in shared.drain_events() {
+                if matches!(
+                    event,
+                    EngineEvent::LoadChanged { tab, status }
+                        if tabs.contains(&tab) && matches!(status, zen_engine::EngineLoadStatus::Complete)
+                ) {
+                    complete += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let warmup = Instant::now();
+        while warmup.elapsed() < Duration::from_millis(400) {
+            engine.spin();
+            let _ = shared.drain_events();
+            thread::sleep(Duration::from_millis(1));
+        }
+        let _ = shared.take_render_perf_stats();
+        let sample_start = Instant::now();
+        while sample_start.elapsed() < Duration::from_millis(1200) {
+            engine.spin();
+            let _ = shared.drain_events();
+            thread::sleep(Duration::from_millis(1));
+        }
+        let after = shared.take_render_perf_stats();
+        let frames = after.frames;
+        let pixels = after.pixels;
+        let paint_us = after.paint_us;
+        let readback_us = after.readback_us;
+        let present_us = after.present_us;
+        let direct_bgra_frames = after.direct_bgra_frames;
+        render_rows.push(serde_json::json!({
+            "visible_panes": pane_count,
+            "viewport_per_pane": [size.width, size.height],
+            "frames": frames,
+            "pixels": pixels,
+            "paint_us_per_frame": paint_us.checked_div(frames).unwrap_or(0),
+            "readback_us_per_frame": readback_us.checked_div(frames).unwrap_or(0),
+            "present_us_per_frame": present_us.checked_div(frames).unwrap_or(0),
+            "readback_us_per_megapixel": (readback_us * 1_000_000).checked_div(pixels).unwrap_or(0),
+            "direct_bgra_frames": direct_bgra_frames,
+            "note": "same total 800x600 CSS-pixel workload; GPUI atlas upload timing is outside Servo embedder instrumentation",
+        }));
+        for tab in tabs {
+            engine.close_tab(tab);
+        }
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "method": "Servo embedding-level measurements on one controlled loopback page; first_compositor_frame is not spec-compliant FCP; input latency includes the evaluation round trip used to observe it",
             "rows": rows,
+            "render_pipeline_rows": render_rows,
         }))
         .unwrap()
     );

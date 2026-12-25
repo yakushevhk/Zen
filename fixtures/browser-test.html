@@ -5,11 +5,11 @@ window.addEventListener('DOMContentLoaded',()=>{document.body.dataset.js='yes';d
 function fillForm(){document.getElementById('output').textContent='Form submitted: '+document.getElementById('name').value;return false}
 </script></head>
 <body><h1>Zen controlled fixture</h1><p id="js-status">JS pending</p>
-<p><a id="second-link" href="/second.html">Open second fixture page</a> <a href="https://example.com/">External example</a> <a href="/download.txt" download>Download text</a></p>
+<p><a id="second-link" href="/second.html">Open second fixture page</a> <a id="popup-link" href="/second.html" target="_blank" rel="noopener">Open popup fixture</a> <a id="redirect-link" href="/redirect.html">Redirect fixture</a> <a href="https://example.com/">External example</a> <a href="/download.txt" download>Download text</a></p>
 <form onsubmit="return fillForm()"><input id="name" value="typed"><button>Submit form</button></form><div id="output"></div>
 <input type="color" value="#3366aa"><input type="file"><select><option>First option</option><option>Second option</option></select>
 <button onclick="alert('alert from fixture')">Alert</button><button onclick="confirm('confirm from fixture')">Confirm</button><button onclick="prompt('prompt from fixture','default')">Prompt</button>
 <button onclick="navigator.geolocation?.getCurrentPosition(()=>{},()=>{})">Geolocation</button><button onclick="Notification?.requestPermission().then(p=>{if(p==='granted')new Notification('Zen notification fixture',{body:'notification body'})})">Notifications</button><button onclick="document.documentElement.requestFullscreen?.()">Fullscreen</button>
 <div class="box"><div class="tall">scrollable content<br>line</div></div>
-<video controls width="280" src="/video.mp4"></video>
+<video controls loop width="280" src="/video.mp4"></video>
 <div style="height:1600px">benchmark scroll tail</div><script>document.body.dataset.inline='yes';requestAnimationFrame(()=>requestAnimationFrame(()=>{fetch('/fcp?ms='+encodeURIComponent(performance.now())).catch(()=>{})}))</script></body></html>

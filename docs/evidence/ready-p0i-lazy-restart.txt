@@ -1,0 +1,12 @@
+P0-I lazy restart evidence (release binary, 20-tab saved mixed session)
+The saved source session had 20 tabs: 1 loaded/active, 8 background, 11 suspended. The stale running marker was removed only to simulate a clean restart; session data itself was copied unchanged.
+
+initial_processes 2
+initial_content_processes 1
+initial_rss_kib 459304
+after_click_processes 3
+after_click_content_processes 2
+after_click_rss_kib 692524
+session_lifecycle_counts {'suspended': 18, 'loaded': 1, 'background': 1}
+
+Interpretation: normal restart created only the active webview (1 content process). Clicking one sleeping row created exactly one additional webview/content process; the previous active tab became background and the clicked tab loaded. This is lazy reload, not true session restoration.

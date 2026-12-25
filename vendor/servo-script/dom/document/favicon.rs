@@ -191,8 +191,11 @@ impl Document {
                         send_rasterized_favicon_to_embedder(&raster_image);
                     },
                     RasterizationResult::PendingRasterization => {
-                        // The rasterization callback will end up calling "process_favicon_image" again,
-                        // but this time with a raster image.
+                        window.note_pending_favicon_rasterization(
+                            vector_image.id,
+                            size,
+                            is_fallback,
+                        );
                         image_cache.add_rasterization_complete_listener(
                             window.pipeline_id(),
                             vector_image.id,

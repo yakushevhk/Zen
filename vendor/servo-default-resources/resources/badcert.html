@@ -1,0 +1,22 @@
+<html>
+<head>
+<title>Certificate error</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:48px;line-height:1.5;color:#241f1f;background:#fff8f6}
+main{max-width:720px}.warning{border-left:4px solid #b3261e;padding:16px 20px;background:#fce8e6}
+h1{font-size:24px;margin:0 0 8px}button{padding:8px 12px}details{margin-top:24px;font-family:monospace;word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+<div class="warning">
+<h1>Warning: certificate verification failed</h1>
+<p><strong>The connection is not trusted.</strong> Zen did not load the requested content because the certificate could not be validated.</p>
+</div>
+<p>${reason}</p>
+<button id="leave" onclick="history.back()">Go back (recommended)</button>
+<p>No certificate override is offered by this experimental build.</p>
+<details><summary>Certificate bytes</summary><div id="bytes">${bytes}</div></details>
+</main>
+</body>
+</html>

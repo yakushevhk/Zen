@@ -79,6 +79,42 @@ Baseline was measured before hidden tabs were marked invisible and reduced to 1�
 
 Raw baseline: `docs/evidence/benchmark-results-baseline-pre-visibility.json`.
 
+## P0-I hibernation and render-pipeline checkpoint
+
+Hibernation measurements used the release build on the same Xvfb display, controlled loopback fixture, fresh synthetic profile per run and 3 runs per row. RSS/PSS, file descriptors, threads and CPU are process-tree totals. CPU is again percent of one core. The hibernated policy kept at most eight non-visible live background tabs plus the visible tab, so sizes above eight settle at nine content processes; the live control disables hibernation and keeps all 50 content processes alive. Since the P0 correctness review, automatic hibernation is an explicit user opt-in (default off); these rows were measured with the policy enabled and are labeled "opt-in", while the genuinely-live rows remain a separate non-hibernating baseline. The gate does not change policy mechanics once enabled, so the measurements remain representative of the opted-in policy. The controlled fixture is mostly idle after load, so CPU is a real measurement of this fixture but not a claim about animated/ad-heavy public pages.
+
+| Tabs / mode | RSS p50 | PSS p50 | processes | FDs | threads | idle CPU p50 | settle time p50/p95 | restore latency p50/p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 hibernated | 455.2 MiB | 389.1 MiB | 2 | 157 | 119 | 0.33% | 3.053s / 3.054s | n/a |
+| 5 hibernated | 1101.6 MiB | 641.5 MiB | 6 | 389 | 359 | 0.33% | 3.569s / 3.570s | n/a |
+| 20 mixed: 9 live + 11 suspended | 1809.9 MiB | 950.7 MiB | 10 | 623 | 599 | 0.00% | 5.101s / 5.515s | 75ms / 91ms |
+| 50 mixed: 9 live + 41 suspended | 2009.2 MiB | 1151.8 MiB | 10 | 634 | 599 | 0.65% | 7.278s / 8.384s | 78ms / 97ms |
+| 50 genuinely live control | 8305.5 MiB | 3344.0 MiB | 51 | 3001 | 3059 | 0.32% | 4.180s / 4.686s | n/a |
+| 100 mixed: 9 live + 91 suspended | 2379.4 MiB | 1520.9 MiB | 10 | 683 | 599 | 0.00% | 20.650s / 114.658s | 74ms / 88ms |
+
+At 50 tabs the mixed inactive workload used 75.8% less RSS and 65.6% less PSS than the same-fixture genuinely-live control, with 78.9% fewer FDs and 80.4% fewer threads. Against the earlier redesigned 8132.3 MiB 50-tab RSS checkpoint the reduction is 75.3%, exceeding the 30% target. Memory slope in the genuinely-live 1→5 tab region was about 161.6 MiB RSS per additional tab; in the 50→100 open-then-hibernate region it was about 7.4 MiB RSS per additional tab. The nonzero suspended-tab slope is measured and not presented as ideal; its exact breakdown is not yet proven. It is consistent with allocator/driver/GPU memory retained after the larger initial live-tab peak plus browser metadata, because this benchmark intentionally creates every tab live before hibernating it. Restored-session lazy tabs avoid that initial live peak entirely; one release-mode 20-tab restart evidence run started only the active webview at 448.5 MiB RSS and grew to 676.3 MiB after clicking one sleeping tab (`docs/evidence/ready-p0i-lazy-restart.txt`). This is a single qualitative evidence run, not a 3-run benchmark row. The tradeoff is real: suspended tabs are reloaded rather than truly session-restored, initial creation still peaks at the requested live-tab count before hibernation settles, and closing/restoring many Servo webviews makes the 100-tab settle time much worse than the steady-state memory result (first cold run accounted for the 114.658s p95). Restore latency is click-to-`LoadStatus::Complete` on the loopback fixture, not click-to-first-paint.
+
+Release render-pipeline instrumentation measured the same total 800×600 CSS-pixel workload at 1, 2 and 4 visible panes. Every frame used the direct-BGRA readback path on this Linux desktop-GL/llvmpipe configuration. "Direct" means the embedder requested BGRA and avoided Zen's extra CPU byte swap; the GL driver may still convert internally, so this is not a driver-zero-copy claim. `paint` and readback remain real CPU costs; `present` is small. GPUI atlas upload time is outside the Servo-embedder instrumentation and no zero-copy claim is made.
+
+| Visible panes | viewport per pane | frames | paint/frame | readback/frame | present/frame | readback per Mpx | direct BGRA frames |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 800×600 | 36 | 3766µs | 1601µs | 17µs | 3336µs | 36/36 |
+| 2 | 400×600 | 70 | 1884µs | 534µs | 13µs | 2226µs | 70/70 |
+| 4 | 400×300 | 140 | 2246µs | 515µs | 11µs | 4295µs | 140/140 |
+
+Same-viewport scroll CPU compared this branch with the checksum-verified `v0.2.0-experimental` control binary (`05473c455d2ac1711b71270b16e8e68c90f2a58ce529be7203062e5094e3897a`). Both viewports measured exactly 800×600 CSS pixels in every run. The harness waited for process-count settling, a six-second state-save cooldown and measured pre-scroll CPU at 0.0% before injecting 20 wheel-down and 20 wheel-up events. CPU remains noisy on this 8-core llvmpipe VM, so p95 is reported rather than hidden.
+
+| Tabs | control scroll CPU p50/p95 | current scroll CPU p50/p95 | current-content processes | p50 delta |
+|---:|---:|---:|---:|---:|
+| 1 | 35.48% / 37.08% | 34.82% / 48.60% | 1 | -0.66pp |
+| 5 | 33.82% / 34.46% | 40.09% / 50.91% | 5 | +6.27pp |
+| 20 | 38.66% / 41.38% | 41.76% / 46.39% | 9 live + 11 suspended | +3.10pp |
+| 50 | 37.12% / 43.72% | 39.40% / 41.42% | 9 live + 41 suspended | +2.28pp |
+
+The honest result is not a clean victory: median scroll CPU is 2.28–6.27 percentage points above the v0.2 control at 5/20/50 tabs, although it is slightly lower at 1 tab and the 50-tab p95 is lower than control. Run-to-run variance is substantial (for example the 1-tab current p95 is one 48.60% outlier while the other two runs were 34.80–34.82%), so these deltas should be treated as a small remaining regression risk rather than proof of a systematic 6% cost. No same-viewport evidence supports the older large regression magnitude, but the small median deltas remain open. A supplementary 5-tab A/B probe compared the same P0-I binary against a temporary forced-RGBA-readback build: direct BGRA's median was 33.05% versus 36.79% for forced RGBA, with overlapping noisy runs (`docs/evidence/ready-p0i-bgra-ab-scroll-probe.json`). That probe supports keeping direct BGRA but is not strong enough to explain the remaining v0.2-control delta.
+
+Raw results: `docs/evidence/ready-p0i-hibernation-benchmark.json`, `docs/evidence/ready-p0i-engine-render-pipeline.json` and `docs/evidence/ready-p0i-same-viewport-scroll.json`.
+
 ## Interpretation and limits
 
 - Visible-window startup strongly favors this project because its chrome appears before the engine has painted a page. Use render-beacon rows for a more meaningful comparison, while remembering they are still not spec FCP.
@@ -94,4 +130,8 @@ cargo build --release -p zen-browser
 DISPLAY=:0 python3 scripts/benchmark.py --runs 3 --output docs/evidence/benchmark-results.json
 DISPLAY=:0 cargo run -p zen-tests --bin engine-bench > docs/evidence/engine-bench-results.json
 python3 scripts/render-benchmark-report.py docs/evidence/benchmark-results.json docs/evidence/engine-bench-results.json
+python3 scripts/bench_hibernation.py --binary target/release/zen --sizes 1,5,20,50,100 --runs 3 --output docs/evidence/ready-p0i-hibernation-benchmark.json
+python3 scripts/bench_scroll_same_viewport.py --control /tmp/zen-control-549b/zen-rust-linux-x86_64/zen --sizes 1,5,20,50 --runs 3 --output docs/evidence/ready-p0i-same-viewport-scroll.json
 ```
+
+The scroll control path is the locally extracted, checksum-verified `v0.2.0-experimental` binary; it is not committed because the binary is large. The raw JSON records both binary SHA-256 values.

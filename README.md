@@ -8,7 +8,7 @@ The Linux/X11 build is runnable and has been manually exercised against controll
 
 ## Build (Linux)
 
-System packages used on the verified Debian/Ubuntu-like VM include a Rust 1.100 toolchain, clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite, and GStreamer development packages. Servo's exact upstream requirements change; consult <https://book.servo.org/building.html> when bootstrapping another machine.
+System packages used on the verified Debian/Ubuntu-like VM include a Rust 1.100 toolchain, clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite, and GStreamer development packages. Runtime text rendering uses the host fontconfig/system fonts; the verified VM uses the legally redistributable Noto core, CJK, UI and color-emoji packages (SIL Open Font License 1.1) rather than bundling font binaries. Servo's exact upstream requirements change; consult <https://book.servo.org/building.html> when bootstrapping another machine.
 
 ```sh
 cargo build -p zen-browser
@@ -96,4 +96,4 @@ The artifact is a Linux x86_64 executable built/tested on the local Debian/Ubunt
 
 ## License
 
-Project code is MPL-2.0. Servo is MPL-2.0. The repository vendors `servo-script` solely to apply a narrowly scoped embedder-control focus/blur fix; the patch and provenance are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). GPUI, Ely components and all other dependencies retain their own licenses; see the inventory above. Upstream Zen Browser is Firefox-based MPL-2.0, but no closed upstream assets or proprietary identity are copied here.
+Project code is MPL-2.0. Servo is MPL-2.0. The repository vendors `servo-script` for narrowly scoped embedder-control focus/blur and vector-favicon completion fixes, `servo-fonts` for a narrowly scoped Linux CJK punctuation fallback fix, and `servo-storage` for persistent normal client storage plus memory-only temporary client storage; the patches and provenance are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). GPUI, Ely components and all other dependencies retain their own licenses; see the inventory above. Upstream Zen Browser is Firefox-based MPL-2.0, but no closed upstream assets or proprietary identity are copied here.

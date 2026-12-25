@@ -1,0 +1,1300 @@
+{
+  "schema_version": 1,
+  "baseline_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+  "branch": "ready/browser-readiness",
+  "status_definitions": [
+    "VERIFIED",
+    "PARTIAL",
+    "BLOCKED",
+    "NOT-STARTED"
+  ],
+  "items": [
+    {
+      "id": "P0-A1",
+      "feature": "Closed-tab stack bound/eviction order",
+      "area": "state",
+      "status": "VERIFIED",
+      "current_result": "51-closure regression reproduced newest loss at baseline; fixed oldest eviction and latest reopen.",
+      "target": "No closed-tab data loss within 50-entry bound.",
+      "acceptance": "close 51 tabs, reopen newest, oldest evicted",
+      "code_paths": [
+        "crates/zen-state/src/lib.rs:326"
+      ],
+      "tests": [
+        "zen-state::tests::closed_tabs_evict_oldest_and_reopen_newest"
+      ],
+      "evidence": [
+        "cargo test -p zen-state --lib"
+      ],
+      "verified_sha": "2e61908",
+      "external_constraints": "",
+      "next_step": "include in checkpoint commit"
+    },
+    {
+      "id": "P0-A2",
+      "feature": "History bound/eviction, privacy and canonical dedup",
+      "area": "state",
+      "status": "VERIFIED",
+      "current_result": "20,001-entry regression reproduced newest loss at baseline; fixed oldest eviction, private exclusion, empty-title fallback and canonical URL dedup.",
+      "target": "Latest non-private history retained within 20,000-entry bound.",
+      "acceptance": "20,001 entries keep newest; private entries absent; duplicate canonical URLs dedup",
+      "code_paths": [
+        "crates/zen-state/src/lib.rs:544"
+      ],
+      "tests": [
+        "zen-state::tests::history_evicts_oldest_and_keeps_latest",
+        "zen-state::tests::canonical_history_dedup_keeps_latest_position_and_title",
+        "zen-state::tests::private_history_is_not_recorded"
+      ],
+      "evidence": [
+        "cargo test -p zen-state --lib"
+      ],
+      "verified_sha": "2e61908",
+      "external_constraints": "",
+      "next_step": "include in checkpoint commit"
+    },
+    {
+      "id": "P0-A3",
+      "feature": "Split references and ratio validation/migration",
+      "area": "state",
+      "status": "VERIFIED",
+      "current_result": "split_tabs now rejects duplicate/unknown/cross-workspace IDs; ratios must be finite positive and normalize to sum 1; close removes per-pane ratios; migration normalizes malformed persisted state.",
+      "target": "No stale split references or invalid ratios after close/move/reopen/migration.",
+      "acceptance": "invalid IDs rejected; malformed persisted state normalized; deterministic 500-step invariant sequence passes",
+      "code_paths": [
+        "crates/zen-state/src/lib.rs:326",
+        "crates/zen-state/src/lib.rs:488",
+        "crates/zen-state/src/lib.rs:511",
+        "crates/zen-state/src/lib.rs:614",
+        "crates/zen-profiles/src/lib.rs:86"
+      ],
+      "tests": [
+        "zen-state::tests::split_rejects_duplicate_unknown_or_cross_workspace_tabs",
+        "zen-state::tests::split_ratios_are_positive_and_normalized",
+        "zen-state::tests::normalize_repairs_unknown_ids_private_history_and_split_ratios",
+        "zen-state::tests::deterministic_close_move_reopen_unsplit_regression_sequence",
+        "zen-profiles::tests::load_session_normalizes_migrated_state"
+      ],
+      "evidence": [
+        "cargo test -p zen-state --lib",
+        "cargo test -p zen-profiles --lib"
+      ],
+      "verified_sha": "2e61908",
+      "external_constraints": "",
+      "next_step": "include in checkpoint commit"
+    },
+    {
+      "id": "P0-B",
+      "feature": "Multi-window profile ownership/session restore correctness",
+      "area": "p0",
+      "status": "VERIFIED",
+      "current_result": "Baseline reproduced two normal processes writing the same session.json and losing the first URL. Normal windows now use atomic owner locks: primary owns the default profile root; additional windows get stable independent instances/window-N roots with independent Servo config/session state. Stale crashed locks are reclaimed by dead PID. Session writes use unique temporary names, file sync, atomic rename and directory sync. Opening a URL appends/selects a tab instead of clearing restored tabs; restore-off clears tabs/closed/split references. Crash recovery shows Restore session/Start fresh choices. Ctrl+Shift+W closes the window rather than spawning another window.",
+      "target": "No shared-profile corruption or lost tabs/settings across normal multi-window use; explicit independent window state where engine/process architecture prevents shared ownership.",
+      "acceptance": "two simultaneous windows keep separate sessions; crash/stale lock relaunch reuses correct owner; clean quit removes markers/locks; URL open retains restored tabs; crash overlay restore/start-fresh verified visually",
+      "code_paths": [
+        "crates/zen-profiles/src/lib.rs:52",
+        "crates/zen-profiles/src/lib.rs:330",
+        "crates/zen-browser/src/main.rs:44",
+        "crates/zen-browser/src/main.rs:127",
+        "crates/zen-ui/src/lib.rs:3481",
+        "crates/zen-ui/src/lib.rs:5043"
+      ],
+      "tests": [
+        "zen-profiles::tests::owned_profile_windows_use_independent_session_roots",
+        "zen-profiles::tests::stale_owner_lock_is_reclaimed",
+        "zen-profiles::tests::concurrent_atomic_session_writes_leave_valid_json",
+        "zen-browser::tests::opening_url_retains_restored_tabs",
+        "zen-browser::tests::opening_existing_url_selects_existing_tab",
+        "zen-browser::tests::disabled_restore_clears_tab_runtime_state",
+        "manual GUI: /tmp/zen-p0b-fixed two-process/session/crash/start-fresh run"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0b-crash-recovery.png",
+        "docs/evidence/ready-p0b-start-fresh.png",
+        "cargo test -p zen-profiles --lib: 6 passed",
+        "cargo test -p zen-browser --bin zen: 3 passed",
+        "cargo clippy targeted: 0"
+      ],
+      "verified_sha": "6323ab6",
+      "external_constraints": "Windows are explicitly independent because separate Servo runtimes cannot safely share one process/global config; there is no cross-window live synchronization.",
+      "next_step": "verified in checkpoint 6323ab6"
+    },
+    {
+      "id": "P0-C",
+      "feature": "Private inheritance and import/export privacy validation",
+      "area": "p0",
+      "status": "VERIFIED",
+      "current_result": "Popup child views inherit parent/window privacy; unregistered Glance/ephemeral views do not write shell history; late TitleChanged completes canonical history titles. Private windows force private metadata for all new tabs. Closing regular/Glance views removes frames, favicons, navigation history, pane sizes, embedder controls, pending mouse inputs, split selection and workspace memory. Private profiles use random owner-only 0700 directories and stale dead-PID directories are reclaimed. Normal session save defensively strips private tabs. Export filters private/unsafe entries and sanitizes settings; import is size/count capped, URL/text/timestamp/settings sanitized, deduplicated through state normalization, has an explicit preview API, and never overwrites settings unless explicitly requested. Servo temporary-storage mode now receives no config_dir and vendored servo-storage uses memory-only client storage, so cookies/web/client storage are memory-only for private browsing.",
+      "target": "Private browsing and import/export must not leak private data, write predictable/shared state, silently overwrite settings, or accept unsafe arbitrary payloads.",
+      "acceptance": "private popup inherits private context; private history absent; normal session/export exclude private entries; malicious javascript/private/oversized imports rejected or filtered; private integration test writes zero files; killed private process leaves zero files; clean exit removes root",
+      "code_paths": [
+        "crates/zen-ui/src/lib.rs:105",
+        "crates/zen-ui/src/lib.rs:109",
+        "crates/zen-ui/src/lib.rs:601",
+        "crates/zen-ui/src/lib.rs:625",
+        "crates/zen-ui/src/lib.rs:741",
+        "crates/zen-ui/src/lib.rs:749",
+        "crates/zen-state/src/lib.rs:585",
+        "crates/zen-profiles/src/lib.rs:95",
+        "crates/zen-profiles/src/lib.rs:190",
+        "crates/zen-profiles/src/lib.rs:227",
+        "crates/zen-profiles/src/lib.rs:313",
+        "crates/zen-profiles/src/lib.rs:411",
+        "crates/zen-engine/src/lib.rs:272",
+        "vendor/servo-storage/client_storage.rs:676"
+      ],
+      "tests": [
+        "zen-ui::tests::private_inheritance_and_unregistered_history_rules",
+        "zen-state::tests::history_title_can_be_completed_later",
+        "zen-profiles::tests::private_profile_directories_are_unique_and_owner_only",
+        "zen-profiles::tests::stale_private_profile_directory_is_reclaimed",
+        "zen-profiles::tests::saved_session_filters_private_tabs_defensively",
+        "zen-profiles::tests::export_filters_private_and_unsafe_entries",
+        "zen-profiles::tests::import_sanitizes_entries_and_preserves_settings_by_default",
+        "zen-profiles::tests::explicit_settings_import_is_sanitized",
+        "zen-profiles::tests::oversized_import_is_rejected_before_reading",
+        "zen-profiles::tests::import_preview_reports_valid_counts_without_mutating_state",
+        "zen-engine::tests::temporary_storage_disables_engine_config_dir",
+        "zen-tests::tests::servo_private_storage_is_isolated_from_persistent_profile (ignored GUI/GL integration run)",
+        "manual GUI: private target=_blank popup inheritance run",
+        "manual crash check: kill -9 private browser left zero files in private profile root"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0c-private-popup.png",
+        "cargo test --workspace --lib: pass",
+        "cargo clippy --workspace --all-targets -- -D warnings: pass",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_private_storage_is_isolated_from_persistent_profile -- --ignored --exact --nocapture: pass in 4.51s",
+        "manual kill -9 private profile file count: 0"
+      ],
+      "verified_sha": "4db9ef3",
+      "external_constraints": "Servo 0.9 does not itself provide a fully sandboxed private profile; this is process-local memory-only storage plus owner-only temporary shell state. The vendored servo-storage correction is narrow and MPL-2.0 documented. Import UI/file picker is not implemented yet; validation and preview APIs are verified at profile layer.",
+      "next_step": "verified in checkpoint 4db9ef3; wire preview/confirmation UI in P0-E"
+    },
+    {
+      "id": "P0-D",
+      "feature": "TLS indicator, sandbox posture and permission origin binding",
+      "area": "p0",
+      "status": "PARTIAL",
+      "current_result": "HTTPS no longer receives a green lock merely from the URL scheme; HTTPS is neutral/unknown and HTTP is visibly insecure. A real self-signed loopback TLS failure now renders an explicit vendored Servo warning without a certificate-override button. Permission prompts are bound to the originating tab/top-level normalized origin including port, stale responses after navigation/tab close are denied, unknown origins are denied, and persisted overrides are origin+feature scoped. Sandbox opt-in instability was reproduced and the warning now states the exact failure and password/payment prohibition. Fail-closed milestone: remote navigation denied by default (loopback/local only) in both constellation hook and embedder paths; per-launch ZEN_UNSAFE_ALLOW_REMOTE=1 opt-in; contradictory sandbox flags refuse engine startup; persistent chrome warning strip; sandbox empirically proven unavailable (seccomp installs, rendering never completes).",
+      "target": "Honest security UX: no unvalidated green lock; failed TLS is obviously unsafe; permission grants cannot cross unrelated active tabs, ports, stale navigations, private persistence, or unvalidated request origins; secure sandbox default only if proven.",
+      "acceptance": "legitimate HTTPS neutral, HTTP warning, self-signed TLS warning/no bypass; two ports remain isolated; stale permission after navigation is denied; private permissions do not persist; sandbox either proven stable or clearly experimental",
+      "code_paths": [
+        "crates/zen-engine/src/lib.rs:165",
+        "crates/zen-engine/src/lib.rs:296",
+        "crates/zen-engine/src/lib.rs:418",
+        "crates/zen-engine/src/lib.rs:768",
+        "crates/zen-ui/src/lib.rs:108",
+        "crates/zen-ui/src/lib.rs:521",
+        "crates/zen-ui/src/lib.rs:3496",
+        "crates/zen-ui/src/lib.rs:4707",
+        "crates/zen-state/src/lib.rs:704",
+        "crates/zen-state/src/lib.rs:804",
+        "crates/zen-profiles/src/lib.rs:490",
+        "vendor/servo-default-resources/resources/badcert.html:13"
+      ],
+      "tests": [
+        "zen-engine::tests::normalized_origins_include_scheme_host_and_port",
+        "zen-engine::tests::temporary_storage_disables_engine_config_dir",
+        "zen-state::tests::permission_origin_override_beats_global_default",
+        "zen-ui::tests::security_indicator_does_not_claim_validated_https",
+        "GUI two-port permission regression",
+        "GUI stale-permission navigation regression",
+        "GUI legitimate HTTPS/self-signed loopback/HTTP fixtures",
+        "zen-engine::tests::loopback_gate_matches_only_loopback_and_local_schemes",
+        "GUI evidence docs/evidence/ready-p0fc-*.png"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0d-https-neutral.png",
+        "docs/evidence/ready-p0d-tls-warning.png",
+        "docs/evidence/ready-p0d-permission-origin.png",
+        "docs/evidence/ready-p0d-permission-port.png",
+        "docs/evidence/ready-p0d-permission-stale.png",
+        "cargo test --workspace --lib",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "ZEN_ENABLE_SANDBOX=1 controlled fixture log: MemoryProfiler UnregisterReporter panic and missing sandboxed-process wait()"
+      ],
+      "verified_sha": "4229da4",
+      "external_constraints": "Servo 0.9 WebView/LoadStatus does not expose validated connection/certificate state; TLS failures are reported only as a loaded error page. servo::PermissionRequest exposes feature but not requesting frame/origin, so only the current top-level WebView origin can be captured. Servo Linux sandbox remains unstable in this environment.",
+      "next_step": "P0-E; for P0-D remaining work, implement truthful iframe-origin behavior only if a maintainable Servo API/patch can expose the requesting origin, otherwise keep the explicit partial limitation and deny ambiguous origins."
+    },
+    {
+      "id": "P0-E",
+      "feature": "Destructive clear/import/export confirmation and truthful results",
+      "area": "p0",
+      "status": "PARTIAL",
+      "current_result": "Destructive clear/reset actions no longer execute directly. Clear all data opens an explicit modal with history/bookmark/permission/site-data scope checkboxes and history time range; cancel is a verified no-op. Confirming with bookmarks unselected left the bookmark while clearing history and permission state in the real GUI synthetic profile. Export/import now use native GPUI xdg-desktop-portal file chooser requests rather than fixed/arbitrary paths, imports require a preview confirmation, settings are opt-in/sanitized, and duplicate/invalid/private entries remain filtered. Engine deletion is truthfully reported as requested because Servo exposes no completion callback.",
+      "target": "No destructive action without explicit confirmation/cancel; correct scopes/time ranges; bookmarks only when selected; truthful deletion results; native safe export destination; import preview/dedup/no silent settings overwrite.",
+      "acceptance": "GUI cancel no-op and scoped clear verified; import validation unit tests pass; native portal export/import must be evidenced on a host with xdg-desktop-portal/session bus before VERIFIED.",
+      "code_paths": [
+        "crates/zen-ui/src/lib.rs:165",
+        "crates/zen-ui/src/lib.rs:3608",
+        "crates/zen-ui/src/lib.rs:3635",
+        "crates/zen-ui/src/lib.rs:3671",
+        "crates/zen-ui/src/lib.rs:3697",
+        "crates/zen-ui/src/lib.rs:3926",
+        "crates/zen-ui/src/lib.rs:4125",
+        "crates/zen-ui/src/lib.rs:5251",
+        "crates/zen-state/src/lib.rs:498",
+        "crates/zen-engine/src/lib.rs:576",
+        "crates/zen-profiles/src/lib.rs:223",
+        "crates/zen-profiles/src/lib.rs:309"
+      ],
+      "tests": [
+        "zen-state::tests::scoped_history_clearing_preserves_unselected_range",
+        "zen-profiles::tests::import_sanitizes_entries_and_preserves_settings_by_default",
+        "zen-profiles::tests::explicit_settings_import_is_sanitized",
+        "zen-profiles::tests::import_preview_reports_valid_counts_without_mutating_state",
+        "GUI clear cancel/no-op and scoped confirm",
+        "GUI export portal failure/no arbitrary fallback"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0e-clear-confirmation.png",
+        "docs/evidence/ready-p0e-after-clear.png",
+        "docs/evidence/ready-p0e-export-portal-error.png",
+        "synthetic session after confirm: history=0 bookmarks=1 permission_overrides=0",
+        "cargo test --workspace --lib",
+        "cargo clippy --workspace --all-targets -- -D warnings"
+      ],
+      "verified_sha": "623407d",
+      "external_constraints": "Servo 0.9 clear_site_data/clear_cookies/cache paths do not expose a unified completion/result callback. This VM has no `/run/user/1000/bus` or xdg-desktop-portal service, so native file chooser completion cannot be end-to-end evidenced here; failure is shown instead of using a fallback path.",
+      "next_step": "P0-F. Re-test export/import chooser completion on a supported desktop session with xdg-desktop-portal; if Servo adds completion callbacks, replace requested-only status with verified deletion results."
+    },
+    {
+      "id": "P0-F",
+      "feature": "Persistent engine storage lifecycle",
+      "area": "p0",
+      "status": "VERIFIED",
+      "current_result": "The multi-process controlled regression now proves the required lifecycle: a persistent-profile write actor stores a server cookie and localStorage item, three independent clean-restart read actors read both at the same origin, a second profile sees neither, a second origin does not see localStorage, explicit clear_site_data removes live values, and a post-clear restart still reads neither. The private storage regression still passes with memory-only storage and zero files. The write actor verifies the disk-backed clientstorage/default_v1 directory exists.",
+      "target": "Persistent cookies/localStorage survive clean restart for the same origin/profile, remain isolated across profiles/origins/private mode, and explicit clearing persists; no credential extraction or application-side substitute storage.",
+      "acceptance": "3 clean restarts, two profiles, two origins, clear-data restart regression, private memory-only regression",
+      "code_paths": [
+        "crates/zen-tests/src/lib.rs:65",
+        "crates/zen-tests/src/lib.rs:113",
+        "crates/zen-tests/src/lib.rs:369",
+        "crates/zen-tests/src/lib.rs:435",
+        "crates/zen-engine/src/lib.rs:300",
+        "vendor/servo-storage/client_storage.rs:676"
+      ],
+      "tests": [
+        "zen-tests::tests::servo_persistent_storage_survives_restarts_and_clears (17.03 s, passed)",
+        "zen-tests::tests::servo_private_storage_is_isolated_from_persistent_profile (3.87 s, passed)",
+        "zen-engine::tests::temporary_storage_disables_engine_config_dir"
+      ],
+      "evidence": [
+        "cargo test --workspace --lib",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_persistent_storage_survives_restarts_and_clears -- --ignored --exact --nocapture",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_private_storage_is_isolated_from_persistent_profile -- --ignored --exact --nocapture"
+      ],
+      "verified_sha": "fab8d9c",
+      "external_constraints": "Regression covers cookies/localStorage on the controlled loopback fixture after clean shutdown. Crash-time flush, broader storage types, quota/indexedDB/cache completeness and deletion completeness beyond the exposed Servo APIs remain unclaimed.",
+      "next_step": "P0-G; keep this ignored GL integration test in the readiness gate and expand WPT/storage categories in P2-Q."
+    },
+    {
+      "id": "P0-G",
+      "feature": "Frame loop, input queues and cleanup leaks",
+      "area": "p0",
+      "status": "VERIFIED",
+      "current_result": "Idle pumping is wake-driven instead of a fixed 33 ms timer; state saves are dirty-only and debounced (verified at 5.15 s). Mouse input is bounded/coalesced without crossing click ordering and is sent before engine spin; controlled release click navigation passes. Frame pumping consumes dirty frames only, animation uses the custom refresh driver, frame timestamps are bounded, and engine/UI close paths remove frames, favicons, navigation/control state, inputs, pending views and permission requests. The 500-open/close regression ended with zero engine memory-stat entries and fds 14->14. A 30-minute release GUI soak performing one controlled tab open/close per minute ended with threads 83->83, fds 106->106, one child process, RSS 374116->370444 KiB (peak 391436 KiB), and per-minute CPU ticks 39-62.",
+      "target": "No unbounded frame/input/save queues or deterministic close-path leaks; idle browser sleeps; active animation/input remains ordered and responsive.",
+      "acceptance": "500 open/close integration clean; 30-minute GUI open/close soak has flat fds/threads/children and no positive RSS slope; static release idle snapshot stable; rAF and click navigation regressions pass.",
+      "code_paths": [
+        "crates/zen-ui/src/lib.rs:81",
+        "crates/zen-ui/src/lib.rs:98",
+        "crates/zen-ui/src/lib.rs:613",
+        "crates/zen-ui/src/lib.rs:636",
+        "crates/zen-ui/src/lib.rs:685",
+        "crates/zen-ui/src/lib.rs:961",
+        "crates/zen-engine/src/lib.rs:198",
+        "crates/zen-engine/src/lib.rs:497",
+        "crates/zen-engine/src/lib.rs:569",
+        "crates/zen-engine/src/lib.rs:585",
+        "crates/zen-engine/src/rendering.rs:27",
+        "crates/zen-engine/src/rendering.rs:80"
+      ],
+      "tests": [
+        "zen-ui::tests::mouse_input_queue_is_bounded_and_preserves_click_order",
+        "zen-ui::tests::consecutive_mouse_movement_coalesces_without_crossing_clicks",
+        "zen-tests::tests::servo_500_open_close_soak_has_deterministic_cleanup",
+        "zen-tests::tests::servo_animation_frames_progress_on_refresh_driver",
+        "GUI release click navigation",
+        "30-minute release GUI open/close soak"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0g-500-open-close.txt",
+        "docs/evidence/ready-p0g-animation-test.txt",
+        "docs/evidence/ready-p0g-final-validation.txt",
+        "docs/evidence/ready-p0g-release-click-navigation.png",
+        "docs/evidence/ready-p0g-30min-soak.jsonl"
+      ],
+      "verified_sha": "ccb3758762981a5c384e66c5822819c403ab4291",
+      "external_constraints": "The 30-minute result is a controlled single-fixture Linux/X11 release soak on this VM. Active animation CPU remains a separate P0-I rendering-performance concern; raw process counts on the shared VM can include orphaned Servo processes from earlier abnormal terminations.",
+      "next_step": "Use the bounded loop/cleanup baseline for P0-I rendering and hibernation measurements."
+    },
+    {
+      "id": "P0-H",
+      "feature": "Favicon provenance and font/rendering correctness",
+      "area": "p0",
+      "status": "PARTIAL",
+      "current_result": "Independent raw favicon HTTP/network fallback is removed. Tab icons use loading state, bounded engine-provided favicon RGBA, or a neutral local glyph. Engine favicon conversion now rejects malformed lengths, oversized dimensions/bytes and unsupported channel layouts while converting RGBA/BGRA/RGB/K/KA safely. Data PNG favicon regression emits one bounded event; typed and typeless SVG favicons now rasterize through a narrow vendored Servo completion fix and each emit one 250x250 bounded RGBA event; missing favicon emits zero and falls back locally. Multilingual Russian/CJK/Korean/Arabic/emoji render with host fontconfig Noto fonts; U+3002 tofu is fixed by a narrow vendored Linux CJK punctuation fallback patch, with before/after visual evidence. MDN black-square icons remain an engine rendering gap.",
+      "target": "No privileged or profile-bypassing favicon fetch, bounded decode/render data, real data/SVG/fallback behavior, truthful multilingual rendering and documented font provenance.",
+      "acceptance": "data/SVG/no-type-SVG favicon events pass; missing favicon zero; malformed/oversized conversion rejected; multilingual GUI evidence has no tofu for tested scripts/emoji; remaining unsupported web platform feature identified exactly.",
+      "code_paths": [
+        "crates/zen-engine/src/lib.rs:316",
+        "crates/zen-engine/src/lib.rs:319",
+        "crates/zen-engine/src/lib.rs:328",
+        "crates/zen-engine/src/lib.rs:847",
+        "crates/zen-ui/src/lib.rs:876",
+        "crates/zen-ui/src/lib.rs:1702",
+        "vendor/servo-script/dom/document/favicon.rs:193",
+        "vendor/servo-script/dom/window/window.rs:848",
+        "vendor/servo-script/dom/window/window.rs:859",
+        "vendor/servo-fonts/platform/mod.rs:83",
+        "docs/ARCHITECTURE.md:32",
+        "README.md:8"
+      ],
+      "tests": [
+        "zen-tests::tests::servo_favicon_data_svg_and_missing_fallback_behavior",
+        "zen-engine::tests::favicon_conversion_bounds_dimensions_bytes_and_formats",
+        "GUI multilingual fixture before/after",
+        "GUI MDN icon rendering audit"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0h-favicon-test.txt",
+        "docs/evidence/ready-p0h-multilingual-fonts-before.png",
+        "docs/evidence/ready-p0h-multilingual-fonts.png",
+        "docs/evidence/ready-p0h-mdn-icons.png"
+      ],
+      "verified_sha": "ccb3758762981a5c384e66c5822819c403ab4291",
+      "external_constraints": "MDN black-square icons are consistent with Servo layout 0.9.0 lacking CSS mask-image support; upstream style_ext.rs notes mask-image/mask-border-source unsupported at lines 716-724. Font rendering depends on host fontconfig/system fonts; verified VM uses legally redistributable Noto packages rather than bundled font binaries.",
+      "next_step": "Track or implement upstream Servo mask-image support; broaden favicon format/matrix tests without reintroducing independent network fetches."
+    },
+    {
+      "id": "P0-I",
+      "feature": "Tab hibernation/rendering performance readiness",
+      "area": "p0",
+      "status": "PARTIAL",
+      "current_result": "Bounded loaded/background/suspended/restoring/crashed lifecycle implemented. Automatic hibernation is now an explicit user opt-in (hibernate_inactive_tabs, default off; old settings files migrate to off \u2014 proven by missing_hibernate_setting_migrates_to_off). Native settings UI shows the control with concise disclosure: 'inactive tabs beyond the most recent eight are closed and reloaded when selected; reloading discards page state; unsaved site data may be lost' (ready-p0i-hibernation-setting.png / -on.png). Controlled 12-tab GUI regression (ready-p0i-optin-regression.json): default-off kept all 12 content processes alive for the full observation window (lifecycle: 1 loaded + 11 background, zero suspended \u2014 canvas/JS/application state preserved by construction); opted-in run reproduced the policy exactly (settled at 9 processes, 3 suspended). In-flight suspension checks can never close a tab once stale: results are discarded when the opt-in is toggled off, the tab is activated/shown in a split (visibility epoch), or it navigates \u2014 covered by suspension_check_staleness_covers_toggle_activation_and_navigation. Turning the setting off never reloads already-suspended tabs; startup lazy restore is retained regardless of the setting because nothing live is destroyed. Opted-in 50-tab mixed workload previously measured 2009.2 MiB RSS/1151.8 MiB PSS/10 processes vs 8305.5/3344.0/51 genuinely-live baseline; restore p50/p95 78/97ms. Unsaved-state protection remains a best-effort in-page heuristic (UserContentManager input/change tracking plus DOM snapshot), not engine-verified dirty state. Same-viewport scroll CPU remains +2.28..+6.27pp vs v0.2 at 5/20/50 with high variance; memory targets met. Status stays PARTIAL: no true session restore, heuristic unsaved-state protection, residual scroll regression risk.",
+      "target": "Bounded inactive-tab hibernation without silent data loss; honest lazy reload rather than false true-restore claim; lower memory/process/FD cost and no avoidable rendering copies or scroll regression.",
+      "acceptance": "1/5/20/50/100 controlled tabs measured for RSS/PSS/CPU/process/FD/thread counts over 3 runs with p50/p95; pinned/media/dirty-form/split/pinned GUI evidence; lazy restore and scroll-restoration evidence; render-stage timings at 1/2/4 panes; same-size viewport scroll comparison.",
+      "code_paths": [
+        "crates/zen-state/src/lib.rs:51",
+        "crates/zen-state/src/lib.rs:73",
+        "crates/zen-ui/src/lib.rs:78",
+        "crates/zen-ui/src/lib.rs:108",
+        "crates/zen-ui/src/lib.rs:129",
+        "crates/zen-ui/src/lib.rs:1081",
+        "crates/zen-ui/src/lib.rs:1128",
+        "crates/zen-ui/src/lib.rs:1184",
+        "crates/zen-ui/src/lib.rs:1254",
+        "crates/zen-ui/src/lib.rs:1378",
+        "crates/zen-ui/src/lib.rs:6130",
+        "crates/zen-engine/src/lib.rs:157",
+        "crates/zen-engine/src/lib.rs:532",
+        "crates/zen-engine/src/rendering.rs:147",
+        "crates/zen-engine/src/rendering.rs:282",
+        "crates/zen-engine/src/rendering.rs:373",
+        "scripts/bench_hibernation.py",
+        "scripts/bench_scroll_same_viewport.py"
+      ],
+      "tests": [
+        "zen-ui::tests::hibernation_policy_keeps_recent_live_background_tabs",
+        "zen-ui::tests::hibernation_policy_ignores_closed_or_suspended_tabs",
+        "zen-state::tests::missing_lifecycle_defaults_to_loaded_for_session_migration",
+        "zen-tests::tests::suspension_safety_script_detects_clean_dirty_form_and_media_position",
+        "zen-tests::tests::servo_hidden_webview_still_evaluates_javascript",
+        "zen-tests::tests::servo_animation_frames_progress_on_refresh_driver",
+        "GUI controlled hibernation/restore/dirty/media/pinned/split/scroll/BGRA evidence",
+        "zen-tests::tests::servo_user_script_dirty_tracker_marks_input_events",
+        "zen-state::tests::missing_hibernate_setting_migrates_to_off",
+        "zen-state::tests::explicit_hibernate_opt_in_round_trips",
+        "zen-ui::tests::suspension_check_staleness_covers_toggle_activation_and_navigation",
+        "GUI opt-in regression: docs/evidence/ready-p0i-optin-regression.json"
+      ],
+      "evidence": [
+        "docs/evidence/ready-p0i-hibernation-benchmark.json",
+        "docs/evidence/ready-p0i-lifecycle-session-summary.json",
+        "docs/evidence/ready-p0i-lazy-restart.txt",
+        "docs/evidence/ready-p0i-engine-render-pipeline.json",
+        "docs/evidence/ready-p0i-same-viewport-scroll.json",
+        "docs/evidence/ready-p0i-hibernate-12tabs.png",
+        "docs/evidence/ready-p0i-hibernation-gui.txt",
+        "docs/evidence/ready-p0i-dirty-input.png",
+        "docs/evidence/ready-p0i-media-playing.png",
+        "docs/evidence/ready-p0i-scroll-before-sleep.png",
+        "docs/evidence/ready-p0i-scroll-after-restore.png",
+        "docs/evidence/ready-p0i-split-two-visible.png",
+        "docs/evidence/ready-p0i-split-four-visible.png",
+        "docs/evidence/ready-p0i-pinned-exclusion.png",
+        "docs/evidence/ready-p0i-bgra-visual.png",
+        "docs/evidence/ready-p0i-same-viewport-scroll-size5-recheck.json",
+        "docs/evidence/ready-p0i-bgra-ab-scroll-probe.json",
+        "docs/evidence/ready-p0i-lazy-restart-before.png",
+        "docs/evidence/ready-p0i-fmt.txt",
+        "docs/evidence/ready-p0i-clippy.txt",
+        "docs/evidence/ready-p0i-workspace-tests.txt",
+        "docs/evidence/ready-p0i-suspension-test.txt",
+        "docs/evidence/ready-p0i-hidden-eval-test.txt",
+        "docs/evidence/ready-p0i-animation-test.txt",
+        "docs/evidence/ready-p0i-release-build.txt",
+        "docs/evidence/ready-p0i-optin-regression.json",
+        "docs/evidence/ready-p0i-hibernation-setting.png",
+        "docs/evidence/ready-p0i-hibernation-setting-on.png"
+      ],
+      "verified_sha": "ed8dfeabbd900b250853cf34c02b5bf6834eeee8",
+      "external_constraints": "Servo 0.9 exposes no WebView/delegate API for form-mutation or dirty-document state (verified by static inspection of webview.rs/webview_delegate.rs: no dirty/beforeunload/form-state member exists). WebViewDelegate::request_unload fires only for document-initiated unloads, not embedder-initiated close, and cannot be queried in advance. A genuine engine-level dirty bit would require new constellation IPC plus patches across the non-vendored servo/constellation/embedder-traits crates \u2014 out of scope. The strongest supported-API implementation (UserContentManager document-start injection) is implemented and remains a page-realm heuristic. Servo 0.9 has no session serialization/reinstantiation API: suspended tabs are lazy reloads, not true restores; back-forward history and JS state are lost. Inaccessible/cross-origin iframes cannot be inspected and conservatively block suspension.",
+      "next_step": "Upstream contribution candidate: expose document dirty/mutation state or beforeunload-query capability in servo embedder APIs. Investigate the residual +2-6pp same-viewport scroll CPU delta vs v0.2 control. Do not upgrade the unsaved-form claim beyond 'best-effort heuristic' until an engine-level signal exists."
+    },
+    {
+      "id": "PARITY-001",
+      "feature": "Native desktop UI",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "GPUI/Ely Linux client-decorated window opened and driven on `DISPLAY=:0`; browser chrome is native Rust UI, not HTML/webview.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-002",
+      "feature": "Real web rendering",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "Servo renders controlled fixture; JS/DOM/forms/link navigation verified.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-003",
+      "feature": "Rust-first engine",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "Servo is Rust-first but not a complete replacement for Gecko/Chromium/WebKit.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-004",
+      "feature": "Vertical tabs",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "compact resizable sidebar, favicons/titles, close-on-hover, active state, scrolling tab list and real switching; see `redesign-dark-normal.png`.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-005",
+      "feature": "Tab reorder",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "drag payload/reorder implemented; broader edge cases not exhaustively verified.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-006",
+      "feature": "Pinned/essential tabs",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "visually separated pinned/essential section with live pages verified; not all upstream behaviors replicated.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-007",
+      "feature": "Tab groups",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "Native tab groups: workspace-scoped entities with stable IDs in zen-state/groups.rs; palette commands group [new]/rename/remove/ungroup plus drag-and-drop assignment; collapsible sidebar headers with member counts; pinned/essential/cross-workspace exclusions; active/split members never hidden; close/undo/normalize/migration validated; ungroup never closes pages; restart persistence verified end-to-end.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": "zen-state tab_groups_* (5 tests); GUI clickthrough evidence ready-p1-groups-*.png",
+      "evidence": "docs/evidence/ready-p1-groups-dark-expanded.png, ready-p1-groups-dark-collapsed.png, ready-p1-groups-pinned-rejected.png, ready-p1-groups-split.png, ready-p1-groups-restart-restored.png, ready-p1-groups-ungroup-keeps-pages.png, ready-p1-groups-light.png, ready-p1-groups-light-narrow.png, ready-p1-groups-compact-mode.png",
+      "verified_sha": null,
+      "external_constraints": "No group colors/icons or tab context menu yet; engine unaware of groups by design.",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-008",
+      "feature": "Workspaces",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "flattened active workspace row, bottom switcher/add control, drag tab to workspace and runtime per-workspace active-tab memory verified.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-009",
+      "feature": "Workspace containers/profiles",
+      "area": "parity",
+      "status": "NOT-STARTED",
+      "current_result": "model has container field but no isolated container implementation.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-010",
+      "feature": "Command palette/tab search",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "opens centered palette, searches tabs/bookmarks/history and commands; focus recovery after close is verified.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-011",
+      "feature": "Address autocomplete",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "centered Ctrl+L suggestions match bookmarks/history/open tabs, deduplicate results and support ArrowUp/ArrowDown/Enter/Escape; no external suggest service.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-012",
+      "feature": "Back/forward/reload/stop",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "wired to Servo navigation; back/forward depends on engine session history correctness.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-013",
+      "feature": "New/close/reopen tab",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "shortcuts and sidebar controls; reopen uses serialized closed-tab stack.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-014",
+      "feature": "Multi-window",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "Ctrl+N/Ctrl+Shift+W spawns an independent process/window, verified in `docs/evidence/multiwindow-processes.png`; windows do not synchronize state.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-015",
+      "feature": "Private browsing",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "separate ephemeral process/profile verified in `docs/evidence/private-window.png`; root is removed after clean exit and private cookie isolation test passes. Persistent engine storage semantics remain limited.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-016",
+      "feature": "Session restore",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "restart and `kill -9` crash-restore manually verified.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-017",
+      "feature": "Split view up to 4 live pages",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "two/three/four live controlled/public panes with per-pane headers/layout controls verified; see `redesign-split.png`, `redesign-split-three-panes.png` and `redesign-grid-four-panes.png`.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-018",
+      "feature": "Split resize",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-019",
+      "feature": "Glance",
+      "area": "parity",
+      "status": "verified",
+      "current_result": "alt-click overlay opens a real engine-backed page; single-owner teardown across replacement/Escape/close/opener close+navigation/workspace switch/promote/split with zero orphan engine tabs (100-cycle zero process/fd delta); redirect-aware promote opens final URL in a new tab without clobbering opener; overlay clamps inside narrow/short viewports and resizes with window. In-overlay page interaction not routed (read-only preview).",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-020",
+      "feature": "Compact mode",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "hidden sidebar and edge-hover overlay verified; behavior is simpler than upstream compact-mode customization.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-021",
+      "feature": "Keyboard shortcuts",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "core mappings documented in README/source; not full upstream set.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-022",
+      "feature": "Native menus/context menus",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "app menu and link context menu exist; full page/image/tab context menus incomplete.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-023",
+      "feature": "Bookmarks",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "toggle/list/search/export support; no rich folders/editing UX.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-024",
+      "feature": "History",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "shell history records completed navigations and panel/search.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-025",
+      "feature": "Downloads",
+      "area": "parity",
+      "status": "BLOCKED",
+      "current_result": "menu row is visibly disabled/unsupported; no fake entries. Servo 0.9 lacks HTML download attribution/download manager API.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "Servo 0.9",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-026",
+      "feature": "Find in page",
+      "area": "parity",
+      "status": "verified",
+      "current_result": "per-query generation+tab fencing, invalidation on switch/close/navigation with requery, truthful states, real TreeWalker/Range/Selection stepping (Servo has no window.find) verified by scroll movement, Enter=next, responsive width, focus returned. No Shift+Enter (Ely input events lack modifiers); highlight painting depends on Servo.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-027",
+      "feature": "Zoom",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "per-tab zoom forwarded to engine.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-028",
+      "feature": "Fullscreen",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-029",
+      "feature": "Light/dark/system themes",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-030",
+      "feature": "Settings/profile UI",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "settings panel, clear/export/reset permissions; no full profile manager.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-031",
+      "feature": "Camera/mic/geolocation/notifications prompts",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-032",
+      "feature": "Per-site permissions",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "allow/deny decisions persist in browser settings and can reset.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-033",
+      "feature": "Cookie/storage isolation",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "private memory-only storage passes; controlled persistent cookies/localStorage survive three clean restarts, remain isolated by profile/origin, and explicit clearing persists. Broader storage types/crash flush are not claimed.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [
+        "crates/zen-tests/src/lib.rs:369",
+        "crates/zen-tests/src/lib.rs:435",
+        "vendor/servo-storage/client_storage.rs:676"
+      ],
+      "tests": [
+        "zen-tests::tests::servo_persistent_storage_survives_restarts_and_clears",
+        "zen-tests::tests::servo_private_storage_is_isolated_from_persistent_profile"
+      ],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md",
+        "DISPLAY=:0 cargo test -p zen-tests tests::servo_persistent_storage_survives_restarts_and_clears -- --ignored --exact --nocapture"
+      ],
+      "verified_sha": "fab8d9c",
+      "external_constraints": "Only cookies/localStorage controlled fixture behavior is verified; indexedDB/cache/quota and crash-time persistence are not claimed.",
+      "next_step": "expand storage WPT/category coverage in P2-Q"
+    },
+    {
+      "id": "PARITY-034",
+      "feature": "Certificate error page",
+      "area": "parity",
+      "status": "BLOCKED",
+      "current_result": "self-signed TLS fails closed and shows an engine-generated/unpolished page; see `docs/evidence/certificate-error.png`.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "Servo 0.9",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-035",
+      "feature": "Clear browsing data",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "shell data clear plus Servo memory/storage clear APIs; deletion guarantees not independently audited.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-036",
+      "feature": "Import/export",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "explicit export and limited import helpers; ready branch adds capped/sanitized import, preview API, private/unsafe export filtering and no default settings overwrite; no automatic personal-profile import or picker UI.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "4db9ef3",
+      "external_constraints": "",
+      "next_step": "wire explicit preview/confirmation and safe destination picker in P0-E"
+    },
+    {
+      "id": "PARITY-037",
+      "feature": "Accessibility/focus keyboard",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "focus handles/keyboard shortcuts exist; platform accessibility tree missing.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-038",
+      "feature": "HiDPI",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "scale forwarded to renderer; only one Linux display environment verified.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-039",
+      "feature": "Loading/error/empty states",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "redesigned empty state and load failures visible; upstream-quality error pages are incomplete.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-040",
+      "feature": "Favicons/titles",
+      "area": "parity",
+      "status": "PARTIAL",
+      "current_result": "titles verified; bounded engine-provided data PNG and SVG favicons render in tab rows when exposed, missing/unsupported favicons use neutral local fallback; no independent raw favicon network fetch.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-041",
+      "feature": "Scrolling",
+      "area": "parity",
+      "status": "VERIFIED",
+      "current_result": "real page scrolling/input exercised.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": "549b66f2cfc6238a2772384c289584aadc208a14",
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-042",
+      "feature": "Video/media",
+      "area": "parity",
+      "status": "BLOCKED",
+      "current_result": "control UI responded visually in manual test, but timestamp did not advance in one run; not claimed as working.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "Servo 0.9",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-043",
+      "feature": "DevTools",
+      "area": "parity",
+      "status": "NOT-STARTED",
+      "current_result": "no verified embedding API integration.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-044",
+      "feature": "Extensions",
+      "area": "parity",
+      "status": "NOT-STARTED",
+      "current_result": "no verified engine capability.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-045",
+      "feature": "DRM",
+      "area": "parity",
+      "status": "NOT-STARTED",
+      "current_result": "intentionally no bypass; Servo does not provide mainstream DRM parity.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-046",
+      "feature": "Automatic updates",
+      "area": "parity",
+      "status": "NOT-STARTED",
+      "current_result": "none.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    },
+    {
+      "id": "PARITY-047",
+      "feature": "macOS/Windows support",
+      "area": "parity",
+      "status": "NOT-STARTED",
+      "current_result": "no claim; only Linux/X11 session was exercised.",
+      "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
+      "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
+      "code_paths": [],
+      "tests": [],
+      "evidence": [
+        "docs/PARITY.md",
+        "docs/TESTING.md"
+      ],
+      "verified_sha": null,
+      "external_constraints": "",
+      "next_step": "re-audit on ready branch"
+    }
+  ]
+}

@@ -17,3 +17,6 @@ servo.workspace = true
 url.workspace = true
 zen-engine = { path = "../zen-engine" }
 zen-state = { path = "../zen-state" }
+
+[dev-dependencies]
+zen-ui = { path = "../zen-ui" }

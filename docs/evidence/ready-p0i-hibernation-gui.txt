@@ -1,0 +1,55 @@
+12-tab initial hibernation log excerpt
+[2026-12-24T22:39:43Z DEBUG zen_ui] tab hibernation candidates [TabId(3b2ed2e5-31e0-4857-9fc4-d180fb77d2a3), TabId(4fecf185-d901-4b4b-956e-1906426e13c8), TabId(30b346c2-1f62-4640-aee0-6f189b790d24)]
+[2026-12-24T22:39:43Z DEBUG zen_ui] tab hibernation candidates [TabId(4fecf185-d901-4b4b-956e-1906426e13c8), TabId(30b346c2-1f62-4640-aee0-6f189b790d24)]
+[2026-12-24T22:40:27Z DEBUG zen_ui] tab hibernation candidates [TabId(6398f33d-9664-4b21-bb7e-7a9c89cc0d7e)]
+[2026-12-24T22:40:27Z DEBUG zen_ui] tab hibernation candidates [TabId(6398f33d-9664-4b21-bb7e-7a9c89cc0d7e)]
+[2026-12-24T22:40:27Z DEBUG zen_ui] tab hibernation candidates [TabId(6398f33d-9664-4b21-bb7e-7a9c89cc0d7e)]
+[2026-12-24T22:43:36Z DEBUG zen_ui] tab hibernation candidates [TabId(444f6cb6-0c7a-46fc-abe1-7e97eb591ce7)]
+[2026-12-24T22:43:37Z DEBUG zen_ui] tab hibernation candidates [TabId(05eec02d-98a9-4cd2-9a7e-179d8c4e9733)]
+[2026-12-24T22:43:37Z DEBUG zen_ui] tab hibernation candidates [TabId(c890d1d9-df2e-498f-978f-466ce0f8d4a5)]
+[2026-12-24T22:43:37Z DEBUG zen_ui] tab hibernation candidates [TabId(de6c2de5-8f7d-4110-b6e1-c62c757592d3)]
+[2026-12-24T22:43:38Z DEBUG zen_ui] tab hibernation candidates [TabId(a1440f8b-f37b-4c05-835d-b1e9ce496600)]
+[2026-12-24T22:43:38Z DEBUG zen_ui] tab hibernation candidates [TabId(a4b01dd2-1690-4caa-b744-310328ab328d)]
+[2026-12-24T22:43:39Z DEBUG zen_ui] tab hibernation candidates [TabId(6afaedb7-59f1-4cca-82ec-0ef81312e232)]
+[2026-12-24T22:43:39Z DEBUG zen_ui] tab hibernation candidates [TabId(02378216-6c07-4f19-84e6-1f27eb502a32)]
+[2026-12-24T22:43:39Z DEBUG zen_ui] tab hibernation candidates [TabId(30b346c2-1f62-4640-aee0-6f189b790d24)]
+[2026-12-24T22:43:39Z DEBUG zen_ui] tab suspension blocked for TabId(30b346c2-1f62-4640-aee0-6f189b790d24): blocked
+[2026-12-24T22:43:40Z DEBUG zen_ui] tab hibernation candidates [TabId(4fecf185-d901-4b4b-956e-1906426e13c8)]
+[2026-12-24T22:43:40Z DEBUG zen_ui] tab hibernation candidates [TabId(3b2ed2e5-31e0-4857-9fc4-d180fb77d2a3)]
+[2026-12-24T22:44:55Z DEBUG zen_ui] tab hibernation candidates [TabId(6398f33d-9664-4b21-bb7e-7a9c89cc0d7e)]
+[2026-12-24T22:44:56Z DEBUG zen_ui] tab hibernation candidates [TabId(444f6cb6-0c7a-46fc-abe1-7e97eb591ce7)]
+[2026-12-24T22:44:56Z DEBUG zen_ui] tab hibernation candidates [TabId(05eec02d-98a9-4cd2-9a7e-179d8c4e9733)]
+[2026-12-24T22:44:57Z DEBUG zen_ui] tab hibernation candidates [TabId(c890d1d9-df2e-498f-978f-466ce0f8d4a5)]
+[2026-12-24T22:44:57Z DEBUG zen_ui] tab hibernation candidates [TabId(de6c2de5-8f7d-4110-b6e1-c62c757592d3)]
+[2026-12-24T22:44:57Z DEBUG zen_ui] tab hibernation candidates [TabId(a1440f8b-f37b-4c05-835d-b1e9ce496600)]
+[2026-12-24T22:44:58Z DEBUG zen_ui] tab hibernation candidates [TabId(a4b01dd2-1690-4caa-b744-310328ab328d)]
+[2026-12-24T22:44:58Z DEBUG zen_ui] tab hibernation candidates [TabId(6afaedb7-59f1-4cca-82ec-0ef81312e232)]
+[2026-12-24T22:44:58Z DEBUG zen_ui] tab hibernation candidates [TabId(02378216-6c07-4f19-84e6-1f27eb502a32)]
+[2026-12-24T22:44:59Z DEBUG zen_ui] tab hibernation candidates [TabId(30b346c2-1f62-4640-aee0-6f189b790d24)]
+[2026-12-24T22:44:59Z DEBUG zen_ui] tab suspension blocked for TabId(30b346c2-1f62-4640-aee0-6f189b790d24): blocked
+[2026-12-24T22:44:59Z DEBUG zen_ui] tab hibernation candidates [TabId(4fecf185-d901-4b4b-956e-1906426e13c8)]
+[2026-12-24T22:45:07Z DEBUG zen_ui] tab hibernation candidates [TabId(3b2ed2e5-31e0-4857-9fc4-d180fb77d2a3)]
+
+dirty-form exclusion excerpt
+[2026-12-24T22:43:39Z DEBUG zen_ui] tab suspension blocked for TabId(30b346c2-1f62-4640-aee0-6f189b790d24): blocked
+[2026-12-24T22:44:59Z DEBUG zen_ui] tab suspension blocked for TabId(30b346c2-1f62-4640-aee0-6f189b790d24): blocked
+[2026-12-24T22:46:22Z DEBUG zen_ui] tab suspension blocked for TabId(30b346c2-1f62-4640-aee0-6f189b790d24): blocked
+
+media exclusion excerpt
+[2026-12-24T22:48:01Z DEBUG zen_ui] starting tab suspension safety check for TabId(aab30f21-f427-4632-ab73-4cab32fc0926)
+[2026-12-24T22:48:01Z DEBUG zen_ui] starting tab suspension safety check for TabId(694c3d75-3a61-483f-a77e-23eea0e91082)
+[2026-12-24T22:48:01Z DEBUG zen_ui] starting tab suspension safety check for TabId(aab30f21-f427-4632-ab73-4cab32fc0926)
+[2026-12-24T22:48:01Z DEBUG zen_ui] starting tab suspension safety check for TabId(694c3d75-3a61-483f-a77e-23eea0e91082)
+[2026-12-24T22:48:02Z DEBUG zen_ui] suspended inactive tab TabId(aab30f21-f427-4632-ab73-4cab32fc0926)
+[2026-12-24T22:48:02Z DEBUG zen_ui] suspended inactive tab TabId(694c3d75-3a61-483f-a77e-23eea0e91082)
+[2026-12-24T22:48:21Z DEBUG zen_ui] starting tab suspension safety check for TabId(2d34c0a1-1807-4010-8935-15ebf70ba642)
+[2026-12-24T22:48:21Z DEBUG zen_ui] tab suspension blocked for TabId(2d34c0a1-1807-4010-8935-15ebf70ba642): blocked
+
+observed lifecycle summaries
+12-tab dirty-form final: background=9 suspended=2 loaded=1, dirty tab 30b346c2 remained background/live
+3-tab media final: media tab background/live, one suspended, one loaded; content children=2
+
+split visibility checks:
+- 4-pane Grid restored session: visible panes stayed lifecycle=loaded with 4 content child processes; the non-visible fifth tab became suspended. Evidence ready-p0i-split-four-visible.png.
+- 2-pane Horizontal restored session: visible panes stayed lifecycle=loaded with 2 content child processes; the non-visible third tab became suspended. Evidence ready-p0i-split-two-visible.png.
+- pinned exclusion: after pinning the originally active tab and selecting another tab, the pinned background tab remained lifecycle=background/live while 10 unpinned background tabs were suspended with ZEN_MAX_LIVE_BACKGROUND_TABS=0; content children=2 (pinned + active). Evidence ready-p0i-pinned-exclusion.png.

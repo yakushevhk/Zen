@@ -55,8 +55,9 @@ use layout_api::{
 use malloc_size_of::MallocSizeOf;
 use media::WindowGLContext;
 use net_traits::image_cache::{
-    ImageCache, ImageCacheResponseCallback, ImageCacheResponseMessage, ImageLoadListener,
+    Image, ImageCache, ImageCacheResponseCallback, ImageCacheResponseMessage, ImageLoadListener,
     ImageResponse, PendingImageId, PendingImageResponse, RasterizationCompleteResponse,
+    RasterizationResult,
 };
 use net_traits::request::{Origin, Referrer, RequestClient, UpgradeInsecureNavigations};
 use net_traits::{ResourceFetchTiming, ResourceThreads};
@@ -427,6 +428,11 @@ pub(crate) struct Window {
     /// so that the element can be marked dirty once the rasterization is completed.
     pending_images_for_rasterization: DomRefCell<
         HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
+    >,
+
+    /// Vector favicon rasterizations initiated by this window's document.
+    pending_favicon_rasterizations: DomRefCell<
+        HashMapTracedValues<PendingImageRasterizationKey, bool, FxBuildHasher>,
     >,
 
     /// Directory to store unminified css for this window if unminify-css
@@ -839,21 +845,46 @@ impl Window {
         }
     }
 
+    pub(crate) fn note_pending_favicon_rasterization(
+        &self,
+        image_id: PendingImageId,
+        requested_size: DeviceIntSize,
+        is_fallback: bool,
+    ) {
+        self.pending_favicon_rasterizations
+            .borrow_mut()
+            .insert((image_id, requested_size), is_fallback);
+    }
+
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
         no_gc: &NoGC,
         response: RasterizationCompleteResponse,
     ) {
+        let key = (response.image_id, response.requested_size);
         let mut images = self.pending_images_for_rasterization.borrow_mut();
-        let nodes = images.entry((response.image_id, response.requested_size));
-        let nodes = match nodes {
-            Entry::Occupied(nodes) => nodes,
-            Entry::Vacant(_) => return,
-        };
-        for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+        if let Entry::Occupied(nodes) = images.entry(key) {
+            for node in nodes.get() {
+                node.dirty(no_gc, NodeDamage::Other);
+            }
+            nodes.remove();
         }
-        nodes.remove();
+        drop(images);
+
+        let is_fallback = self
+            .pending_favicon_rasterizations
+            .borrow_mut()
+            .remove(&key);
+        if let Some(is_fallback) = is_fallback &&
+            let RasterizationResult::Image(image) = self.image_cache().rasterize_vector_image(
+                response.image_id,
+                response.requested_size,
+                None,
+            )
+        {
+            self.Document()
+                .process_favicon_image(Image::Raster(image.into()), is_fallback);
+        }
     }
 
     pub(crate) fn pending_image_notification(
@@ -4302,6 +4333,7 @@ impl Window {
             pending_image_callbacks: Default::default(),
             pending_layout_images: Default::default(),
             pending_images_for_rasterization: Default::default(),
+            pending_favicon_rasterizations: Default::default(),
             unminified_css_dir: DomRefCell::new(if unminify_css {
                 Some(unminified_path("unminified-css"))
             } else {

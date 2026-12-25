@@ -62,12 +62,52 @@ mod tests {
                             "../fixtures/wpt/dom/nodes/Element-children.html"
                         )),
                     ),
+                    "/find.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>find fixture</title><h1>alpha match here</h1><div style='height:3000px'>tall spacer</div><p>beta match middle</p><p>gamma match tail</p>".into(),
+                    ),
+                    "/suspension.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>suspension fixture</title><input id=name value=typed><select><option>First<option>Second</select><video id=media controls loop></video><div style='height:1600px'>tail</div>".into(),
+                    ),
+                    "/animation.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>animation fixture</title><style>body{background:white}#box{width:40px;height:40px;background:red;animation:move 1s linear infinite alternate}@keyframes move{from{transform:translateX(0);background:red}to{transform:translateX(120px);background:blue}}</style><div id=box></div><script>window.framesRun=0;function frame(){window.framesRun++;document.title='frame '+window.framesRun;requestAnimationFrame(frame)};requestAnimationFrame(frame)</script>".into(),
+                    ),
+                    "/favicon-data.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>data favicon</title><link rel=icon href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='>data".into(),
+                    ),
+                    "/favicon-svg.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>svg favicon</title><link rel=icon type='image/svg+xml' href='/favicon.svg'>svg".into(),
+                    ),
+                    "/favicon-svg-no-type.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>svg favicon</title><link rel=icon sizes=any href='/favicon.svg'>svg".into(),
+                    ),
+                    "/favicon-missing.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>missing favicon</title><link rel=icon href='/missing.ico'>missing".into(),
+                    ),
+                    "/favicon.svg" => (
+                        "image/svg+xml",
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='#3366aa'/></svg>".into(),
+                    ),
+                    "/storage-write.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>storage write</title><script>localStorage.setItem('zen-persist','yes')</script>write".into(),
+                    ),
+                    "/storage-read.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>storage read</title>read".into(),
+                    ),
                     _ => (
                         "text/html; charset=utf-8",
                         include_str!("../fixtures/basic.html").to_string(),
                     ),
                 };
-                let cookie = if path == "/set-cookie" {
+                let cookie = if path == "/set-cookie" || path == "/storage-write.html" {
                     "Set-Cookie: isolation_server=1; Max-Age=3600; SameSite=Lax\r\n"
                 } else {
                     ""
@@ -99,7 +139,17 @@ mod tests {
     }
 
     fn engine(root: std::path::PathBuf, temporary_storage: bool) -> EngineRuntime {
-        let _ = std::fs::remove_dir_all(&root);
+        engine_with_reset(root, temporary_storage, true)
+    }
+
+    fn engine_with_reset(
+        root: std::path::PathBuf,
+        temporary_storage: bool,
+        reset: bool,
+    ) -> EngineRuntime {
+        if reset {
+            let _ = std::fs::remove_dir_all(&root);
+        }
         std::fs::create_dir_all(&root).expect("create test profile");
         let (sender, _receiver) = unbounded();
         let config = EngineConfig {
@@ -149,6 +199,25 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out evaluating {script}");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn walkdir_files(root: &std::path::Path) -> usize {
+        let mut count = 0;
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     fn spin_until(
@@ -274,6 +343,10 @@ mod tests {
                 stdout.contains(&format!("storage-result={expected}")),
                 "{mode} returned unexpected storage: {stdout}"
             );
+            assert!(
+                stdout.contains("storage-files=0"),
+                "{mode} wrote private storage files: {stdout}"
+            );
         }
         let _ = std::fs::remove_dir_all(persistent_root);
         let _ = std::fs::remove_dir_all(private_root);
@@ -288,7 +361,7 @@ mod tests {
         let url = std::env::var("ZEN_TEST_URL").expect("actor url");
         let root = std::path::PathBuf::from(std::env::var("ZEN_TEST_ROOT").expect("actor root"));
         let private = mode.ends_with("private");
-        let mut engine = engine(root, private);
+        let mut engine = engine(root.clone(), private);
         let tab = TabId::new();
         let path = if mode.starts_with("store") {
             "set-cookie"
@@ -319,6 +392,510 @@ mod tests {
         };
         println!("storage-result={rendered}");
         engine.close_tab(tab);
+        let files = walkdir_files(&root);
+        println!("storage-files={files}");
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_favicon_data_svg_and_missing_fallback_behavior() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-favicon-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        for page in [
+            "favicon-data.html",
+            "favicon-svg.html",
+            "favicon-svg-no-type.html",
+            "favicon-missing.html",
+        ] {
+            let tab = TabId::new();
+            engine
+                .create_tab(
+                    tab,
+                    &format!("{base}{page}"),
+                    PhysicalSize::new(320, 240),
+                    1.0,
+                )
+                .unwrap();
+            let shared = engine.shared();
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let mut complete = false;
+            let mut favicons = 0;
+            let mut favicon_sizes = Vec::new();
+            while Instant::now() < deadline && (!complete || favicons == 0) {
+                engine.spin();
+                for event in shared.drain_events() {
+                    match event {
+                        EngineEvent::LoadChanged {
+                            tab: event_tab,
+                            status,
+                        } if event_tab == tab => {
+                            complete |= matches!(status, zen_engine::EngineLoadStatus::Complete)
+                        }
+                        EngineEvent::FaviconChanged {
+                            tab: event_tab,
+                            width,
+                            height,
+                            rgba,
+                        } if event_tab == tab => {
+                            favicons += 1;
+                            favicon_sizes.push((width, height, rgba.len()));
+                        }
+                        EngineEvent::Crashed { reason, .. } => panic!("engine crashed: {reason}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            println!("{page}: complete={complete} favicons={favicons} sizes={favicon_sizes:?}");
+            assert!(complete, "{page} did not complete");
+            let expected_favicons = usize::from(page != "favicon-missing.html");
+            assert_eq!(
+                favicons, expected_favicons,
+                "unexpected favicon capability for {page}"
+            );
+            for (width, height, len) in favicon_sizes {
+                assert_eq!(len, width as usize * height as usize * 4);
+                assert!(width <= 512 && height <= 512);
+            }
+            engine.close_tab(tab);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn suspension_safety_script_detects_clean_dirty_form_and_media_position() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-suspension-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}suspension.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("safe|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "document.getElementById('name').value='typed-user-edit'",
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("blocked|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "document.getElementById('name').value='typed'",
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("safe|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "Object.defineProperty(document.getElementById('media'), 'currentTime', {value: 1, configurable: true}); undefined",
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("blocked|")));
+        engine.close_tab(tab);
+
+        let iframe_tab = TabId::new();
+        engine
+            .create_tab(
+                iframe_tab,
+                &format!("{base}suspension.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, iframe_tab);
+        evaluate(
+            &mut engine,
+            iframe_tab,
+            "const frame=document.createElement('iframe'); frame.id='child'; frame.srcdoc='<input value=typed>'; document.body.appendChild(frame); undefined",
+        );
+        spin_until(&mut engine, |engine| {
+            matches!(
+                evaluate(
+                    engine,
+                    iframe_tab,
+                    "!!document.getElementById('child').contentDocument"
+                ),
+                JSValue::Boolean(true)
+            )
+        });
+        let report = evaluate(&mut engine, iframe_tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(
+            matches!(&report, JSValue::String(report) if report.starts_with("safe|")),
+            "same-origin clean iframe should be safe: {report:?}"
+        );
+        evaluate(
+            &mut engine,
+            iframe_tab,
+            "document.getElementById('child').contentDocument.querySelector('input').value='edited'; undefined",
+        );
+        let report = evaluate(&mut engine, iframe_tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(
+            matches!(&report, JSValue::String(report) if report.starts_with("blocked|")),
+            "dirty same-origin iframe should block: {report:?}"
+        );
+        engine.close_tab(iframe_tab);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn servo_user_script_dirty_tracker_marks_input_events() {
+        let base = fixture_server();
+        let root =
+            std::env::temp_dir().join(format!("zen-dirty-tracker-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}suspension.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+
+        let installed = evaluate(
+            &mut engine,
+            tab,
+            "window.__zenDirtyTrackerInstalled === true && window.__zenMutationEvents === 0",
+        );
+        assert!(
+            matches!(installed, JSValue::Boolean(true)),
+            "document-start tracker should be installed with zero events: {installed:?}"
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("safe|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "const el=document.getElementById('name'); el.value=el.defaultValue; el.dispatchEvent(new Event('input',{bubbles:true})); undefined",
+        );
+        let counted = evaluate(&mut engine, tab, "window.__zenMutationEvents > 0");
+        assert!(
+            matches!(counted, JSValue::Boolean(true)),
+            "input event should increment the document-start tracker: {counted:?}"
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(
+            matches!(&report, JSValue::String(report) if report.starts_with("blocked|")),
+            "mutation events must block suspension even when snapshot values are pristine: {report:?}"
+        );
+        engine.close_tab(tab);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn servo_hidden_webview_still_evaluates_javascript() {
+        let base = fixture_server();
+        let root =
+            std::env::temp_dir().join(format!("zen-hidden-eval-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}browser-test.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+        engine.set_visible(tab, false);
+        let value = evaluate(&mut engine, tab, "'hidden-eval-ok'");
+        assert!(matches!(value, JSValue::String(value) if value == "hidden-eval-ok"));
+        engine.close_tab(tab);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn servo_animation_frames_progress_on_refresh_driver() {
+        let url = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-test-anim-{}", std::process::id()));
+        let mut engine = engine(root, true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{url}animation.html"),
+                PhysicalSize::new(320, 200),
+                1.0,
+            )
+            .expect("create animation tab");
+        wait_for_complete(&mut engine, tab);
+        let first = evaluate(&mut engine, tab, "window.framesRun");
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let second = evaluate(&mut engine, tab, "window.framesRun");
+        println!("animation-frames first={first:?} second={second:?}");
+        let JSValue::Number(first) = first else {
+            panic!("unexpected first frame value: {first:?}");
+        };
+        let JSValue::Number(second) = second else {
+            panic!("unexpected second frame value: {second:?}");
+        };
+        assert!(
+            second >= first + 5.0,
+            "animation frames did not progress: {first} -> {second}"
+        );
+        engine.close_tab(tab);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_500_open_close_soak_has_deterministic_cleanup() {
+        let root = std::env::temp_dir().join(format!("zen-soak-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        for _ in 0..10 {
+            let tab = TabId::new();
+            engine
+                .create_tab(tab, "about:blank", PhysicalSize::new(32, 24), 1.0)
+                .expect("create warmup tab");
+            engine.spin();
+            assert!(engine.close_tab(tab));
+            engine.spin();
+        }
+        let initial_stats = engine.memory_stats();
+        let initial_fds = std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        let started = Instant::now();
+        for iteration in 0..500 {
+            let tab = TabId::new();
+            engine
+                .create_tab(tab, "about:blank", PhysicalSize::new(32, 24), 1.0)
+                .expect("create soak tab");
+            engine.spin();
+            assert!(engine.close_tab(tab), "close missing tab at {iteration}");
+            engine.spin();
+            if (iteration + 1) % 100 == 0 {
+                let stats = engine.memory_stats();
+                assert_eq!(stats.tabs, 0, "tabs leaked at {}", iteration + 1);
+                assert_eq!(stats.frames, 0, "frames leaked at {}", iteration + 1);
+                assert_eq!(stats.dirty_frames, 0, "dirty frames leaked");
+                assert_eq!(stats.frame_timestamp_entries, 0, "frame timestamps leaked");
+                assert_eq!(stats.permission_requests, 0, "permission requests leaked");
+                assert_eq!(stats.embedder_controls, 0, "embedder controls leaked");
+                assert_eq!(stats.backends, 0, "render backends leaked");
+            }
+        }
+        let final_stats = engine.memory_stats();
+        let final_fds = std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        let rss_kib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmRSS:"))
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        println!("soak-ms={}", started.elapsed().as_millis());
+        println!("soak-fds={initial_fds}->{final_fds}");
+        println!("soak-rss-kib={rss_kib}");
+        println!("soak-stats={initial_stats:?}->{final_stats:?}");
+        assert_eq!(final_stats, initial_stats);
+        let fd_targets = std::fs::read_dir("/proc/self/fd")
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| {
+                        std::fs::read_link(entry.path())
+                            .ok()
+                            .map(|target| target.display().to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        println!("soak-fd-targets={fd_targets:?}");
+        assert!(
+            final_fds <= initial_fds + 1,
+            "fd count grew {initial_fds}->{final_fds}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_persistent_storage_survives_restarts_and_clears() {
+        let url = fixture_server();
+        let url_other = fixture_server();
+        let suffix = std::process::id();
+        let root = std::env::temp_dir().join(format!("zen-persist-a-{suffix}"));
+        let other_profile = std::env::temp_dir().join(format!("zen-persist-b-{suffix}"));
+        let exe = std::env::current_exe().expect("test executable");
+        let run_actor = |mode: &str, root: &std::path::Path, url: &str| {
+            let output = std::process::Command::new(&exe)
+                .arg("tests::persistent_storage_actor")
+                .args(["--ignored", "--exact", "--nocapture"])
+                .env("ZEN_TEST_MODE", mode)
+                .env("ZEN_TEST_URL", url)
+                .env("ZEN_TEST_ROOT", root)
+                .output()
+                .expect("spawn persistent storage actor");
+            assert!(
+                output.status.success(),
+                "{mode} failed\nstdout:{}\nstderr:{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        let written = run_actor("write-persistent", &root, &url);
+        assert!(written.contains("write-local=true"), "{written}");
+        assert!(written.contains("write-cookie=true"), "{written}");
+        assert!(written.contains("clientstorage-dir=true"), "{written}");
+        for restart in 1..=3 {
+            let read = run_actor("read-persistent", &root, &url);
+            assert!(
+                read.contains("read-local=true") && read.contains("read-cookie=true"),
+                "restart {restart} lost storage: {read}"
+            );
+        }
+
+        let isolated_profile = run_actor("read-persistent", &other_profile, &url);
+        assert!(
+            isolated_profile.contains("read-local=false")
+                && isolated_profile.contains("read-cookie=false"),
+            "separate profile saw storage: {isolated_profile}"
+        );
+        let isolated_origin = run_actor("read-persistent", &root, &url_other);
+        assert!(
+            isolated_origin.contains("read-local=false"),
+            "different origin saw localStorage: {isolated_origin}"
+        );
+
+        let cleared = run_actor("clear-persistent", &root, &url);
+        assert!(
+            cleared.contains("after-clear-local=false")
+                && cleared.contains("after-clear-cookie=false"),
+            "clear did not remove live storage: {cleared}"
+        );
+        let after_clear = run_actor("read-persistent", &root, &url);
+        assert!(
+            after_clear.contains("read-local=false") && after_clear.contains("read-cookie=false"),
+            "clear did not survive restart: {after_clear}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(other_profile);
+    }
+
+    #[test]
+    #[ignore = "helper actor for persistent storage; run through the parent integration test"]
+    fn persistent_storage_actor() {
+        let Ok(mode) = std::env::var("ZEN_TEST_MODE") else {
+            return;
+        };
+        let url = std::env::var("ZEN_TEST_URL").expect("actor url");
+        let root = std::path::PathBuf::from(std::env::var("ZEN_TEST_ROOT").expect("actor root"));
+        let reset = mode == "write-persistent";
+        let mut engine = engine_with_reset(root.clone(), false, reset);
+        let tab = TabId::new();
+        let page = if mode == "write-persistent" {
+            "storage-write.html"
+        } else {
+            "storage-read.html"
+        };
+        engine
+            .create_tab(
+                tab,
+                &format!("{url}{page}"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+        for _ in 0..150 {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let local = matches!(
+            evaluate(
+                &mut engine,
+                tab,
+                "localStorage.getItem('zen-persist') === 'yes'"
+            ),
+            JSValue::Boolean(true)
+        );
+        let cookie = matches!(
+            evaluate(
+                &mut engine,
+                tab,
+                "document.cookie.includes('isolation_server=1')"
+            ),
+            JSValue::Boolean(true)
+        );
+        match mode.as_str() {
+            "write-persistent" => {
+                println!("write-local={local}");
+                println!("write-cookie={cookie}");
+            }
+            "read-persistent" => {
+                println!("read-local={local}");
+                println!("read-cookie={cookie}");
+            }
+            "clear-persistent" => {
+                println!("before-clear-local={local}");
+                println!("before-clear-cookie={cookie}");
+                engine.clear_site_data();
+                for _ in 0..200 {
+                    engine.spin();
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let local = matches!(
+                    evaluate(
+                        &mut engine,
+                        tab,
+                        "localStorage.getItem('zen-persist') === 'yes'"
+                    ),
+                    JSValue::Boolean(true)
+                );
+                let cookie = matches!(
+                    evaluate(
+                        &mut engine,
+                        tab,
+                        "document.cookie.includes('isolation_server=1')"
+                    ),
+                    JSValue::Boolean(true)
+                );
+                println!("after-clear-local={local}");
+                println!("after-clear-cookie={cookie}");
+            }
+            _ => {}
+        }
+        engine.close_tab(tab);
+        if mode == "write-persistent" {
+            println!(
+                "clientstorage-dir={}",
+                root.join("clientstorage/default_v1").exists()
+            );
+        }
+        drop(engine);
     }
 
     #[test]
@@ -360,6 +937,84 @@ mod tests {
             );
             engine.close_tab(tab);
         }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_find_count_and_selection_stepping() {
+        let url = format!("{}/find.html", fixture_server().trim_end_matches('/'));
+        let root = std::env::temp_dir().join(format!("zen-find-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        wait_for_complete(&mut engine, tab);
+
+        let count = evaluate(&mut engine, tab, &zen_ui::find_count_script("match"));
+        assert!(
+            matches!(count, JSValue::Number(n) if n == 3.0),
+            "expected 3 matches, got {count:?}"
+        );
+        let zero = evaluate(&mut engine, tab, &zen_ui::find_count_script("zzzzz"));
+        assert!(matches!(zero, JSValue::Number(n) if n == 0.0));
+        let empty = evaluate(&mut engine, tab, &zen_ui::find_count_script(""));
+        assert!(matches!(empty, JSValue::Number(n) if n == 0.0));
+
+        let stepped = evaluate(&mut engine, tab, &zen_ui::find_step_script("match", false));
+        assert!(
+            matches!(stepped, JSValue::Number(n) if n == 3.0),
+            "stepping returned {stepped:?}"
+        );
+        let selected = evaluate(&mut engine, tab, "document.getSelection().toString()");
+        assert!(
+            matches!(&selected, JSValue::String(text) if text == "match"),
+            "selection after first step: {selected:?}"
+        );
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 0.0),
+            "first index {index:?}"
+        );
+
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", false));
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 1.0),
+            "second index {index:?}"
+        );
+
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 0.0),
+            "backwards index {index:?}"
+        );
+
+        // wrap-around forward from the last match returns to the first
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 0.0),
+            "wrap index {index:?}"
+        );
+
+        // stepping to the tail match scrolls it into view
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        let scroll = evaluate(&mut engine, tab, "window.scrollY");
+        assert!(
+            matches!(scroll, JSValue::Number(y) if y > 100.0),
+            "tail match did not scroll into view: {scroll:?}"
+        );
+        let selected_tail = evaluate(&mut engine, tab, "document.getSelection().toString()");
+        assert!(matches!(&selected_tail, JSValue::String(text) if text == "match"));
+
+        engine.close_tab(tab);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
