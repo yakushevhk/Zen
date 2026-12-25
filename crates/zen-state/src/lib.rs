@@ -297,7 +297,7 @@ pub struct BrowserState {
 
 impl Default for BrowserState {
     fn default() -> Self {
-        let workspace = Workspace::new("Default", "#8b8b93", "folder");
+        let workspace = Workspace::new("Default", "#7f9f88", "folder");
         let active_workspace = workspace.id;
         Self {
             workspaces: vec![workspace],
@@ -564,6 +564,19 @@ impl BrowserState {
         Some(id)
     }
 
+    pub fn set_split_layout(&mut self, tab: TabId, layout: SplitLayout) -> bool {
+        let Some(group) = self
+            .split_groups
+            .iter_mut()
+            .find(|group| group.tabs.contains(&tab))
+        else {
+            return false;
+        };
+        group.layout = layout;
+        normalize_split_ratios(group);
+        true
+    }
+
     pub fn update_split_ratios(&mut self, group_id: &str, ratios: Vec<f32>) -> bool {
         let Some(group) = self
             .split_groups
@@ -687,7 +700,7 @@ impl BrowserState {
     pub fn normalize(&mut self) {
         if self.workspaces.is_empty() {
             self.workspaces
-                .push(Workspace::new("Default", "#8b8b93", "folder"));
+                .push(Workspace::new("Default", "#7f9f88", "folder"));
         }
         if !self
             .workspaces
@@ -994,6 +1007,28 @@ mod tests {
                 .split_tabs(vec![first, second], SplitLayout::Horizontal)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn set_split_layout_updates_member_and_normalizes() {
+        let mut state = BrowserState::default();
+        let first = state.new_tab("http://a.test/", false);
+        let second = state.new_tab("http://b.test/", false);
+        let group = state
+            .split_tabs(vec![first, second], SplitLayout::Horizontal)
+            .expect("split created");
+        assert!(state.set_split_layout(first, SplitLayout::Vertical));
+        let group_ref = state
+            .split_groups
+            .iter()
+            .find(|g| g.id == group)
+            .expect("group present");
+        assert!(matches!(group_ref.layout, SplitLayout::Vertical));
+        let sum: f32 = group_ref.ratios.iter().sum();
+        assert!((sum - 1.0).abs() < 0.001, "ratios stay normalized: {sum}");
+        assert!(group_ref.ratios.iter().all(|ratio| *ratio > 0.0));
+        let outsider = state.new_tab("http://c.test/", false);
+        assert!(!state.set_split_layout(outsider, SplitLayout::Grid));
     }
 
     #[test]

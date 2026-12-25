@@ -76,6 +76,19 @@ pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
 const WARNING_STRIP_HEIGHT: f32 = 28.0;
 
+fn palette_layout(viewport_h: f32) -> (f32, f32) {
+    let top = if viewport_h < 500.0 { 24.0 } else { 72.0 };
+    let max_h = (viewport_h - top - 150.0).clamp(90.0, 320.0);
+    (top, max_h)
+}
+
+fn clamped_menu_x(pane_x: f32, pane_w: f32, menu_w: f32, viewport_right: f32, min_x: f32) -> f32 {
+    let right_edge = pane_x + pane_w;
+    (right_edge - menu_w - 4.0)
+        .max(pane_x + 4.0)
+        .min((viewport_right - menu_w - 4.0).max(min_x))
+}
+
 fn glance_overlay_size(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
     let width = (viewport_w - 48.0).clamp(120.0, 900.0);
     let height = (viewport_h - 176.0).clamp(120.0, 620.0);
@@ -469,6 +482,7 @@ pub struct BrowserView {
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
     palette_selection: usize,
+    palette_scroll: gpui::ScrollHandle,
     find_input: Entity<TextInput>,
     prompt_input: Entity<TextInput>,
     web_focus: FocusHandle,
@@ -777,6 +791,7 @@ impl BrowserView {
             address,
             palette_input,
             palette_selection: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
             find_input,
             prompt_input,
             web_focus: cx.focus_handle().tab_stop(true),
@@ -1849,6 +1864,14 @@ impl BrowserView {
             let len = count + 1;
             let current = self.palette_selection.min(len - 1) as isize;
             self.palette_selection = (current + delta).rem_euclid(len as isize) as usize;
+            // Rows are direct children of the scroll container; selection 0 means the
+            // typed-query action, so row N maps to child index N - 1.
+            if self.palette_selection > 0 {
+                self.palette_scroll
+                    .scroll_to_item(self.palette_selection - 1);
+            } else {
+                self.palette_scroll.scroll_to_item(0);
+            }
         }
         cx.notify();
     }
@@ -2290,7 +2313,7 @@ impl BrowserView {
     fn compact_sidebar_hidden(&self) -> bool {
         matches!(
             self.state.settings.compact,
-            CompactMode::HideSidebar | CompactMode::HideBoth | CompactMode::HideToolbar
+            CompactMode::HideSidebar | CompactMode::HideBoth
         )
     }
 
@@ -2630,6 +2653,18 @@ impl BrowserView {
             .on_click(on_click)
     }
 
+    fn tint(base: gpui::Hsla, tint: gpui::Hsla, amount: f32) -> gpui::Hsla {
+        let b: gpui::Rgba = base.into();
+        let t: gpui::Rgba = tint.into();
+        gpui::Rgba {
+            r: b.r + (t.r - b.r) * amount,
+            g: b.g + (t.g - b.g) * amount,
+            b: b.b + (t.b - b.b) * amount,
+            a: 1.0,
+        }
+        .into()
+    }
+
     fn color_from_hex(value: &str, fallback: gpui::Hsla) -> gpui::Hsla {
         let hex = value.trim().trim_start_matches('#');
         if hex.len() == 6
@@ -2808,11 +2843,11 @@ impl BrowserView {
             .flex()
             .items_center()
             .gap_2()
-            .rounded_md()
+            .rounded_lg()
             .px_2()
-            .h(px(if compact_row { 30.0 } else { 34.0 }))
+            .h(px(if compact_row { 30.0 } else { 36.0 }))
             .bg(if active {
-                colors.hover
+                colors.active
             } else if split_selected {
                 colors.accent.opacity(0.10)
             } else {
@@ -2822,8 +2857,6 @@ impl BrowserView {
             .border_1()
             .border_color(if split_selected {
                 colors.accent.opacity(0.34)
-            } else if active {
-                colors.border
             } else {
                 gpui::transparent_black()
             })
@@ -2998,17 +3031,6 @@ impl BrowserView {
             )
     }
 
-    fn render_section_label(label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        div()
-            .px_2()
-            .pt_2()
-            .pb_1()
-            .text_xs()
-            .text_color(colors.fg_subtle)
-            .child(label)
-    }
-
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
@@ -3079,9 +3101,14 @@ impl BrowserView {
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
+        let essential_tabs = tabs
+            .iter()
+            .filter(|tab| tab.essential)
+            .cloned()
+            .collect::<Vec<_>>();
         let pinned_tabs = tabs
             .iter()
-            .filter(|tab| tab.pinned || tab.essential)
+            .filter(|tab| tab.pinned && !tab.essential)
             .cloned()
             .collect::<Vec<_>>();
         let normal_tabs = tabs
@@ -3090,6 +3117,98 @@ impl BrowserView {
             .cloned()
             .collect::<Vec<_>>();
 
+        let essential_tiles: Vec<_> = essential_tabs
+            .iter()
+            .map(|tab| {
+                let id = tab.id;
+                let active = self.state.active_tab == Some(id);
+                let icon = self.tab_icon(tab, colors.fg_muted);
+                let ghost_title = tab.display_title().to_string();
+                let split_selected = self.split_selection.contains(&id);
+                div()
+                    .id(("essential-tile", uuid_key(&id.0)))
+                    .group("essential-tile")
+                    .size(px(46.0))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if split_selected {
+                        colors.accent.opacity(0.7)
+                    } else if active {
+                        colors.border_strong
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(if active {
+                        colors.active
+                    } else {
+                        colors.surface.opacity(0.6)
+                    })
+                    .hover(|el| el.bg(colors.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_drag(
+                        BrowserTabDrag {
+                            owner: sidebar_owner,
+                            tab: id,
+                        },
+                        move |_, _, _, cx| DragGhost::new(ghost_title.clone().into(), None, cx),
+                    )
+                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                        if drag.owner == sidebar_owner {
+                            style.border_color(colors.accent)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &BrowserTabDrag, _, cx| {
+                        if drag.owner == sidebar_owner && drag.tab != id {
+                            this.state.move_tab_before(drag.tab, id);
+                            this.mark_state_dirty();
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.modifiers.shift {
+                                if this.split_selection.contains(&id) {
+                                    this.split_selection.retain(|item| *item != id);
+                                } else if this.split_selection.len() < 4 {
+                                    this.split_selection.push(id);
+                                }
+                            } else {
+                                this.split_selection.clear();
+                                this.select_tab(id, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().size(px(20.0)).child(icon))
+                    .child(
+                        div()
+                            .invisible()
+                            .group_hover("essential-tile", |el| el.visible())
+                            .absolute()
+                            .top(px(-4.0))
+                            .right(px(-4.0))
+                            .child(
+                                Self::button(
+                                    ("close-essential", uuid_key(&id.0)),
+                                    IconName::X,
+                                    "Close tab",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.close_tab(id);
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Sm),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         let mut pinned_elements = Vec::new();
         for tab in pinned_tabs {
             pinned_elements.push(self.render_tab_row(&tab, true, cx).into_any_element());
@@ -3143,29 +3262,16 @@ impl BrowserView {
             .state
             .workspaces
             .iter()
-            .enumerate()
-            .map(|(index, workspace)| {
+            .map(|workspace| {
                 let active = workspace.id == self.state.active_workspace;
                 let color = Self::color_from_hex(&workspace.color, colors.accent);
                 div()
                     .id(("workspace", uuid_key(&workspace.id.0)))
-                    .size(px(32.0))
-                    .rounded_md()
+                    .size(px(22.0))
+                    .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(if active {
-                        colors.hover
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|el| el.bg(colors.hover.opacity(0.7)))
-                    .border_1()
-                    .border_color(if active {
-                        colors.border_strong
-                    } else {
-                        gpui::transparent_black()
-                    })
                     .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
                         if drag.owner == sidebar_owner {
                             style.border_color(colors.accent)
@@ -3193,9 +3299,14 @@ impl BrowserView {
                         }),
                     )
                     .child(
-                        Icon::new(Self::workspace_icon(index))
-                            .size(IconSize::Md)
-                            .color(if active { color } else { colors.fg_muted }),
+                        div()
+                            .size(px(if active { 10.0 } else { 8.0 }))
+                            .rounded_full()
+                            .bg(if active {
+                                color
+                            } else {
+                                colors.fg_muted.opacity(0.55)
+                            }),
                     )
                     .into_any_element()
             })
@@ -3207,251 +3318,242 @@ impl BrowserView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(colors.sunken)
-            .border_color(colors.border)
-            .when(!self.state.settings.sidebar_right, |el| el.border_r_1())
-            .when(self.state.settings.sidebar_right, |el| el.border_l_1())
+            .bg(Self::tint(colors.sunken, workspace_color, 0.30))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.compact_hover != *hovered {
                     this.compact_hover = *hovered;
                     cx.notify();
                 }
             }))
-            .child(
-                div()
-                    .id("sidebar-titlebar")
-                    .h(px(40.0))
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                    .child(
-                        Self::button(
-                            "browser-menu",
-                            IconName::Ellipsis,
-                            "Settings and browser menu",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.show_menu = !this.show_menu;
-                                if this.show_menu {
-                                    this.embedder_controls.clear();
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Self::button(
-                            "back",
-                            IconName::ArrowLeft,
-                            "Back",
-                            !can_back,
-                            cx.listener(|this, _, _, cx| {
-                                this.active_engine_call(|engine, id| {
-                                    engine.go_back(id);
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(
-                        Self::button(
-                            "forward",
-                            IconName::ArrowRight,
-                            "Forward",
-                            !can_forward,
-                            cx.listener(|this, _, _, cx| {
-                                this.active_engine_call(|engine, id| {
-                                    engine.go_forward(id);
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(
-                        Self::button(
-                            "reload-stop",
-                            if loading {
-                                IconName::X
-                            } else {
-                                IconName::RotateCw
-                            },
-                            if loading { "Stop" } else { "Reload" },
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                if loading {
-                                    this.active_engine_call(|engine, id| {
-                                        engine.stop(id);
-                                    });
-                                } else {
-                                    this.active_engine_call(|engine, id| {
-                                        engine.reload(id);
-                                    });
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(
-                        Self::button(
-                            "window-minimize",
-                            IconName::Minus,
-                            "Minimize window",
-                            false,
-                            cx.listener(|_, _, window, _| window.minimize_window()),
-                        )
-                        .size(ControlSize::Md),
-                    )
-                    .child(
-                        Self::button(
-                            "window-zoom",
-                            IconName::Square,
-                            "Maximize or restore window",
-                            false,
-                            cx.listener(|_, _, window, _| window.zoom_window()),
-                        )
-                        .size(ControlSize::Md),
-                    )
-                    .child(
-                        Self::button(
-                            "window-close",
-                            IconName::X,
-                            "Close window",
-                            false,
-                            cx.listener(|_, _, window, _| window.remove_window()),
-                        )
-                        .size(ControlSize::Md),
-                    ),
-            )
-            .when(!split_active, |el| {
-                el.child(
-                    div().px_2().pb_2().child(
+            .when(
+                !matches!(self.state.settings.compact, CompactMode::HideToolbar),
+                |el| {
+                    el.child(
                         div()
-                            .relative()
-                            .w_full()
-                            .child(self.render_address_input(security, false, cx))
-                            .when(!address_focused, |el| {
-                                el.child(
-                                    div()
-                                        .id("sidebar-address-collapsed")
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(colors.border)
-                                        .bg(colors.surface)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_2()
-                                        .hover(|el| el.bg(colors.hover.opacity(0.62)))
-                                        .occlude()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                this.focus_address(window, cx);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(
-                                            Icon::new(security_icon(security))
-                                                .size(IconSize::Sm)
-                                                .color(match security {
-                                                    ConnectionSecurity::HttpsUnknown => {
-                                                        colors.fg_muted
-                                                    }
-                                                    ConnectionSecurity::HttpInsecure => {
-                                                        colors.warning
-                                                    }
-                                                    ConnectionSecurity::NonNetwork => {
-                                                        colors.fg_muted
-                                                    }
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(if has_active_tab {
-                                                    colors.fg
-                                                } else {
-                                                    colors.fg_muted
-                                                })
-                                                .child(display_host.clone()),
-                                        ),
-                                )
-                            }),
-                    ),
-                )
-            })
-            .child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(colors.fg_subtle)
-                            .child("SPACE"),
-                    )
-                    .child(
-                        div()
-                            .h(px(32.0))
-                            .px_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                            .id("sidebar-titlebar")
+                            .h(px(40.0))
+                            .px_1()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move();
+                            })
                             .child(
-                                Icon::new(Self::workspace_icon(workspace_index))
-                                    .size(IconSize::Md)
-                                    .color(workspace_color),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_sm()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(workspace_name),
-                            )
-                            .when(self.private, |el| {
-                                el.border_color(colors.info).child(
-                                    div()
-                                        .h(px(20.0))
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(colors.info.opacity(0.14))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            Icon::new(IconName::Shield)
-                                                .size(IconSize::Xs)
-                                                .color(colors.info),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(colors.info)
-                                                .child("Private"),
-                                        ),
+                                Self::button(
+                                    "browser-menu",
+                                    IconName::Ellipsis,
+                                    "Settings and browser menu",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.show_menu = !this.show_menu;
+                                        if this.show_menu {
+                                            this.embedder_controls.clear();
+                                        }
+                                        cx.notify();
+                                    }),
                                 )
-                            }),
-                    ),
+                                .size(ControlSize::Lg),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Self::button(
+                                    "back",
+                                    IconName::ArrowLeft,
+                                    "Back",
+                                    !can_back,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.active_engine_call(|engine, id| {
+                                            engine.go_back(id);
+                                        });
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                            .child(
+                                Self::button(
+                                    "forward",
+                                    IconName::ArrowRight,
+                                    "Forward",
+                                    !can_forward,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.active_engine_call(|engine, id| {
+                                            engine.go_forward(id);
+                                        });
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                            .child(
+                                Self::button(
+                                    "reload-stop",
+                                    if loading {
+                                        IconName::X
+                                    } else {
+                                        IconName::RotateCw
+                                    },
+                                    if loading { "Stop" } else { "Reload" },
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if loading {
+                                            this.active_engine_call(|engine, id| {
+                                                engine.stop(id);
+                                            });
+                                        } else {
+                                            this.active_engine_call(|engine, id| {
+                                                engine.reload(id);
+                                            });
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                            .child(
+                                Self::button(
+                                    "window-minimize",
+                                    IconName::Minus,
+                                    "Minimize window",
+                                    false,
+                                    cx.listener(|_, _, window, _| window.minimize_window()),
+                                )
+                                .size(ControlSize::Md),
+                            )
+                            .child(
+                                Self::button(
+                                    "window-zoom",
+                                    IconName::Square,
+                                    "Maximize or restore window",
+                                    false,
+                                    cx.listener(|_, _, window, _| window.zoom_window()),
+                                )
+                                .size(ControlSize::Md),
+                            )
+                            .child(
+                                Self::button(
+                                    "window-close",
+                                    IconName::X,
+                                    "Close window",
+                                    false,
+                                    cx.listener(|_, _, window, _| window.remove_window()),
+                                )
+                                .size(ControlSize::Md),
+                            ),
+                    )
+                },
+            )
+            .when(
+                !split_active && !matches!(self.state.settings.compact, CompactMode::HideToolbar),
+                |el| {
+                    el.child(
+                        div().px_2().pb_2().child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .child(self.render_address_input(security, false, cx))
+                                .when(!address_focused, |el| {
+                                    el.child(
+                                        div()
+                                            .id("sidebar-address-collapsed")
+                                            .absolute()
+                                            .inset_0()
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .bg(colors.surface)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap_2()
+                                            .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                                            .occlude()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.focus_address(window, cx);
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                Icon::new(security_icon(security))
+                                                    .size(IconSize::Sm)
+                                                    .color(match security {
+                                                        ConnectionSecurity::HttpsUnknown => {
+                                                            colors.fg_muted
+                                                        }
+                                                        ConnectionSecurity::HttpInsecure => {
+                                                            colors.warning
+                                                        }
+                                                        ConnectionSecurity::NonNetwork => {
+                                                            colors.fg_muted
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(if has_active_tab {
+                                                        colors.fg
+                                                    } else {
+                                                        colors.fg_muted
+                                                    })
+                                                    .child(display_host.clone()),
+                                            ),
+                                    )
+                                }),
+                        ),
+                    )
+                },
+            )
+            .child(
+                div().px_2().pb_2().child(div()).child(
+                    div()
+                        .h(px(32.0))
+                        .px_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(Self::workspace_icon(workspace_index))
+                                .size(IconSize::Md)
+                                .color(workspace_color),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(workspace_name),
+                        )
+                        .when(self.private, |el| {
+                            el.border_color(colors.info).child(
+                                div()
+                                    .h(px(20.0))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(colors.info.opacity(0.14))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Icon::new(IconName::Shield)
+                                            .size(IconSize::Xs)
+                                            .color(colors.info),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(colors.info).child("Private"),
+                                    ),
+                            )
+                        }),
+                ),
             )
             .child(
                 div()
@@ -3463,6 +3565,17 @@ impl BrowserView {
                     .pb_2()
                     .flex()
                     .flex_col()
+                    .when(!essential_tiles.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mx_1()
+                                .my_1()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(essential_tiles),
+                        )
+                    })
                     .child(
                         div()
                             .id("new-tab-row")
@@ -3492,51 +3605,53 @@ impl BrowserView {
                     )
                     .child(div().h(px(4.0)))
                     .when(!pinned_elements.is_empty(), |el| {
-                        el.child(Self::render_section_label("PINNED", cx))
-                            .children(pinned_elements)
-                            .child(div().h(px(8.0)))
+                        el.children(pinned_elements).child(div().h(px(8.0)))
                     })
-                    .when(!tab_elements.is_empty(), |el| {
-                        el.child(Self::render_section_label("TABS", cx))
-                            .children(tab_elements)
-                    }),
+                    .children(tab_elements),
             )
             .child(
-                div()
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .px_2()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .children(workspaces)
-                            .child(
-                                Self::button(
-                                    "new-workspace",
-                                    IconName::FolderPlus,
-                                    "New workspace",
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        let palette =
-                                            ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
-                                        let index = this.state.workspaces.len();
-                                        this.state.add_workspace(
-                                            format!("Space {}", index + 1),
-                                            palette[index % palette.len()],
-                                            "folder",
-                                        );
-                                        cx.notify();
-                                    }),
-                                )
-                                .size(ControlSize::Lg),
-                            ),
-                    ),
+                div().px_2().py_2().flex().flex_col().gap_2().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Self::button(
+                                "sidebar-settings",
+                                IconName::Settings,
+                                "Settings",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_settings = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .size(ControlSize::Lg),
+                        )
+                        .child(div().flex_1())
+                        .children(workspaces)
+                        .child(div().flex_1())
+                        .child(
+                            Self::button(
+                                "new-workspace",
+                                IconName::Plus,
+                                "New workspace",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    let palette =
+                                        ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
+                                    let index = this.state.workspaces.len();
+                                    this.state.add_workspace(
+                                        format!("Space {}", index + 1),
+                                        palette[index % palette.len()],
+                                        "folder",
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .size(ControlSize::Lg),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -3642,38 +3757,6 @@ impl BrowserView {
                 )
                 .into_any_element()
         };
-        let menu_open = self.pane_layout_menu == Some(tab_id);
-        macro_rules! layout_row {
-            ($id:literal, $icon:expr, $label:literal, $layout:expr) => {{
-                div()
-                    .id($id)
-                    .h(px(30.0))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .hover(|el| el.bg(colors.hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(group) = this
-                                .state
-                                .split_groups
-                                .iter_mut()
-                                .find(|group| group.tabs.contains(&tab_id))
-                            {
-                                group.layout = $layout;
-                            }
-                            this.pane_layout_menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .child(Icon::new($icon).size(IconSize::Sm).color(colors.fg_muted))
-                    .child($label)
-            }};
-        }
         div()
             .absolute()
             .top(px(0.0))
@@ -3727,75 +3810,131 @@ impl BrowserView {
                 )
                 .size(ControlSize::Sm),
             )
-            .when(menu_open, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(34.0))
-                        .right(px(4.0))
-                        .w(px(168.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.overlay)
-                        .shadow_lg()
-                        .p_1()
-                        .flex()
-                        .flex_col()
-                        .occlude()
-                        .child(layout_row!(
-                            "pane-layout-horizontal",
-                            IconName::Columns2,
-                            "Horizontal",
-                            SplitLayout::Horizontal
-                        ))
-                        .child(layout_row!(
-                            "pane-layout-vertical",
-                            IconName::Rows2,
-                            "Vertical",
-                            SplitLayout::Vertical
-                        ))
-                        .child(layout_row!(
-                            "pane-layout-grid",
-                            IconName::LayoutGrid,
-                            "Grid",
-                            SplitLayout::Grid
-                        ))
-                        .child(
-                            div()
-                                .id("pane-layout-close")
-                                .h(px(30.0))
-                                .px_2()
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
-                                .hover(|el| el.bg(colors.hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(group) = this
-                                            .state
-                                            .split_for_tab(tab_id)
-                                            .map(|group| group.id.clone())
-                                        {
-                                            this.state.unsplit(&group);
-                                            this.mark_state_dirty();
-                                        }
-                                        this.pane_layout_menu = None;
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .size(IconSize::Sm)
-                                        .color(colors.fg_muted),
-                                )
-                                .child("Close split"),
-                        ),
-                )
-            })
+    }
+
+    fn render_pane_layout_menu_root(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let Some(tab_id) = self.pane_layout_menu else {
+            return div().into_any_element();
+        };
+        // Anchor at the pane header of the owning tab, clamped inside the viewport.
+        let viewport_h = self
+            .panes
+            .iter()
+            .map(|pane| pane.y + pane.height)
+            .fold(0.0_f32, f32::max);
+        let Some(pane) = self.panes.iter().find(|pane| pane.tab == tab_id) else {
+            return div().into_any_element();
+        };
+        let (origin_x, origin_y) = self.content_origin();
+        let menu_w = 168.0_f32;
+        let menu_h = 132.0_f32;
+        let pane_x = pane.x + origin_x;
+        let pane_y = pane.y + origin_y;
+        let viewport_w = self
+            .panes
+            .iter()
+            .map(|pane| pane.x + pane.width)
+            .fold(0.0_f32, f32::max)
+            + origin_x;
+        let x = clamped_menu_x(pane_x, pane.width, menu_w, viewport_w, origin_x + 4.0);
+        let below = pane_y + 36.0;
+        let y = if below + menu_h > viewport_h + origin_y {
+            (pane_y + pane.height - menu_h - 4.0).max(origin_y + 4.0)
+        } else {
+            below
+        };
+        macro_rules! layout_row {
+            ($id:literal, $icon:expr, $label:literal, $layout:expr) => {{
+                div()
+                    .id($id)
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .hover(|el| el.bg(colors.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.set_split_layout(tab_id, $layout);
+                            this.mark_state_dirty();
+                            this.pane_layout_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(Icon::new($icon).size(IconSize::Sm).color(colors.fg_muted))
+                    .child($label)
+            }};
+        }
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.overlay)
+            .shadow_lg()
+            .p_1()
+            .flex()
+            .flex_col()
+            .occlude()
+            .child(layout_row!(
+                "pane-layout-horizontal",
+                IconName::Columns2,
+                "Horizontal",
+                SplitLayout::Horizontal
+            ))
+            .child(layout_row!(
+                "pane-layout-vertical",
+                IconName::Rows2,
+                "Vertical",
+                SplitLayout::Vertical
+            ))
+            .child(layout_row!(
+                "pane-layout-grid",
+                IconName::LayoutGrid,
+                "Grid",
+                SplitLayout::Grid
+            ))
+            .child(
+                div()
+                    .id("pane-layout-close")
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .hover(|el| el.bg(colors.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(group) = this
+                                .state
+                                .split_for_tab(tab_id)
+                                .map(|group| group.id.clone())
+                            {
+                                this.state.unsplit(&group);
+                                this.mark_state_dirty();
+                            }
+                            this.pane_layout_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        Icon::new(IconName::X)
+                            .size(IconSize::Sm)
+                            .color(colors.fg_muted),
+                    )
+                    .child("Close split"),
+            )
+            .into_any_element()
     }
 
     fn render_web_content(
@@ -3850,7 +3989,7 @@ impl BrowserView {
                             img(ImageSource::Render(image))
                                 .id(("web-frame", uuid_key(&pane.tab.0)))
                                 .size_full()
-                                .object_fit(gpui::ObjectFit::Fill),
+                                .object_fit(gpui::ObjectFit::Contain),
                         )
                         .into_any_element()
                 } else {
@@ -4806,8 +4945,12 @@ impl BrowserView {
             )
     }
 
-    fn render_palette(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_palette(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        // Cap the overlay inside short viewports: fixed top offset plus input, hint
+        // and padding must leave the results area visible at 420px heights.
+        let viewport_h = f32::from(window.viewport_size().height);
+        let (top, palette_max_h) = palette_layout(viewport_h);
         let query = self.palette_input.read(cx).text().to_string();
         let results = self.state.search_tabs(&query);
         let result_count = results.len().min(12);
@@ -4820,11 +4963,25 @@ impl BrowserView {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(80.0))
+            .pt(px(top))
+            .child(
+                div()
+                    .id("palette-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(theme.colors.backdrop)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_palette = false;
+                            cx.notify();
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .w(gpui::relative(0.92))
-                    .max_w(px(620.0))
+                    .max_w(px(640.0))
                     .rounded_xl()
                     .border_1()
                     .border_color(theme.colors.border)
@@ -4834,8 +4991,16 @@ impl BrowserView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(Input::new(&self.palette_input).clearable())
-                    .children(
+                    .child(Input::new(&self.palette_input).size(ControlSize::Lg).clearable())
+                    .child(
+                        div()
+                            .id("palette-results-scroll")
+                            .max_h(px(palette_max_h))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.palette_scroll)
+                            .flex()
+                            .flex_col()
+                            .children(
                         results
                             .into_iter()
                             .take(12)
@@ -4846,8 +5011,13 @@ impl BrowserView {
                                     || (selection == 0 && row == 0);
                                 div()
                                     .id(("palette-tab", uuid_key(&id.0)))
-                                    .p_2()
-                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .min_h(px(45.0))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .rounded_lg()
                                     .overflow_hidden()
                                     .when(selected, |el| el.bg(theme.colors.selection))
                                     .hover(|el| el.bg(theme.colors.hover))
@@ -4873,6 +5043,7 @@ impl BrowserView {
                                     )
                             })
                             .collect::<Vec<_>>(),
+                            ),
                     )
                     .child(
                         div()
@@ -6193,9 +6364,39 @@ impl BrowserView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Glance"),
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(
+                                                self.glance_url
+                                                    .as_deref()
+                                                    .and_then(|url| {
+                                                        servo::ServoUrl::parse(url).ok()
+                                                    })
+                                                    .and_then(|url| {
+                                                        url.host_str().map(|host| host.to_string())
+                                                    })
+                                                    .unwrap_or_else(|| "Glance".into()),
+                                            ),
+                                    )
+                                    .when_some(self.glance_url.clone(), |el, url| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.colors.fg_muted)
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(url),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -6861,11 +7062,18 @@ impl Render for BrowserView {
             .when(sidebar_visible && sidebar_right, |el| {
                 el.child(self.render_sidebar(window, cx))
             });
+        let chrome_tint = self
+            .state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == self.state.active_workspace)
+            .map(|workspace| Self::color_from_hex(&workspace.color, colors.accent))
+            .unwrap_or(colors.accent);
         let browser = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(colors.bg)
+            .bg(Self::tint(colors.bg, chrome_tint, 0.20))
             .text_color(colors.fg)
             .font_family(font_family)
             .key_context("ZenBrowser")
@@ -7030,11 +7238,18 @@ impl Render for BrowserView {
             .when(self.find_visible, |el| {
                 el.child(self.render_find_bar(window, cx))
             })
+            .when(self.pane_layout_menu.is_some(), |el| {
+                el.child(self.render_pane_layout_menu_root(cx))
+            })
             .when(compact_overlay, |el| {
                 el.child(
                     div()
                         .absolute()
-                        .top(px(0.0))
+                        .top(px(if self.content_unsandboxed {
+                            WARNING_STRIP_HEIGHT
+                        } else {
+                            0.0
+                        }))
                         .bottom(px(0.0))
                         .when(!sidebar_right, |el| el.left(px(0.0)))
                         .when(sidebar_right, |el| el.right(px(0.0)))
@@ -7049,7 +7264,11 @@ impl Render for BrowserView {
                     div()
                         .id("compact-sidebar-edge")
                         .absolute()
-                        .top(px(0.0))
+                        .top(px(if self.content_unsandboxed {
+                            WARNING_STRIP_HEIGHT
+                        } else {
+                            0.0
+                        }))
                         .bottom(px(0.0))
                         .when(!sidebar_right, |el| el.left(px(0.0)))
                         .when(sidebar_right, |el| el.right(px(0.0)))
@@ -7099,7 +7318,9 @@ impl Render for BrowserView {
                 self.show_history || self.show_downloads || self.show_bookmarks,
                 |el| el.child(self.render_panel(cx)),
             )
-            .when(self.show_palette, |el| el.child(self.render_palette(cx)))
+            .when(self.show_palette, |el| {
+                el.child(self.render_palette(window, cx))
+            })
             .when(self.show_settings, |el| el.child(self.render_settings(cx)))
             .when(self.permission_request.is_some(), |el| {
                 el.child(self.render_permission(cx))
@@ -7249,10 +7470,10 @@ pub fn wake_channel() -> (
 mod tests {
     use super::{
         ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
-        choose_hibernation_candidates, connection_security, drain_coalesced_mouse_inputs,
-        find_bar_width, find_response_applies, glance_overlay_size, history_is_private,
-        inherited_private, push_bounded_mouse_input, shifted_split_ratios,
-        suspension_check_is_stale,
+        choose_hibernation_candidates, clamped_menu_x, connection_security,
+        drain_coalesced_mouse_inputs, find_bar_width, find_response_applies, glance_overlay_size,
+        history_is_private, inherited_private, palette_layout, push_bounded_mouse_input,
+        shifted_split_ratios, suspension_check_is_stale,
     };
     use std::collections::HashSet;
 
@@ -7421,6 +7642,38 @@ mod tests {
             None,
             "https://a.test"
         ));
+    }
+
+    #[test]
+    fn palette_layout_stays_inside_short_viewports() {
+        let (top, max_h) = palette_layout(420.0);
+        assert!(
+            top + max_h + 150.0 <= 420.0 + 1.0,
+            "420px: top {top} max_h {max_h}"
+        );
+        assert!(max_h >= 90.0);
+        let (top_wide, max_wide) = palette_layout(900.0);
+        assert_eq!(top_wide, 72.0);
+        assert!(max_wide <= 320.0);
+        let (_, max_tiny) = palette_layout(320.0);
+        assert!(
+            max_tiny >= 90.0,
+            "tiny viewport keeps a usable results area"
+        );
+    }
+
+    #[test]
+    fn clamped_menu_x_never_overflows_right_edge() {
+        // Rightmost narrow pane on a small viewport: menu must shift left, not clip.
+        let x = clamped_menu_x(620.0, 80.0, 168.0, 700.0, 4.0);
+        assert!(x + 168.0 <= 700.0 - 4.0 + 0.01, "x {x}");
+        // Normal wide pane keeps right alignment.
+        let wide = clamped_menu_x(200.0, 500.0, 168.0, 1280.0, 4.0);
+        assert!((wide - (700.0 - 168.0 - 4.0)).abs() < 0.01);
+        // Extremely narrow pane clamps to the left margin instead of negative coords.
+        let tiny = clamped_menu_x(4.0, 40.0, 168.0, 200.0, 4.0);
+        assert!(tiny >= 4.0);
+        assert!(tiny + 168.0 <= 200.0 - 4.0 + 0.01);
     }
 
     #[test]
