@@ -20,6 +20,8 @@
 - Fail-closed security posture: engine-level remote-navigation gate (loopback/local only by default) enforced in both the constellation hook and embedder paths, persistent unsandboxed warning strip, deliberate per-launch `ZEN_UNSAFE_ALLOW_REMOTE=1` opt-in, contradictory sandbox flags refuse engine startup, honest rename of the misleading security-default test.
 - Command palette UX: shared open/close state with fresh query on every open, Up/Down/Enter/Escape keyboard navigation with visible selection, responsive centered width on narrow windows, command hints, focus returned to web content on close.
 - Native tab groups: workspace-scoped create/rename/ungroup that never closes pages, collapsible sidebar headers with member counts, palette and drag-and-drop assignment, pinned/essential/cross-workspace exclusions, close/undo/normalize/migration validation, and auto-expand for active or split-visible members.
+- Native Glance lifecycle rework: single owner+generation teardown through one close path covering replacement, close button, Escape, opener close/navigation, workspace switch, promote and split; redirect-aware promote opens the actual final URL in a new tab without clobbering the opener or unrelated active tabs; ephemeral view resizes with the window and the overlay clamps inside narrow/short viewports.
+- Find in page correctness: per-query generation fencing keyed to the originating tab so late async results from an older query, a previous tab or before a navigation are discarded; invalidation on tab switch/close/navigation; truthful loading/zero/error states; Enter steps to the next match and previous/next buttons only enable with real matches; responsive bar width; focus returns to web content on close.
 - Bounded inactive-tab lifecycle/hibernation, now an explicit opt-in setting (default off, old settings migrate to off) with mid-check invalidation on setting toggle, tab activation/split or navigation; pinned, media, visible-split and unknown-iframe exclusions, explicit sleeping state and lazy reload semantics. Unsaved-form protection is a documented best-effort in-page heuristic (document-start input/change tracking via Servo user scripts plus DOM snapshot comparison), not engine-verified dirty state.
 - Controlled hibernation, same-viewport scroll and Servo render-pipeline benchmark harnesses.
 
@@ -27,7 +29,8 @@
 
 - Servo surfman context destruction no longer panics.
 - `<select>` embedder controls remain open on focus after a narrow vendored `servo-script` upstream fix.
-- Frames are copied only when dirty rather than on every UI pump.
+- Frames are copied only when dirty rather than on every UI pump.- Mouse input coordinates now account for the unsandboxed warning strip: the strip has a fixed height included in the content origin, so clicks land on the intended page element instead of offsetting downward.
+
 - Hidden background tabs are marked invisible to Servo and reduced to 1×1 rendering surfaces until shown again.
 - Address-bar Ctrl+L selects existing text and programmatic navigation no longer leaves stale autocomplete open.
 - `javascript:`/`vbscript:` typed into the address bar is blocked.

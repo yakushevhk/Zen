@@ -74,6 +74,86 @@ pub const SIDEBAR_DEFAULT_WIDTH: f32 = 244.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
+const WARNING_STRIP_HEIGHT: f32 = 28.0;
+
+fn glance_overlay_size(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
+    let width = (viewport_w - 48.0).clamp(120.0, 900.0);
+    let height = (viewport_h - 176.0).clamp(120.0, 620.0);
+    (width, height)
+}
+
+fn find_bar_width(viewport_w: f32) -> f32 {
+    (viewport_w - 48.0).clamp(180.0, 420.0)
+}
+
+pub fn find_count_script(query: &str) -> String {
+    let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(() => {{ \
+            const q = {quoted}; \
+            const hay = (document.body?.innerText || '').toLowerCase(); \
+            const needle = q.toLowerCase(); \
+            const count = needle ? hay.split(needle).length - 1 : 0; \
+            window.__zenFind = {{ q, i: -1 }}; \
+            return count; \
+        }})()"
+    )
+}
+
+pub fn find_step_script(query: &str, backwards: bool) -> String {
+    let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    let direction = if backwards { -1 } else { 1 };
+    format!(
+        "(() => {{ \
+            const q = {quoted}; \
+            if (!q || !document.body) return 0; \
+            const needle = q.toLowerCase(); \
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); \
+            const matches = []; \
+            let node; \
+            while ((node = walker.nextNode())) {{ \
+                const text = (node.nodeValue || '').toLowerCase(); \
+                let idx = 0; \
+                while ((idx = text.indexOf(needle, idx)) !== -1) {{ \
+                    matches.push([node, idx]); \
+                    idx += Math.max(needle.length, 1); \
+                }} \
+            }} \
+            if (!matches.length) return 0; \
+            const state = window.__zenFind && window.__zenFind.q === q \
+                ? window.__zenFind \
+                : {{ q, i: -1 }}; \
+            if (state.i < 0) {{ \
+                state.i = {direction} === 1 ? 0 : matches.length - 1; \
+            }} else {{ \
+                state.i = (state.i + {direction} + matches.length) % matches.length; \
+            }} \
+            window.__zenFind = state; \
+            const [target, offset] = matches[state.i]; \
+            const range = document.createRange(); \
+            range.setStart(target, offset); \
+            range.setEnd(target, Math.min(offset + q.length, (target.nodeValue || '').length)); \
+            const selection = document.getSelection(); \
+            if (selection) {{ \
+                selection.removeAllRanges(); \
+                selection.addRange(range); \
+            }} \
+            if (target.parentElement && target.parentElement.scrollIntoView) {{ \
+                target.parentElement.scrollIntoView({{ block: 'nearest' }}); \
+            }} \
+            return matches.length; \
+        }})()"
+    )
+}
+
+fn find_response_applies(
+    response_generation: u64,
+    current_generation: u64,
+    response_tab: zen_state::TabId,
+    active_tab: Option<zen_state::TabId>,
+) -> bool {
+    response_generation == current_generation && active_tab == Some(response_tab)
+}
 const MAX_PENDING_MOUSE_INPUTS: usize = 256;
 const MAX_LIVE_BACKGROUND_TABS: usize = 8;
 
@@ -394,13 +474,17 @@ pub struct BrowserView {
     show_settings: bool,
     find_visible: bool,
     find_matches: Option<usize>,
-    find_result: Rc<RefCell<Option<usize>>>,
+    find_result: Rc<RefCell<Option<(u64, TabId, usize)>>>,
+    find_generation: u64,
+    find_failed: bool,
+    find_query_text: String,
     status: String,
     content_size: (u32, u32),
     pane_sizes: HashMap<TabId, (u32, u32, u32)>,
     panes: Vec<Pane>,
     _glance: Option<TabId>,
     glance_url: Option<String>,
+    glance_opener: Option<TabId>,
     split_selection: Vec<TabId>,
     permission_request: Option<(TabId, String, String, servo::PermissionRequest)>,
     clear_confirmation: Option<ClearDataRequest>,
@@ -618,9 +702,13 @@ impl BrowserView {
         );
         subscriptions.push(
             cx.subscribe(&find_input, |this, input, event: &InputEvent, cx| {
-                if *event == InputEvent::Changed || *event == InputEvent::Submit {
+                if *event == InputEvent::Changed {
                     let query = input.read(cx).text().to_string();
+                    this.find_query_text = query.clone();
                     this.find_in_page(&query);
+                } else if *event == InputEvent::Submit {
+                    // Enter steps to the next match instead of restarting the search.
+                    this.find_step(false);
                 }
             }),
         );
@@ -687,12 +775,16 @@ impl BrowserView {
             find_visible: false,
             find_matches: None,
             find_result: Rc::new(RefCell::new(None)),
+            find_generation: 0,
+            find_failed: false,
+            find_query_text: String::new(),
             status: String::new(),
             content_size: (1024, 768),
             pane_sizes: HashMap::new(),
             panes: Vec::new(),
             _glance: None,
             glance_url: None,
+            glance_opener: None,
             split_selection: Vec::new(),
             permission_request: None,
             clear_confirmation: None,
@@ -918,9 +1010,19 @@ impl BrowserView {
                 }
             }
         }
-        if let Some(matches) = self.find_result.borrow_mut().take() {
-            self.find_matches = Some(matches);
-            changed = true;
+        if let Some((generation, tab, matches)) = self.find_result.borrow_mut().take() {
+            // Generation fencing: a late response from an older query, a previous tab
+            // or before a navigation is discarded instead of overwriting fresh state.
+            if find_response_applies(generation, self.find_generation, tab, self.state.active_tab) {
+                if matches == usize::MAX {
+                    self.find_matches = None;
+                    self.find_failed = true;
+                } else {
+                    self.find_matches = Some(matches);
+                    self.find_failed = false;
+                }
+                changed = true;
+            }
         }
         for (tab, frame) in shared.drain_dirty_frames() {
             let old = self.frame_cache.get(&tab).map(|image| image.id);
@@ -943,6 +1045,14 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
+                if self._glance == Some(tab) {
+                    // Track redirects inside the ephemeral view so promote/split use
+                    // the actual final URL rather than the captured request URL.
+                    self.glance_url = Some(url.clone());
+                } else if self.glance_opener == Some(tab) && self._glance.is_some() {
+                    // The opener navigated away: the preview loses its context.
+                    self.close_glance();
+                }
                 self.suspension_checks.remove(&tab);
                 self.suspension_blocked.remove(&tab);
                 let private = history_is_private(&self.state, tab, self.private);
@@ -1036,13 +1146,17 @@ impl BrowserView {
                 self.state.active_tab = Some(tab);
                 self.mark_state_dirty();
             }
-            EngineEvent::GlanceRequested { url, .. } => {
+            EngineEvent::GlanceRequested { tab, url } => {
+                // A new request replaces any existing glance; the old ephemeral engine
+                // tab is closed first so repeat/late requests cannot orphan it.
+                self.close_glance();
                 let glance = TabId::new();
                 if let Some(engine) = &mut self.engine {
                     match engine.create_tab(glance, &url, dpi::PhysicalSize::new(900, 620), 1.0) {
                         Ok(()) => {
                             self._glance = Some(glance);
                             self.glance_url = Some(url.clone());
+                            self.glance_opener = Some(tab);
                         }
                         Err(error) => {
                             log::error!("creating glance view failed: {error:#}");
@@ -1402,6 +1516,7 @@ impl BrowserView {
     }
 
     fn navigate_active(&mut self, input: &str, cx: &mut Context<Self>) {
+        self.invalidate_find();
         let url = normalize_url_or_search(input, &self.state.settings.search_engine);
         if let Some(active) = self.state.active_tab {
             if self
@@ -1429,11 +1544,13 @@ impl BrowserView {
 
     fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) -> TabId {
         let id = self.state.new_tab(url, private || self.private);
+        self.invalidate_find();
         self.touch_tab_recency(id);
         self.suspension_blocked.remove(&id);
         self.mark_state_dirty();
         self.create_engine_tab(id, url);
         self.address.update(cx, |input, cx| input.set_text(url, cx));
+        self.requery_find_for_active_tab();
         cx.notify();
         id
     }
@@ -1455,10 +1572,15 @@ impl BrowserView {
         if self._glance == Some(id) {
             self._glance = None;
             self.glance_url = None;
+            self.glance_opener = None;
         }
     }
 
     fn close_tab(&mut self, id: TabId) {
+        self.invalidate_find();
+        if self._glance == Some(id) || self.glance_opener == Some(id) {
+            self.close_glance();
+        }
         if let Some(engine) = &mut self.engine {
             engine.close_tab(id);
             self.wake_engine();
@@ -1500,6 +1622,7 @@ impl BrowserView {
             self.benchmark_event("restore_click");
         }
         self.visibility_epoch += 1;
+        self.invalidate_find();
         self.touch_tab_recency(id);
         self.suspension_blocked.remove(&id);
         if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
@@ -1524,6 +1647,7 @@ impl BrowserView {
                     engine.set_focused(tab.id, tab.id == id);
                 }
             }
+            self.requery_find_for_active_tab();
             cx.notify();
         }
     }
@@ -1706,23 +1830,80 @@ impl BrowserView {
         }
     }
 
-    fn find_in_page(&mut self, query: &str) {
+    /// Invalidate any in-flight find query: responses tagged with an older generation
+    /// or a different tab are discarded instead of overwriting fresh state.
+    fn invalidate_find(&mut self) {
+        self.find_generation = self.find_generation.wrapping_add(1);
         self.find_matches = None;
+        self.find_failed = false;
+    }
+
+    /// Tab activation changes which page the query applies to: re-run the open
+    /// query against the newly active tab instead of showing stale counts or a
+    /// perpetual loading indicator.
+    fn requery_find_for_active_tab(&mut self) {
+        if self.find_visible && !self.find_query_text.trim().is_empty() {
+            let query = self.find_query_text.clone();
+            self.find_in_page(&query);
+        }
+    }
+
+    fn find_in_page(&mut self, query: &str) {
+        self.find_generation = self.find_generation.wrapping_add(1);
+        let generation = self.find_generation;
+        self.find_matches = None;
+        self.find_failed = false;
         *self.find_result.borrow_mut() = None;
         if query.trim().is_empty() {
             return;
         }
-        let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
-        let script = format!(
-            "(() => {{ const q = {quoted}; const hay = (document.body?.innerText || '').toLowerCase(); const needle = q.toLowerCase(); const count = needle ? hay.split(needle).length - 1 : 0; if (window.find) window.find(q, false, false, true, false, false, false); return count; }})()"
-        );
+        let script = find_count_script(query);
         let result_cell = self.find_result.clone();
-        self.active_engine_call(|engine, id| {
-            engine.evaluate(id, script, move |result| {
+        let query_owned = query.to_string();
+        // The response lands inside a later engine pump; waking here guarantees
+        // the applying pump runs even on a fully idle page (no rAF/video activity).
+        let wake = self.engine_wake.clone();
+        let mut issued = false;
+        if let (Some(engine), Some(active)) = (&self.engine, self.state.active_tab) {
+            let cell = result_cell.clone();
+            if engine.evaluate(active, script, move |result| {
                 if let Ok(servo::JSValue::Number(count)) = result {
-                    *result_cell.borrow_mut() = Some(count.max(0.0) as usize);
+                    *cell.borrow_mut() = Some((generation, active, count.max(0.0) as usize));
+                } else {
+                    log::warn!(
+                        "find-in-page evaluation failed for query {query_owned:?}: {result:?}"
+                    );
+                    *cell.borrow_mut() = Some((generation, active, usize::MAX));
                 }
-            });
+                let _ = wake.unbounded_send(());
+            }) {
+                issued = true;
+                self.wake_engine();
+            }
+        }
+        if !issued {
+            // No engine or no webview for the active tab: say so instead of
+            // showing a perpetual loading indicator.
+            if let Some(active) = self.state.active_tab {
+                *result_cell.borrow_mut() = Some((generation, active, usize::MAX));
+            } else {
+                self.find_failed = true;
+            }
+        }
+    }
+
+    /// Step the in-page find selection. Servo 0.9 has no `window.find`, so stepping
+    /// is a real TreeWalker/Range/Selection implementation evaluated in the page:
+    /// the selection object genuinely changes (and scrolls into view); whether the
+    /// highlight is painted depends on Servo's selection rendering.
+    fn find_step(&mut self, backwards: bool) {
+        let query = self.find_query_text.clone();
+        if query.trim().is_empty() {
+            return;
+        }
+        let script = find_step_script(&query, backwards);
+        self.active_engine_call(|engine, id| {
+            engine.evaluate(id, script, |_| {});
         });
     }
 
@@ -1944,6 +2125,9 @@ impl BrowserView {
     }
 
     fn select_workspace(&mut self, id: zen_state::WorkspaceId, cx: &mut Context<Self>) {
+        if self.state.active_workspace != id {
+            self.close_glance();
+        }
         if id == self.state.active_workspace {
             return;
         }
@@ -2007,7 +2191,12 @@ impl BrowserView {
         } else {
             0.0
         };
-        (x, 0.0)
+        let y = if self.content_unsandboxed {
+            WARNING_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        (x, y)
     }
 
     fn content_rect(&self, viewport: gpui::Size<gpui::Pixels>) -> (f32, f32, f32, f32) {
@@ -2018,7 +2207,7 @@ impl BrowserView {
             0.0
         };
         let width = (f32::from(viewport.width) - sidebar).max(1.0);
-        let height = f32::from(viewport.height).max(1.0);
+        let height = (f32::from(viewport.height) - y).max(1.0);
         (x, y, width, height)
     }
 
@@ -3939,14 +4128,22 @@ impl BrowserView {
             })
     }
 
-    fn render_find_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let viewport_width = f32::from(window.viewport_size().width);
+        let width = find_bar_width(viewport_width);
+        let top = 8.0
+            + if self.content_unsandboxed {
+                WARNING_STRIP_HEIGHT
+            } else {
+                0.0
+            };
         div()
             .absolute()
-            .top(px(16.0))
+            .top(px(top))
             .right(px(20.0))
             .h(px(40.0))
-            .w(px(420.0))
+            .w(px(width))
             .flex()
             .items_center()
             .gap_2()
@@ -3969,10 +4166,41 @@ impl BrowserView {
                     .text_xs()
                     .text_color(theme.colors.fg_muted)
                     .whitespace_nowrap()
-                    .child(
-                        self.find_matches
-                            .map_or("Find".into(), |count| format!("{count}")),
-                    ),
+                    .child(if self.find_failed {
+                        "Unavailable".to_string()
+                    } else if self.find_query_text.trim().is_empty() {
+                        "Find".to_string()
+                    } else if let Some(count) = self.find_matches {
+                        format!("{count}")
+                    } else {
+                        "…".to_string()
+                    }),
+            )
+            .child(
+                Self::button(
+                    "find-prev",
+                    IconName::ChevronUp,
+                    "Previous match",
+                    self.find_matches.unwrap_or(0) == 0,
+                    cx.listener(|this, _, _, cx| {
+                        this.find_step(true);
+                        cx.notify();
+                    }),
+                )
+                .size(ControlSize::Md),
+            )
+            .child(
+                Self::button(
+                    "find-next",
+                    IconName::ChevronDown,
+                    "Next match",
+                    self.find_matches.unwrap_or(0) == 0,
+                    cx.listener(|this, _, _, cx| {
+                        this.find_step(false);
+                        cx.notify();
+                    }),
+                )
+                .size(ControlSize::Md),
             )
             .child(
                 Self::button(
@@ -3980,8 +4208,10 @@ impl BrowserView {
                     IconName::X,
                     "Close find",
                     false,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.find_visible = false;
+                        this.invalidate_find();
+                        window.focus(&this.web_focus.clone(), cx);
                         cx.notify();
                     }),
                 )
@@ -4122,12 +4352,18 @@ impl BrowserView {
         self.show_downloads = false;
         self.show_bookmarks = false;
         self.show_settings = false;
+        if self.find_visible {
+            self.invalidate_find();
+        }
         self.find_visible = false;
         self.pane_layout_menu = None;
         self.clear_confirmation = None;
         self.import_confirmation = None;
         self.split_selection.clear();
         self.embedder_controls.clear();
+        if self._glance.is_some() {
+            self.close_glance();
+        }
         if had_overlay {
             window.focus(&self.web_focus.clone(), cx);
         }
@@ -5585,11 +5821,42 @@ impl BrowserView {
         }
     }
 
+    /// Single owner of glance teardown: every exit path (close button, Escape,
+    /// promote, split, replacement, opener close, workspace switch) goes through this
+    /// so the ephemeral engine tab and its caches can never be orphaned.
+    fn close_glance(&mut self) {
+        if let Some(id) = self._glance.take() {
+            if let Some(engine) = self.engine.as_mut() {
+                engine.close_tab(id);
+            }
+            self.cleanup_view_state(id);
+        }
+        self.glance_url = None;
+        self.glance_opener = None;
+    }
+
     fn render_glance(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 96.0).clamp(420.0, 900.0);
-        let height = (f32::from(viewport.height) - 170.0).clamp(300.0, 620.0);
+        // Fit inside the viewport first, then apply comfort bounds: on narrow or short
+        // windows the glance shrinks below 420x300 instead of overflowing the screen.
+        let (width, height) =
+            glance_overlay_size(f32::from(viewport.width), f32::from(viewport.height));
+        let scale = window.scale_factor();
+        if let Some(glance_id) = self._glance {
+            let size = (
+                (width * scale).round().max(1.0) as u32,
+                (height * scale).round().max(1.0) as u32,
+            );
+            let key = (size.0, size.1, (scale * 1000.0).round() as u32);
+            if self.pane_sizes.get(&glance_id) != Some(&key) {
+                self.pane_sizes.insert(glance_id, key);
+                if let Some(engine) = &self.engine {
+                    engine.resize(glance_id, dpi::PhysicalSize::new(size.0, size.1));
+                    engine.set_scale(glance_id, scale);
+                }
+            }
+        }
         let origin_x = (f32::from(viewport.width) - width) / 2.0;
         let origin_y = 56.0_f32;
         let glance = self._glance;
@@ -5639,14 +5906,11 @@ impl BrowserView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.glance_url.clone() {
-                                                if let Some(id) = this._glance.take() {
-                                                    if let Some(engine) = this.engine.as_mut() {
-                                                        engine.close_tab(id);
-                                                    }
-                                                    this.cleanup_view_state(id);
-                                                }
-                                                this.glance_url = None;
-                                                this.navigate_active(&url, cx);
+                                                this.close_glance();
+                                                // Promote opens the actual (post-redirect) page
+                                                // in a new tab: the opener's own page is never
+                                                // clobbered and an unrelated active tab is untouched.
+                                                this.new_tab(&url, false, cx);
                                             }
                                         }),
                                     ))
@@ -5657,13 +5921,7 @@ impl BrowserView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.glance_url.clone() {
-                                                if let Some(id) = this._glance.take() {
-                                                    if let Some(engine) = this.engine.as_mut() {
-                                                        engine.close_tab(id);
-                                                    }
-                                                    this.cleanup_view_state(id);
-                                                }
-                                                this.glance_url = None;
+                                                this.close_glance();
                                                 let source = this.state.active_tab;
                                                 let glance_tab = this.new_tab(&url, false, cx);
                                                 if let Some(source) = source {
@@ -5679,6 +5937,11 @@ impl BrowserView {
                                                         )
                                                         .is_some()
                                                     {
+                                                        this.status =
+                                                            "Glance opened in split view".into();
+                                                    } else {
+                                                        this.status =
+                                                            "Could not create split view".into();
                                                     }
                                                 }
                                             }
@@ -5690,13 +5953,7 @@ impl BrowserView {
                                         "Close glance",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            if let Some(id) = this._glance.take() {
-                                                if let Some(engine) = this.engine.as_mut() {
-                                                    engine.close_tab(id);
-                                                }
-                                                this.cleanup_view_state(id);
-                                            }
-                                            this.glance_url = None;
+                                            this.close_glance();
                                             cx.notify();
                                         }),
                                     )),
@@ -6384,6 +6641,7 @@ impl Render for BrowserView {
             }))
             .on_action(cx.listener(|this, _: &FindInPage, window, cx| {
                 this.find_visible = true;
+                this.requery_find_for_active_tab();
                 let focus = this.find_input.read(cx).focus().clone();
                 window.focus(&focus, cx);
                 cx.notify();
@@ -6434,7 +6692,6 @@ impl Render for BrowserView {
                     }
                 }),
             )
-            .when(self.find_visible, |el| el.child(self.render_find_bar(cx)))
             .when(self.content_unsandboxed, |el| {
                 el.child(
                     div()
@@ -6443,7 +6700,9 @@ impl Render for BrowserView {
                         .items_center()
                         .gap_2()
                         .px_3()
-                        .py_1()
+                        .h(px(WARNING_STRIP_HEIGHT))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
                         .bg(colors.warning.opacity(0.14))
                         .border_b_1()
                         .border_color(colors.warning.opacity(0.5))
@@ -6465,6 +6724,9 @@ impl Render for BrowserView {
                 )
             })
             .child(content)
+            .when(self.find_visible, |el| {
+                el.child(self.render_find_bar(window, cx))
+            })
             .when(compact_overlay, |el| {
                 el.child(
                     div()
@@ -6685,7 +6947,8 @@ mod tests {
     use super::{
         ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
         choose_hibernation_candidates, connection_security, drain_coalesced_mouse_inputs,
-        history_is_private, inherited_private, push_bounded_mouse_input, shifted_split_ratios,
+        find_bar_width, find_response_applies, glance_overlay_size, history_is_private,
+        inherited_private, push_bounded_mouse_input, shifted_split_ratios,
         suspension_check_is_stale,
     };
     use std::collections::HashSet;
@@ -6855,5 +7118,37 @@ mod tests {
             None,
             "https://a.test"
         ));
+    }
+
+    #[test]
+    fn glance_overlay_size_stays_inside_narrow_and_short_viewports() {
+        let (w, h) = glance_overlay_size(1280.0, 900.0);
+        assert_eq!((w, h), (900.0, 620.0));
+        let (w, h) = glance_overlay_size(360.0, 300.0);
+        assert!(w + 48.0 <= 360.0 + 1.0, "width {w} overflows 360 viewport");
+        assert!(
+            56.0 + h + 34.0 <= 300.0 + 1.0,
+            "height {h} overflows 300 viewport"
+        );
+        let (w, h) = glance_overlay_size(800.0, 600.0);
+        assert!(w <= 800.0 - 47.0 && 56.0 + h + 34.0 <= 600.0 + 1.0);
+    }
+
+    #[test]
+    fn find_bar_width_clamps_to_viewport() {
+        assert_eq!(find_bar_width(1280.0), 420.0);
+        assert_eq!(find_bar_width(300.0), 252.0);
+        assert_eq!(find_bar_width(200.0), 180.0);
+    }
+
+    #[test]
+    fn find_response_fencing_rejects_stale_generation_and_inactive_tab() {
+        let tab = zen_state::TabId::new();
+        let other = zen_state::TabId::new();
+        assert!(find_response_applies(7, 7, tab, Some(tab)));
+        assert!(!find_response_applies(6, 7, tab, Some(tab)));
+        assert!(!find_response_applies(7, 7, tab, Some(other)));
+        assert!(!find_response_applies(7, 7, tab, None));
+        assert!(!find_response_applies(0, u64::MAX, tab, Some(tab)));
     }
 }

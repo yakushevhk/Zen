@@ -62,6 +62,10 @@ mod tests {
                             "../fixtures/wpt/dom/nodes/Element-children.html"
                         )),
                     ),
+                    "/find.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>find fixture</title><h1>alpha match here</h1><div style='height:3000px'>tall spacer</div><p>beta match middle</p><p>gamma match tail</p>".into(),
+                    ),
                     "/suspension.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>suspension fixture</title><input id=name value=typed><select><option>First<option>Second</select><video id=media controls loop></video><div style='height:1600px'>tail</div>".into(),
@@ -933,6 +937,84 @@ mod tests {
             );
             engine.close_tab(tab);
         }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_find_count_and_selection_stepping() {
+        let url = format!("{}/find.html", fixture_server().trim_end_matches('/'));
+        let root = std::env::temp_dir().join(format!("zen-find-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        wait_for_complete(&mut engine, tab);
+
+        let count = evaluate(&mut engine, tab, &zen_ui::find_count_script("match"));
+        assert!(
+            matches!(count, JSValue::Number(n) if n == 3.0),
+            "expected 3 matches, got {count:?}"
+        );
+        let zero = evaluate(&mut engine, tab, &zen_ui::find_count_script("zzzzz"));
+        assert!(matches!(zero, JSValue::Number(n) if n == 0.0));
+        let empty = evaluate(&mut engine, tab, &zen_ui::find_count_script(""));
+        assert!(matches!(empty, JSValue::Number(n) if n == 0.0));
+
+        let stepped = evaluate(&mut engine, tab, &zen_ui::find_step_script("match", false));
+        assert!(
+            matches!(stepped, JSValue::Number(n) if n == 3.0),
+            "stepping returned {stepped:?}"
+        );
+        let selected = evaluate(&mut engine, tab, "document.getSelection().toString()");
+        assert!(
+            matches!(&selected, JSValue::String(text) if text == "match"),
+            "selection after first step: {selected:?}"
+        );
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 0.0),
+            "first index {index:?}"
+        );
+
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", false));
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 1.0),
+            "second index {index:?}"
+        );
+
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 0.0),
+            "backwards index {index:?}"
+        );
+
+        // wrap-around forward from the last match returns to the first
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        let index = evaluate(&mut engine, tab, "window.__zenFind.i");
+        assert!(
+            matches!(index, JSValue::Number(n) if n == 0.0),
+            "wrap index {index:?}"
+        );
+
+        // stepping to the tail match scrolls it into view
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        evaluate(&mut engine, tab, &zen_ui::find_step_script("match", true));
+        let scroll = evaluate(&mut engine, tab, "window.scrollY");
+        assert!(
+            matches!(scroll, JSValue::Number(y) if y > 100.0),
+            "tail match did not scroll into view: {scroll:?}"
+        );
+        let selected_tail = evaluate(&mut engine, tab, "document.getSelection().toString()");
+        assert!(matches!(&selected_tail, JSValue::String(text) if text == "match"));
+
+        engine.close_tab(tab);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
