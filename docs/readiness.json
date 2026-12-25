@@ -439,7 +439,7 @@
         "docs/evidence/ready-p0i-hibernation-setting.png",
         "docs/evidence/ready-p0i-hibernation-setting-on.png"
       ],
-      "verified_sha": "pending-commit",
+      "verified_sha": "ed8dfeabbd900b250853cf34c02b5bf6834eeee8",
       "external_constraints": "Servo 0.9 exposes no WebView/delegate API for form-mutation or dirty-document state (verified by static inspection of webview.rs/webview_delegate.rs: no dirty/beforeunload/form-state member exists). WebViewDelegate::request_unload fires only for document-initiated unloads, not embedder-initiated close, and cannot be queried in advance. A genuine engine-level dirty bit would require new constellation IPC plus patches across the non-vendored servo/constellation/embedder-traits crates \u2014 out of scope. The strongest supported-API implementation (UserContentManager document-start injection) is implemented and remains a page-realm heuristic. Servo 0.9 has no session serialization/reinstantiation API: suspended tabs are lazy reloads, not true restores; back-forward history and JS state are lost. Inaccessible/cross-origin iframes cannot be inspected and conservatively block suspension.",
       "next_step": "Upstream contribution candidate: expose document dirty/mutation state or beforeunload-query capability in servo embedder APIs. Investigate the residual +2-6pp same-viewport scroll CPU delta vs v0.2 control. Do not upgrade the unsaved-form claim beyond 'best-effort heuristic' until an engine-level signal exists."
     },
