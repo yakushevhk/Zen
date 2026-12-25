@@ -372,7 +372,7 @@
       "feature": "Tab hibernation/rendering performance readiness",
       "area": "p0",
       "status": "PARTIAL",
-      "current_result": "Bounded loaded/background/suspended/restoring/crashed lifecycle implemented and exercised on controlled GUI fixtures. Mixed 50-tab workload (9 live + 41 suspended) measured 2009.2 MiB RSS/1151.8 MiB PSS/10 processes versus 8305.5 MiB RSS/3344.0 MiB PSS/51 processes for the same-fixture genuinely-live control; restore click-to-load-complete p50/p95 was 78/97 ms. Dirty forms, media playback position, pinned/essential/loading/restoring/crashed tabs, visible split panes and unknown iframe state are excluded. Same-800x600-viewport scroll CPU versus the checksum-verified v0.2 control was -0.66pp at 1 tab but +6.27/+3.10/+2.28pp at 5/20/50 tabs by median, with substantial run-to-run variance; a supplementary A/B probe favored direct BGRA over forced RGBA (33.05% vs 36.79% median). Memory/hibernation targets are met, but the small scroll regression risk and lack of true session restore keep this PARTIAL.",
+      "current_result": "Bounded loaded/background/suspended/restoring/crashed lifecycle implemented and exercised on controlled GUI fixtures. Mixed 50-tab workload (9 live + 41 suspended) measured 2009.2 MiB RSS/1151.8 MiB PSS/10 processes versus 8305.5 MiB RSS/3344.0 MiB PSS/51 processes for the same-fixture genuinely-live control; restore click-to-load-complete p50/p95 was 78/97 ms. Unsaved-state protection is a best-effort in-page heuristic, honestly documented as such: a document-start input/change event tracker injected through Servo's supported UserContentManager API (proven end-to-end by servo_user_script_dirty_tracker_marks_input_events, including the case where snapshot values are pristine) plus a point-in-time DOM snapshot comparing form values against defaults, media playback positions and same-origin frames. It is not engine-verified dirty state: the tracker runs in the page realm and can be tampered with, programmatic value writes are only caught by the snapshot, post-check script-driven mutation is unobservable, and non-form application state (canvas editors etc.) is undetectable. Hidden tabs receive no user input, so user typing cannot race the check. Dirty-form/media/pinned/split/lazy-restart evidence captured. Same-800x600-viewport scroll CPU versus the checksum-verified v0.2 control was -0.66pp at 1 tab but +6.27/+3.10/+2.28pp at 5/20/50 tabs by median, with substantial run-to-run variance; a supplementary A/B probe favored direct BGRA over forced RGBA (33.05% vs 36.79% median). Memory/hibernation targets are met, but the small scroll regression risk and lack of true session restore keep this PARTIAL.",
       "target": "Bounded inactive-tab hibernation without silent data loss; honest lazy reload rather than false true-restore claim; lower memory/process/FD cost and no avoidable rendering copies or scroll regression.",
       "acceptance": "1/5/20/50/100 controlled tabs measured for RSS/PSS/CPU/process/FD/thread counts over 3 runs with p50/p95; pinned/media/dirty-form/split/pinned GUI evidence; lazy restore and scroll-restoration evidence; render-stage timings at 1/2/4 panes; same-size viewport scroll comparison.",
       "code_paths": [
@@ -402,7 +402,8 @@
         "zen-tests::tests::suspension_safety_script_detects_clean_dirty_form_and_media_position",
         "zen-tests::tests::servo_hidden_webview_still_evaluates_javascript",
         "zen-tests::tests::servo_animation_frames_progress_on_refresh_driver",
-        "GUI controlled hibernation/restore/dirty/media/pinned/split/scroll/BGRA evidence"
+        "GUI controlled hibernation/restore/dirty/media/pinned/split/scroll/BGRA evidence",
+        "zen-tests::tests::servo_user_script_dirty_tracker_marks_input_events"
       ],
       "evidence": [
         "docs/evidence/ready-p0i-hibernation-benchmark.json",
@@ -431,9 +432,9 @@
         "docs/evidence/ready-p0i-animation-test.txt",
         "docs/evidence/ready-p0i-release-build.txt"
       ],
-      "verified_sha": "044f266c96a12c31d021571fec8cfe3ea4614320",
-      "external_constraints": "Servo 0.9 exposes navigation/history notifications and clear_session_history but no supported API to serialize and reinstantiate a WebView session, so suspended tabs are reloaded and back/forward plus JS/page state are not preserved. Cross-origin or otherwise inaccessible iframe state cannot be inspected and conservatively blocks suspension. GPUI 0.3/Servo 0.9 do not expose a supported shared-texture zero-copy path for independently clipped panes; direct BGRA avoids only Zen's extra CPU byte swap and drivers may still convert internally.",
-      "next_step": "upstream/prototyped session-state restore API and native texture path; crash-injection lifecycle test; broader animated/public-page performance benchmark; then P1 interface workflows."
+      "verified_sha": "41102e5591228cac1ab309b0d14c49cf68671880",
+      "external_constraints": "Servo 0.9 exposes no WebView/delegate API for form-mutation or dirty-document state (verified by static inspection of webview.rs/webview_delegate.rs: no dirty/beforeunload/form-state member exists). WebViewDelegate::request_unload fires only for document-initiated unloads, not embedder-initiated close, and cannot be queried in advance. A genuine engine-level dirty bit would require new constellation IPC plus patches across the non-vendored servo/constellation/embedder-traits crates \u2014 out of scope. The strongest supported-API implementation (UserContentManager document-start injection) is implemented and remains a page-realm heuristic. Servo 0.9 has no session serialization/reinstantiation API: suspended tabs are lazy reloads, not true restores; back-forward history and JS state are lost. Inaccessible/cross-origin iframes cannot be inspected and conservatively block suspension.",
+      "next_step": "Upstream contribution candidate: expose document dirty/mutation state or beforeunload-query capability in servo embedder APIs. Investigate the residual +2-6pp same-viewport scroll CPU delta vs v0.2 control. Do not upgrade the unsaved-form claim beyond 'best-effort heuristic' until an engine-level signal exists."
     },
     {
       "id": "PARITY-001",
