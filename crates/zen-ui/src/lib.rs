@@ -2630,6 +2630,18 @@ impl BrowserView {
             .on_click(on_click)
     }
 
+    fn tint(base: gpui::Hsla, tint: gpui::Hsla, amount: f32) -> gpui::Hsla {
+        let b: gpui::Rgba = base.into();
+        let t: gpui::Rgba = tint.into();
+        gpui::Rgba {
+            r: b.r + (t.r - b.r) * amount,
+            g: b.g + (t.g - b.g) * amount,
+            b: b.b + (t.b - b.b) * amount,
+            a: 1.0,
+        }
+        .into()
+    }
+
     fn color_from_hex(value: &str, fallback: gpui::Hsla) -> gpui::Hsla {
         let hex = value.trim().trim_start_matches('#');
         if hex.len() == 6
@@ -2808,11 +2820,11 @@ impl BrowserView {
             .flex()
             .items_center()
             .gap_2()
-            .rounded_md()
+            .rounded_lg()
             .px_2()
-            .h(px(if compact_row { 30.0 } else { 34.0 }))
+            .h(px(if compact_row { 30.0 } else { 36.0 }))
             .bg(if active {
-                colors.hover
+                colors.active
             } else if split_selected {
                 colors.accent.opacity(0.10)
             } else {
@@ -2822,8 +2834,6 @@ impl BrowserView {
             .border_1()
             .border_color(if split_selected {
                 colors.accent.opacity(0.34)
-            } else if active {
-                colors.border
             } else {
                 gpui::transparent_black()
             })
@@ -2998,17 +3008,6 @@ impl BrowserView {
             )
     }
 
-    fn render_section_label(label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        div()
-            .px_2()
-            .pt_2()
-            .pb_1()
-            .text_xs()
-            .text_color(colors.fg_subtle)
-            .child(label)
-    }
-
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
@@ -3079,9 +3078,14 @@ impl BrowserView {
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
+        let essential_tabs = tabs
+            .iter()
+            .filter(|tab| tab.essential)
+            .cloned()
+            .collect::<Vec<_>>();
         let pinned_tabs = tabs
             .iter()
-            .filter(|tab| tab.pinned || tab.essential)
+            .filter(|tab| tab.pinned && !tab.essential)
             .cloned()
             .collect::<Vec<_>>();
         let normal_tabs = tabs
@@ -3090,6 +3094,42 @@ impl BrowserView {
             .cloned()
             .collect::<Vec<_>>();
 
+        let essential_tiles: Vec<_> = essential_tabs
+            .iter()
+            .map(|tab| {
+                let id = tab.id;
+                let active = self.state.active_tab == Some(id);
+                let icon = self.tab_icon(tab, colors.fg_muted);
+                div()
+                    .id(("essential-tile", uuid_key(&id.0)))
+                    .size(px(46.0))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if active {
+                        colors.border_strong
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(if active {
+                        colors.active
+                    } else {
+                        colors.surface.opacity(0.6)
+                    })
+                    .hover(|el| el.bg(colors.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_tab(id, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().size(px(20.0)).child(icon))
+                    .into_any_element()
+            })
+            .collect();
         let mut pinned_elements = Vec::new();
         for tab in pinned_tabs {
             pinned_elements.push(self.render_tab_row(&tab, true, cx).into_any_element());
@@ -3143,29 +3183,16 @@ impl BrowserView {
             .state
             .workspaces
             .iter()
-            .enumerate()
-            .map(|(index, workspace)| {
+            .map(|workspace| {
                 let active = workspace.id == self.state.active_workspace;
                 let color = Self::color_from_hex(&workspace.color, colors.accent);
                 div()
                     .id(("workspace", uuid_key(&workspace.id.0)))
-                    .size(px(32.0))
-                    .rounded_md()
+                    .size(px(22.0))
+                    .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(if active {
-                        colors.hover
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|el| el.bg(colors.hover.opacity(0.7)))
-                    .border_1()
-                    .border_color(if active {
-                        colors.border_strong
-                    } else {
-                        gpui::transparent_black()
-                    })
                     .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
                         if drag.owner == sidebar_owner {
                             style.border_color(colors.accent)
@@ -3193,9 +3220,14 @@ impl BrowserView {
                         }),
                     )
                     .child(
-                        Icon::new(Self::workspace_icon(index))
-                            .size(IconSize::Md)
-                            .color(if active { color } else { colors.fg_muted }),
+                        div()
+                            .size(px(if active { 10.0 } else { 8.0 }))
+                            .rounded_full()
+                            .bg(if active {
+                                color
+                            } else {
+                                colors.fg_muted.opacity(0.55)
+                            }),
                     )
                     .into_any_element()
             })
@@ -3207,10 +3239,7 @@ impl BrowserView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(colors.sunken)
-            .border_color(colors.border)
-            .when(!self.state.settings.sidebar_right, |el| el.border_r_1())
-            .when(self.state.settings.sidebar_right, |el| el.border_l_1())
+            .bg(Self::tint(colors.sunken, workspace_color, 0.10))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.compact_hover != *hovered {
                     this.compact_hover = *hovered;
@@ -3343,7 +3372,7 @@ impl BrowserView {
                                         .id("sidebar-address-collapsed")
                                         .absolute()
                                         .inset_0()
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .border_1()
                                         .border_color(colors.border)
                                         .bg(colors.surface)
@@ -3391,67 +3420,53 @@ impl BrowserView {
                 )
             })
             .child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(colors.fg_subtle)
-                            .child("SPACE"),
-                    )
-                    .child(
-                        div()
-                            .h(px(32.0))
-                            .px_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .hover(|el| el.bg(colors.hover.opacity(0.62)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Icon::new(Self::workspace_icon(workspace_index))
-                                    .size(IconSize::Md)
-                                    .color(workspace_color),
-                            )
-                            .child(
+                div().px_2().pb_2().child(div()).child(
+                    div()
+                        .h(px(32.0))
+                        .px_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(Self::workspace_icon(workspace_index))
+                                .size(IconSize::Md)
+                                .color(workspace_color),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(workspace_name),
+                        )
+                        .when(self.private, |el| {
+                            el.border_color(colors.info).child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_sm()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(workspace_name),
+                                    .h(px(20.0))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(colors.info.opacity(0.14))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Icon::new(IconName::Shield)
+                                            .size(IconSize::Xs)
+                                            .color(colors.info),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(colors.info).child("Private"),
+                                    ),
                             )
-                            .when(self.private, |el| {
-                                el.border_color(colors.info).child(
-                                    div()
-                                        .h(px(20.0))
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(colors.info.opacity(0.14))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            Icon::new(IconName::Shield)
-                                                .size(IconSize::Xs)
-                                                .color(colors.info),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(colors.info)
-                                                .child("Private"),
-                                        ),
-                                )
-                            }),
-                    ),
+                        }),
+                ),
             )
             .child(
                 div()
@@ -3463,6 +3478,17 @@ impl BrowserView {
                     .pb_2()
                     .flex()
                     .flex_col()
+                    .when(!essential_tiles.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mx_1()
+                                .my_1()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(essential_tiles),
+                        )
+                    })
                     .child(
                         div()
                             .id("new-tab-row")
@@ -3492,51 +3518,53 @@ impl BrowserView {
                     )
                     .child(div().h(px(4.0)))
                     .when(!pinned_elements.is_empty(), |el| {
-                        el.child(Self::render_section_label("PINNED", cx))
-                            .children(pinned_elements)
-                            .child(div().h(px(8.0)))
+                        el.children(pinned_elements).child(div().h(px(8.0)))
                     })
-                    .when(!tab_elements.is_empty(), |el| {
-                        el.child(Self::render_section_label("TABS", cx))
-                            .children(tab_elements)
-                    }),
+                    .children(tab_elements),
             )
             .child(
-                div()
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .px_2()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .children(workspaces)
-                            .child(
-                                Self::button(
-                                    "new-workspace",
-                                    IconName::FolderPlus,
-                                    "New workspace",
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        let palette =
-                                            ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
-                                        let index = this.state.workspaces.len();
-                                        this.state.add_workspace(
-                                            format!("Space {}", index + 1),
-                                            palette[index % palette.len()],
-                                            "folder",
-                                        );
-                                        cx.notify();
-                                    }),
-                                )
-                                .size(ControlSize::Lg),
-                            ),
-                    ),
+                div().px_2().py_2().flex().flex_col().gap_2().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Self::button(
+                                "sidebar-settings",
+                                IconName::Settings,
+                                "Settings",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_settings = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .size(ControlSize::Lg),
+                        )
+                        .child(div().flex_1())
+                        .children(workspaces)
+                        .child(div().flex_1())
+                        .child(
+                            Self::button(
+                                "new-workspace",
+                                IconName::Plus,
+                                "New workspace",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    let palette =
+                                        ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
+                                    let index = this.state.workspaces.len();
+                                    this.state.add_workspace(
+                                        format!("Space {}", index + 1),
+                                        palette[index % palette.len()],
+                                        "folder",
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .size(ControlSize::Lg),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -4820,11 +4848,25 @@ impl BrowserView {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(80.0))
+            .pt(px(72.0))
+            .child(
+                div()
+                    .id("palette-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(theme.colors.backdrop)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_palette = false;
+                            cx.notify();
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .w(gpui::relative(0.92))
-                    .max_w(px(620.0))
+                    .max_w(px(640.0))
                     .rounded_xl()
                     .border_1()
                     .border_color(theme.colors.border)
@@ -4834,7 +4876,7 @@ impl BrowserView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(Input::new(&self.palette_input).clearable())
+                    .child(Input::new(&self.palette_input).size(ControlSize::Lg).clearable())
                     .children(
                         results
                             .into_iter()
@@ -4846,8 +4888,13 @@ impl BrowserView {
                                     || (selection == 0 && row == 0);
                                 div()
                                     .id(("palette-tab", uuid_key(&id.0)))
-                                    .p_2()
-                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .min_h(px(45.0))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .rounded_lg()
                                     .overflow_hidden()
                                     .when(selected, |el| el.bg(theme.colors.selection))
                                     .hover(|el| el.bg(theme.colors.hover))
@@ -6861,11 +6908,18 @@ impl Render for BrowserView {
             .when(sidebar_visible && sidebar_right, |el| {
                 el.child(self.render_sidebar(window, cx))
             });
+        let chrome_tint = self
+            .state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == self.state.active_workspace)
+            .map(|workspace| Self::color_from_hex(&workspace.color, colors.accent))
+            .unwrap_or(colors.accent);
         let browser = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(colors.bg)
+            .bg(Self::tint(colors.bg, chrome_tint, 0.07))
             .text_color(colors.fg)
             .font_family(font_family)
             .key_context("ZenBrowser")
