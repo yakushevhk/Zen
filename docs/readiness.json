@@ -175,7 +175,7 @@
       "feature": "TLS indicator, sandbox posture and permission origin binding",
       "area": "p0",
       "status": "PARTIAL",
-      "current_result": "HTTPS no longer receives a green lock merely from the URL scheme; HTTPS is neutral/unknown and HTTP is visibly insecure. A real self-signed loopback TLS failure now renders an explicit vendored Servo warning without a certificate-override button. Permission prompts are bound to the originating tab/top-level normalized origin including port, stale responses after navigation/tab close are denied, unknown origins are denied, and persisted overrides are origin+feature scoped. Sandbox opt-in instability was reproduced and the warning now states the exact failure and password/payment prohibition.",
+      "current_result": "HTTPS no longer receives a green lock merely from the URL scheme; HTTPS is neutral/unknown and HTTP is visibly insecure. A real self-signed loopback TLS failure now renders an explicit vendored Servo warning without a certificate-override button. Permission prompts are bound to the originating tab/top-level normalized origin including port, stale responses after navigation/tab close are denied, unknown origins are denied, and persisted overrides are origin+feature scoped. Sandbox opt-in instability was reproduced and the warning now states the exact failure and password/payment prohibition. Fail-closed milestone: remote navigation denied by default (loopback/local only) in both constellation hook and embedder paths; per-launch ZEN_UNSAFE_ALLOW_REMOTE=1 opt-in; contradictory sandbox flags refuse engine startup; persistent chrome warning strip; sandbox empirically proven unavailable (seccomp installs, rendering never completes).",
       "target": "Honest security UX: no unvalidated green lock; failed TLS is obviously unsafe; permission grants cannot cross unrelated active tabs, ports, stale navigations, private persistence, or unvalidated request origins; secure sandbox default only if proven.",
       "acceptance": "legitimate HTTPS neutral, HTTP warning, self-signed TLS warning/no bypass; two ports remain isolated; stale permission after navigation is denied; private permissions do not persist; sandbox either proven stable or clearly experimental",
       "code_paths": [
@@ -199,7 +199,9 @@
         "zen-ui::tests::security_indicator_does_not_claim_validated_https",
         "GUI two-port permission regression",
         "GUI stale-permission navigation regression",
-        "GUI legitimate HTTPS/self-signed loopback/HTTP fixtures"
+        "GUI legitimate HTTPS/self-signed loopback/HTTP fixtures",
+        "zen-engine::tests::loopback_gate_matches_only_loopback_and_local_schemes",
+        "GUI evidence docs/evidence/ready-p0fc-*.png"
       ],
       "evidence": [
         "docs/evidence/ready-p0d-https-neutral.png",

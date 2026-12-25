@@ -128,4 +128,13 @@ Captured evidence in this repository:
 - `docs/evidence/ready-p0i-same-viewport-scroll.json` — raw same-800×600-viewport scroll CPU comparison against the checksum-verified v0.2 control binary.
 - `docs/evidence/ready-p0i-same-viewport-scroll-size5-recheck.json` and `ready-p0i-bgra-ab-scroll-probe.json` — supplementary clean 5-tab recheck and direct-BGRA/forced-RGBA comparison probes.
 
+| Fail-closed remote gate: typed remote navigation shows native blocked page, zero network | GUI clickthrough | `docs/evidence/ready-p0fc-remote-blocked-native.png` | PASS |
+| Fail-closed remote gate: in-page link click to remote blocked, fixture page intact | GUI clickthrough | `docs/evidence/ready-p0fc-link-click-blocked.png` | PASS |
+| Unsafe opt-in disclosure text differs and is persistent | GUI clickthrough | `docs/evidence/ready-p0fc-unsafe-optin-warning.png` | PASS |
+| Contradictory sandbox flags refuse engine startup (fail-closed) | GUI/log | launcher log `refusing engine startup` | PASS |
+| Palette: keyboard Up/Down/Enter/Escape hints, selected row, fresh query on reopen | GUI clickthrough | `docs/evidence/ready-p1ux-palette-keyboard.png`, `ready-p1ux-palette-fresh-query.png` | PASS |
+| Palette: responsive centered width at 800x600, no clipping | GUI clickthrough | `docs/evidence/ready-p1ux-palette-narrow-800.png` | PASS |
+| Fail-closed remote gate: loopback fixture loads fully by default, warning strip visible | GUI clickthrough | `docs/evidence/ready-p0fc-loopback-loads-warning-strip.png` | PASS |
+| Sandbox capability probe: seccomp filter installs but rendering never completes; upstream profile lacks font paths | Empirical probe | `docs/SECURITY.md` sandbox row, `/proc/<pid>/status` evidence | PASS |
+| Navigation policy loopback/scheme matrix | Unit | `zen-engine` `loopback_gate_matches_only_loopback_and_local_schemes` | PASS |
 This file intentionally distinguishes observed behavior from desired behavior; absence of evidence is not treated as success.

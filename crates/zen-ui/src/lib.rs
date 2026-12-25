@@ -373,8 +373,11 @@ pub struct BrowserView {
     engine: Option<EngineRuntime>,
     engine_wake: UnboundedSender<()>,
     engine_error: Option<String>,
+    content_unsandboxed: bool,
+    remote_unsafe_allowed: bool,
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
+    palette_selection: usize,
     find_input: Entity<TextInput>,
     prompt_input: Entity<TextInput>,
     web_focus: FocusHandle,
@@ -494,12 +497,19 @@ impl BrowserView {
         if std::env::var("ZEN_DISABLE_MULTIPROCESS").is_ok() {
             config.multiprocess = false;
         }
-        if std::env::var("ZEN_ENABLE_SANDBOX").is_ok() {
+        let enable_sandbox = std::env::var("ZEN_ENABLE_SANDBOX").is_ok();
+        let disable_sandbox = std::env::var("ZEN_DISABLE_SANDBOX").is_ok();
+        // Contradictory flags are a configuration error: fail closed by refusing
+        // engine startup rather than guessing which one the operator meant.
+        let contradictory_sandbox_flags = enable_sandbox && disable_sandbox;
+        if enable_sandbox && !disable_sandbox {
             config.sandbox = true;
         }
-        if std::env::var("ZEN_DISABLE_SANDBOX").is_ok() {
-            config.sandbox = false;
+        if std::env::var("ZEN_UNSAFE_ALLOW_REMOTE").is_ok() {
+            config.allow_remote_unsandboxed = true;
         }
+        let content_unsandboxed = !config.sandbox;
+        let remote_unsafe_allowed = config.allow_remote_unsandboxed;
 
         let dark = match state.settings.theme {
             ThemeMode::Dark => true,
@@ -512,11 +522,18 @@ impl BrowserView {
         Theme::set_mode_now(if dark { Mode::Dark } else { Mode::Light }, cx);
         let (wake_sender, wake_receiver) = unbounded();
         let engine_wake = wake_sender.clone();
-        let engine = match EngineRuntime::new(config, wake_sender) {
-            Ok(engine) => Some(engine),
-            Err(error) => {
-                log::error!("engine init failed: {error:#}");
-                None
+        let engine = if contradictory_sandbox_flags {
+            log::error!(
+                "ZEN_ENABLE_SANDBOX and ZEN_DISABLE_SANDBOX are both set; refusing engine startup (fail-closed)"
+            );
+            None
+        } else {
+            match EngineRuntime::new(config, wake_sender) {
+                Ok(engine) => Some(engine),
+                Err(error) => {
+                    log::error!("engine init failed: {error:#}");
+                    None
+                }
             }
         };
         if let Some(engine) = &engine {
@@ -524,8 +541,12 @@ impl BrowserView {
         }
         let engine_error = if engine.is_none() {
             Some(
-                "Servo engine failed to initialize; browser chrome is running without web content"
-                    .into(),
+                if contradictory_sandbox_flags {
+                    "Contradictory sandbox flags: ZEN_ENABLE_SANDBOX and ZEN_DISABLE_SANDBOX are both set. Unset one of them and restart."
+                } else {
+                    "Servo engine failed to initialize; browser chrome is running without web content."
+                }
+                .to_string(),
             )
         } else {
             None
@@ -637,14 +658,18 @@ impl BrowserView {
                 }
                 recency
             });
+        let engine_present = engine.is_some();
         let mut view = Self {
             profile,
             state,
             engine,
             engine_wake,
             engine_error,
+            content_unsandboxed: content_unsandboxed && engine_present,
+            remote_unsafe_allowed,
             address,
             palette_input,
+            palette_selection: 0,
             find_input,
             prompt_input,
             web_focus: cx.focus_handle().tab_stop(true),
@@ -1074,6 +1099,18 @@ impl BrowserView {
                 } else {
                     self.animating_tabs.remove(&tab);
                 }
+            }
+            EngineEvent::NavigationBlocked { tab, url } => {
+                // Fail-closed posture: the engine denied this navigation because content
+                // is unsandboxed and no deliberate opt-in was given. Surface a native
+                // error page; the page never started loading, so nothing remote ran.
+                if let Some(tab_state) = self.state.tab_mut(tab) {
+                    tab_state.load = Some(LoadState::Failed(format!(
+                        "Blocked remote navigation to {url}: web content is not sandboxed on this platform (Servo Linux sandbox is unavailable). Only loopback/local pages load by default. For deliberate testing, restart with ZEN_UNSAFE_ALLOW_REMOTE=1. Never enter real passwords or payment data."
+                    )));
+                }
+                self.status = format!("Blocked unsafe remote navigation to {url}");
+                self.mark_state_dirty();
             }
             EngineEvent::ConsoleMessage { .. }
             | EngineEvent::FrameReady { .. }
@@ -1543,7 +1580,40 @@ impl BrowserView {
         matches
     }
 
+    /// Single shared open/close path for the command palette: opening always starts
+    /// with a fresh query and selection, so stale text can never leak into commands.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette = !self.show_palette;
+        if self.show_palette {
+            self.palette_selection = 0;
+            self.palette_input
+                .update(cx, |input, cx| input.set_text("", cx));
+            let focus = self.palette_input.read(cx).focus().clone();
+            window.focus(&focus, cx);
+        } else {
+            window.focus(&self.web_focus.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    fn step_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let query = self.palette_input.read(cx).text().to_string();
+        let count = self.state.search_tabs(&query).len().min(12);
+        if count == 0 {
+            self.palette_selection = 0;
+        } else {
+            let len = count + 1;
+            let current = self.palette_selection.min(len - 1) as isize;
+            self.palette_selection = (current + delta).rem_euclid(len as isize) as usize;
+        }
+        cx.notify();
+    }
+
     fn step_address_selection(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        if self.show_palette && self.palette_input.read(cx).focus().is_focused(window) {
+            self.step_palette_selection(delta, cx);
+            return;
+        }
         if !self.address.read(cx).focus().is_focused(window) {
             return;
         }
@@ -1664,13 +1734,12 @@ impl BrowserView {
             cx.notify();
             return;
         }
-        if let Some(tab) = self
-            .state
-            .search_tabs(query)
-            .first()
-            .copied()
-            .map(|tab| tab.id)
-        {
+        let matches = self.state.search_tabs(query);
+        let index = self.palette_selection.min(matches.len());
+        if index > 0 && index <= matches.len() {
+            let tab = matches[index - 1].id;
+            self.select_tab(tab, cx);
+        } else if let Some(tab) = matches.first().copied().map(|tab| tab.id) {
             self.select_tab(tab, cx);
         } else if let Some(url) = self
             .state
@@ -2369,8 +2438,16 @@ impl BrowserView {
             )
             .child(
                 div()
+                    .min_w(px(20.0))
+                    .h(px(18.0))
+                    .px_1()
+                    .rounded_md()
+                    .bg(colors.overlay)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_xs()
-                    .text_color(colors.fg_subtle)
+                    .text_color(colors.fg_muted)
                     .child(format!("{member_count}")),
             )
             .child(
@@ -4310,9 +4387,7 @@ impl BrowserView {
                     false,
                     cx,
                     |this, window, cx| {
-                        this.show_palette = true;
-                        let focus = this.palette_input.read(cx).focus().clone();
-                        window.focus(&focus, cx);
+                        this.toggle_palette(window, cx);
                     },
                 )
                 .into_any_element(),
@@ -4363,53 +4438,81 @@ impl BrowserView {
         let theme = cx.theme();
         let query = self.palette_input.read(cx).text().to_string();
         let results = self.state.search_tabs(&query);
+        let result_count = results.len().min(12);
+        let selection = self.palette_selection;
+        // Centered responsively: the overlay fills the window and centers a column that
+        // shrinks on narrow windows instead of being clipped by a fixed pixel offset.
         div()
             .absolute()
-            .top(px(80.0))
-            .left_1_2()
-            .ml(px(-300.0))
-            .w(px(600.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.overlay)
-            .shadow_lg()
-            .p_3()
+            .inset_0()
             .flex()
-            .flex_col()
-            .gap_2()
-            .child(Input::new(&self.palette_input).clearable())
-            .children(
-                results
-                    .into_iter()
-                    .take(12)
-                    .map(|tab| {
-                        let id = tab.id;
-                        div()
-                            .id(("palette-tab", uuid_key(&id.0)))
-                            .p_2()
-                            .rounded_md()
-                            .hover(|el| el.bg(theme.colors.hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_tab(id, cx);
-                                    this.show_palette = false;
-                                }),
-                            )
-                            .child(div().text_sm().child(tab.display_title().to_string()))
-                            .child(
+            .justify_center()
+            .items_start()
+            .pt(px(80.0))
+            .child(
+                div()
+                    .w(gpui::relative(0.92))
+                    .max_w(px(620.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Input::new(&self.palette_input).clearable())
+                    .children(
+                        results
+                            .into_iter()
+                            .take(12)
+                            .enumerate()
+                            .map(|(row, tab)| {
+                                let id = tab.id;
+                                let selected = selection == row + 1
+                                    || (selection == 0 && row == 0);
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.colors.fg_muted)
-                                    .child(tab.url.clone()),
-                            )
-                    })
-                    .collect::<Vec<_>>(),
+                                    .id(("palette-tab", uuid_key(&id.0)))
+                                    .p_2()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .when(selected, |el| el.bg(theme.colors.selection))
+                                    .hover(|el| el.bg(theme.colors.hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.select_tab(id, cx);
+                                            this.show_palette = false;
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .whitespace_nowrap()
+                                            .child(tab.display_title().to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.fg_muted)
+                                            .whitespace_nowrap()
+                                            .child(tab.url.clone()),
+                                    )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.fg_muted)
+                            .child(if result_count == 0 {
+                                "No open tab matches. Enter navigates or searches; group commands: group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
+                            } else {
+                                "Up/Down choose, Enter opens the selected tab, Escape closes. Commands: group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
+                            }),
+                    ),
             )
-            .child(div().text_xs().text_color(theme.colors.fg_muted).child(
-                "Enter selects the first result, or navigates/searches when no tab matches.",
-            ))
     }
 
     fn respond_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -6256,12 +6359,7 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(-1, cx)))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
-                this.show_palette = !this.show_palette;
-                if this.show_palette {
-                    let focus = this.palette_input.read(cx).focus().clone();
-                    window.focus(&focus, cx);
-                }
-                cx.notify();
+                this.toggle_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleCompact, _, cx| this.toggle_compact(cx)))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
@@ -6337,6 +6435,35 @@ impl Render for BrowserView {
                 }),
             )
             .when(self.find_visible, |el| el.child(self.render_find_bar(cx)))
+            .when(self.content_unsandboxed, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(colors.warning.opacity(0.14))
+                        .border_b_1()
+                        .border_color(colors.warning.opacity(0.5))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(IconSize::Sm)
+                                .color(colors.warning),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.fg)
+                                .child(if self.remote_unsafe_allowed {
+                                    "Unsafe mode: web content is not sandboxed (Servo Linux sandbox unavailable); remote navigation enabled by explicit opt-in. Never enter real passwords or payment data.".to_string()
+                                } else {
+                                    "Unsafe mode: web content is not sandboxed; only loopback/local pages load. Restart with ZEN_UNSAFE_ALLOW_REMOTE=1 for deliberate remote testing.".to_string()
+                                }),
+                        ),
+                )
+            })
             .child(content)
             .when(compact_overlay, |el| {
                 el.child(
@@ -6398,8 +6525,8 @@ impl Render for BrowserView {
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.overlay.opacity(0.94))
-                            .text_xs()
-                            .text_color(colors.fg_muted)
+                            .text_sm()
+                            .text_color(colors.fg)
                             .occlude()
                             .child(self.status.clone()),
                     )

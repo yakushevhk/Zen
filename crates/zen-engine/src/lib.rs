@@ -51,6 +51,9 @@ pub struct EngineConfig {
     pub temporary_storage: bool,
     pub multiprocess: bool,
     pub sandbox: bool,
+    /// Deliberate per-launch opt-in: allow remote (non-loopback) navigation even though
+    /// content processes are not sandboxed. Has no effect when `sandbox` is active.
+    pub allow_remote_unsandboxed: bool,
     pub devtools: bool,
     pub user_agent: Option<String>,
 }
@@ -62,6 +65,7 @@ impl Default for EngineConfig {
             temporary_storage: false,
             multiprocess: true,
             sandbox: false,
+            allow_remote_unsandboxed: false,
             devtools: false,
             user_agent: Some(format!("ZenRust/0.1 Servo/0.9 ({})", std::env::consts::OS)),
         }
@@ -124,6 +128,10 @@ pub enum EngineEvent {
         control: servo::EmbedderControlId,
     },
     NavigationRequested {
+        tab: TabId,
+        url: String,
+    },
+    NavigationBlocked {
         tab: TabId,
         url: String,
     },
@@ -216,6 +224,36 @@ pub struct SharedEngineState {
     permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
     render_perf: RefCell<RenderPerfStats>,
+    sandbox_active: std::cell::Cell<bool>,
+    allow_remote_unsandboxed: std::cell::Cell<bool>,
+}
+
+/// True when a URL must stay inside the fail-closed local posture: loopback or
+/// non-network schemes only. Remote http/https requires either an active sandbox or
+/// the explicit per-launch unsafe opt-in.
+pub fn is_loopback_or_local_scheme(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return true;
+    };
+    match parsed.scheme() {
+        "http" | "https" | "ws" | "wss" => parsed
+            .host()
+            .map(|host| match host {
+                url::Host::Ipv4(ip) => ip.is_loopback(),
+                url::Host::Ipv6(ip) => ip.is_loopback(),
+                url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+            })
+            .unwrap_or(false),
+        _ => true,
+    }
+}
+
+impl SharedEngineState {
+    fn navigation_permitted(&self, url: &str) -> bool {
+        self.sandbox_active.get()
+            || self.allow_remote_unsandboxed.get()
+            || is_loopback_or_local_scheme(url)
+    }
 }
 
 impl SharedEngineState {
@@ -508,7 +546,14 @@ impl EngineRuntime {
         )));
         Ok(Self {
             servo,
-            shared: Rc::new(SharedEngineState::default()),
+            shared: {
+                let shared = SharedEngineState::default();
+                shared.sandbox_active.set(config.sandbox);
+                shared
+                    .allow_remote_unsandboxed
+                    .set(config.allow_remote_unsandboxed);
+                Rc::new(shared)
+            },
             tabs: HashMap::new(),
             config,
             last_frame_start_count: ZenRefreshDriver::shared().frame_starts(),
@@ -601,6 +646,17 @@ impl EngineRuntime {
         scale: f32,
     ) -> Result<()> {
         let url = Url::parse(url).with_context(|| format!("parsing URL {url}"))?;
+        if !self.shared.navigation_permitted(url.as_str()) {
+            log::warn!(
+                "fail-closed: denied initial load of {url} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: id,
+                url: url.to_string(),
+            });
+            let blank = Url::parse("about:blank").expect("about:blank parses");
+            return self.create_tab_url(id, blank, size, scale, None);
+        }
         self.create_tab_url(id, url, size, scale, None)
     }
 
@@ -692,6 +748,18 @@ impl EngineRuntime {
         let Some(tab) = self.tabs.get(&id) else {
             return Err(anyhow!("tab not found"));
         };
+        // Embedder-initiated loads do not pass through the constellation navigation
+        // hook, so the fail-closed policy must be enforced here as well.
+        if !self.shared.navigation_permitted(url.as_str()) {
+            log::warn!(
+                "fail-closed: denied embedder navigation to {url} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: id,
+                url: url.to_string(),
+            });
+            return Ok(());
+        }
         tab.webview.load(url);
         Ok(())
     }
@@ -975,6 +1043,15 @@ impl WebViewDelegate for ZenWebViewDelegate {
         });
         if privileged {
             navigation_request.deny();
+        } else if !self.shared.navigation_permitted(url.as_ref()) {
+            log::warn!(
+                "fail-closed: denied remote navigation to {url} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: self.tab,
+                url: url.to_string(),
+            });
+            navigation_request.deny();
         } else if self.shared.consume_glance_pending(self.tab) {
             self.shared.push(EngineEvent::GlanceRequested {
                 tab: self.tab,
@@ -1073,11 +1150,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_is_secure_by_default() {
+    fn config_default_is_fail_closed_unsandboxed() {
+        // The default is honest, not "secure": multiprocess isolation without a sandbox,
+        // no remote navigation without an explicit opt-in. Servo's Linux sandbox is
+        // unstable upstream (see docs/SECURITY.md), so content is unsandboxed by default
+        // and the remote-navigation gate is what enforces the fail-closed posture.
         let config = EngineConfig::default();
         assert!(config.multiprocess);
         assert!(!config.sandbox);
         assert!(!config.temporary_storage);
+        assert!(!config.allow_remote_unsandboxed);
+    }
+
+    #[test]
+    fn loopback_gate_matches_only_loopback_and_local_schemes() {
+        assert!(is_loopback_or_local_scheme("http://127.0.0.1:8123/x"));
+        assert!(is_loopback_or_local_scheme("http://localhost/a"));
+        assert!(is_loopback_or_local_scheme("http://[::1]:9/"));
+        assert!(is_loopback_or_local_scheme("about:blank"));
+        assert!(is_loopback_or_local_scheme("data:text/html,hi"));
+        assert!(is_loopback_or_local_scheme("file:///tmp/x"));
+        assert!(!is_loopback_or_local_scheme("https://example.com"));
+        assert!(!is_loopback_or_local_scheme("http://192.168.1.1"));
+        assert!(!is_loopback_or_local_scheme("https://127.0.0.1.evil.test"));
     }
 
     #[test]
