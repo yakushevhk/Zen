@@ -800,6 +800,30 @@ mod tests {
     }
 
     #[test]
+    fn export_never_contains_session_or_group_state() {
+        let root = test_root("export-no-groups");
+        let profile = Profile {
+            name: "test".into(),
+            root: root.clone(),
+            private: false,
+        };
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        let group = state.create_group(workspace, "Secret group").unwrap();
+        if let Some(tab) = state.tabs.first().map(|tab| tab.id) {
+            assert!(state.assign_tab_to_group(tab, &group));
+        }
+        let destination = root.join("export.json");
+        profile.export_user_data(&state, &destination).unwrap();
+        let raw = fs::read_to_string(destination).unwrap();
+        assert!(!raw.contains("Secret group"));
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(value.get("tab_groups").is_none());
+        assert!(value.get("tabs").is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn import_sanitizes_entries_and_preserves_settings_by_default() {
         let root = test_root("import-filter");
         let source = root.join("import.json");
