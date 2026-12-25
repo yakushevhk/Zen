@@ -141,6 +141,16 @@ impl ZenRenderingContext {
     pub fn backend(&self) -> RenderBackend {
         self.backend
     }
+
+    /// Reads pixels in the BGRA byte order required by GPUI's image atlas.
+    /// The image crate has no distinct BGRA buffer type, so RgbaImage is only a container here.
+    pub fn read_to_bgra_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+        self.inner.read_to_bgra_image(source_rectangle)
+    }
+
+    pub fn last_readback_direct_bgra(&self) -> bool {
+        self.inner.last_readback_direct_bgra()
+    }
 }
 
 impl Drop for ZenRenderingContext {
@@ -225,6 +235,8 @@ struct SurfmanRenderingContext {
     glow_gl: Arc<glow::Context>,
     device: RefCell<Device>,
     context: RefCell<Context>,
+    readback_format: gl::GLenum,
+    last_readback_direct_bgra: Cell<bool>,
 }
 
 impl Drop for SurfmanRenderingContext {
@@ -262,12 +274,25 @@ impl SurfmanRenderingContext {
         let glow_gl = unsafe {
             glow::Context::from_loader_function(|name| device.get_proc_address(&context, name))
         };
+        const IMPLEMENTATION_COLOR_READ_FORMAT: gl::GLenum = 0x8B9B;
+        let mut implementation_format = [0];
+        unsafe {
+            gleam_gl.get_integer_v(IMPLEMENTATION_COLOR_READ_FORMAT, &mut implementation_format);
+        }
+        let readback_format =
+            if matches!(gl_api, GLApi::GL) || implementation_format[0] as gl::GLenum == gl::BGRA {
+                gl::BGRA
+            } else {
+                gl::RGBA
+            };
         let _ = &mut context;
         Ok(Self {
             gleam_gl,
             glow_gl: Arc::new(glow_gl),
             device: RefCell::new(device),
             context: RefCell::new(context),
+            readback_format,
+            last_readback_direct_bgra: Cell::new(false),
         })
     }
 
@@ -333,6 +358,45 @@ impl SurfmanRenderingContext {
         for y in 0..height / 2 {
             let (top, bottom) = pixels.split_at_mut((height - y - 1) * stride);
             top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+        }
+        RgbaImage::from_raw(
+            source_rectangle.width() as u32,
+            source_rectangle.height() as u32,
+            pixels,
+        )
+    }
+
+    fn last_readback_direct_bgra(&self) -> bool {
+        self.last_readback_direct_bgra.get()
+    }
+
+    fn read_to_bgra_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+        let framebuffer = self
+            .framebuffer()
+            .map_or(0, |framebuffer| framebuffer.0.into());
+        self.gleam_gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
+        self.gleam_gl.bind_vertex_array(0);
+        let direct_bgra = self.readback_format == gl::BGRA;
+        self.last_readback_direct_bgra.set(direct_bgra);
+        let mut pixels = self.gleam_gl.read_pixels(
+            source_rectangle.min.x,
+            source_rectangle.min.y,
+            source_rectangle.width(),
+            source_rectangle.height(),
+            self.readback_format,
+            gl::UNSIGNED_BYTE,
+        );
+        let source_rectangle = source_rectangle.to_usize();
+        let stride = source_rectangle.width() * 4;
+        let height = source_rectangle.height();
+        for y in 0..height / 2 {
+            let (top, bottom) = pixels.split_at_mut((height - y - 1) * stride);
+            top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+        }
+        if !direct_bgra {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
         }
         RgbaImage::from_raw(
             source_rectangle.width() as u32,

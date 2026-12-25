@@ -19,11 +19,19 @@ The intentional boundary is `zen-engine`: GPUI never writes HTML/JS/TLS behavior
 1. `zen-engine` creates a Servo `WebView` for a browser tab.
 2. Linux uses Servo multiprocess mode by default; the same executable handles `--content-process`.
 3. Each webview renders through a `surfman` offscreen GL context.
-4. Completed frames are read back as RGBA images. GPUI expects BGRA, so the adapter swaps red/blue channels and uploads the image to a GPUI `RenderImage`.
-5. The UI only copies frames marked dirty by the engine instead of cloning every cached frame every pump. Hidden tabs are marked invisible in Servo and their rendering surfaces are reduced to 1×1 until they become visible again; visible panes are resized back to their real geometry in the same render pass.
+4. Completed frames are read back in BGRA byte order when the GL implementation supports it. GPUI expects BGRA, so the image crate buffer is only a byte container and no separate red/blue swap pass is needed on that path; RGBA-only implementations still use a conversion fallback. The image is then uploaded to a GPUI `RenderImage` atlas entry.
+5. The UI only copies frames marked dirty by the engine instead of cloning every cached frame every pump. Hidden live tabs are marked invisible in Servo and their rendering surfaces are reduced to 1×1 until they become visible again; visible panes are resized back to their real geometry in the same render pass.
 6. Resize/scale events recreate or resize the underlying rendering surface and forward the physical size/scale to Servo.
 
 This proves texture/surface lifetime, resize, multiple tabs and compositor output, but it is not a zero-copy production compositor path. CPU readback is a known performance cost.
+
+## Tab lifecycle and hibernation
+
+Tabs have explicit serialized lifecycle states: `loaded`, `background`, `suspended`, `restoring` and `crashed`. Restored background tabs are lazy by default. During a running session a bounded policy keeps at most eight non-visible live background tabs (configurable in tests with `ZEN_MAX_LIVE_BACKGROUND_TABS`); least-recently-used live background tabs beyond that bound are evaluated for suspension. Visible split panes, pinned/essential tabs, loading/restoring/crashed tabs and tabs with dirty forms, media playback position, editable content or inaccessible/unknown iframe state are excluded. Suspension closes the Servo webview and releases its content process/frame/input/control state while preserving tab metadata and the captured scroll offset in memory.
+
+Selecting a suspended tab recreates the webview and reloads the URL. This is explicitly presented as a reload, not true session restoration: Servo 0.9 does not expose an API to serialize and restore a webview's full browsing session, so back/forward state and in-page JavaScript state are not preserved. Scroll position is reapplied after load on a best-effort basis. The moon icon marks sleeping tabs.
+
+GPUI 0.3 images are CPU-backed atlas entries keyed by unique image IDs and Servo 0.9 embeds webviews through offscreen surfaces. Neither public API exposes a supported shared-GPU-texture path suitable for multiple independently clipped browser panes in one GPUI window, so the pipeline remains readback/upload rather than zero-copy. The implemented optimizations are direct BGRA readback where supported, dirty-frame-only presentation, hidden-surface reduction and hibernation; no zero-copy claim is made.
 
 ## Input and focus
 

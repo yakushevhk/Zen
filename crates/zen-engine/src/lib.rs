@@ -153,6 +153,36 @@ impl From<LoadStatus> for EngineLoadStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct RenderPerfStats {
+    pub frames: u64,
+    pub paint_us: u64,
+    pub readback_us: u64,
+    pub present_us: u64,
+    pub pixels: u64,
+    pub direct_bgra_frames: u64,
+}
+
+impl RenderPerfStats {
+    fn add(
+        &mut self,
+        paint: Duration,
+        readback: Duration,
+        present: Duration,
+        pixels: usize,
+        direct_bgra: bool,
+    ) {
+        self.frames += 1;
+        if direct_bgra {
+            self.direct_bgra_frames += 1;
+        }
+        self.paint_us += paint.as_micros() as u64;
+        self.readback_us += readback.as_micros() as u64;
+        self.present_us += present.as_micros() as u64;
+        self.pixels += pixels as u64;
+    }
+}
+
 #[derive(Default)]
 pub struct SharedEngineState {
     events: RefCell<VecDeque<EngineEvent>>,
@@ -165,6 +195,7 @@ pub struct SharedEngineState {
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
     permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
+    render_perf: RefCell<RenderPerfStats>,
 }
 
 impl SharedEngineState {
@@ -207,6 +238,10 @@ impl SharedEngineState {
                     .map(|frame| (tab, frame))
             })
             .collect()
+    }
+
+    pub fn take_render_perf_stats(&self) -> RenderPerfStats {
+        std::mem::take(&mut *self.render_perf.borrow_mut())
     }
 
     pub fn take_frame_timestamps(&self, tab: TabId) -> Vec<Instant> {
@@ -498,17 +533,34 @@ impl EngineRuntime {
         let Some(tab) = self.tabs.get(&id) else {
             return;
         };
+        let paint_start = Instant::now();
         tab.webview.paint();
+        let paint_elapsed = paint_start.elapsed();
         let size = tab.rendering_context.size();
         let rect = servo::DeviceIntRect::new(
             servo::DeviceIntPoint::new(0, 0),
             servo::DeviceIntPoint::new(size.width as i32, size.height as i32),
         );
-        if let Some(image) = tab.rendering_context.read_to_image(rect) {
+        let readback_start = Instant::now();
+        let image = tab.rendering_context.read_to_bgra_image(rect);
+        let readback_elapsed = readback_start.elapsed();
+        let pixels = image
+            .as_ref()
+            .map_or(0, |image| image.width() as usize * image.height() as usize);
+        if let Some(image) = image {
             self.shared.frames.borrow_mut().insert(id, image);
             self.shared.dirty_frames.borrow_mut().insert(id);
         }
+        let present_start = Instant::now();
         tab.rendering_context.present();
+        let present_elapsed = present_start.elapsed();
+        self.shared.render_perf.borrow_mut().add(
+            paint_elapsed,
+            readback_elapsed,
+            present_elapsed,
+            pixels,
+            tab.rendering_context.last_readback_direct_bgra(),
+        );
         let mut timestamps = self.shared.frame_timestamps.borrow_mut();
         let timestamps = timestamps.entry(id).or_default();
         push_bounded(timestamps, Instant::now(), 256);

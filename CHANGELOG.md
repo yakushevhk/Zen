@@ -17,6 +17,8 @@
 - Explicit export/reset-permission/clear-data controls.
 - Zen-style native visual redesign: client-decorated frame, graphite/light design tokens, compact domain/security address pill, centered address suggestions, flattened workspace sections, resizable sidebar, polished split pane headers, compact edge reveal and native settings controls.
 - Real Servo favicon decoding/rendering in tab rows with safe fallback icons.
+- Bounded inactive-tab lifecycle/hibernation with pinned, media, dirty-form, visible-split and unknown-iframe exclusions, explicit sleeping state and lazy reload semantics.
+- Controlled hibernation, same-viewport scroll and Servo render-pipeline benchmark harnesses.
 
 ### Fixed
 
@@ -40,9 +42,11 @@
 - Explicit light/dark browser chrome no longer forces an inverse web color scheme onto pages; system mode remains host-driven.
 - Pending GPUI tooltips are cancelled when their control is pressed, preventing a tooltip from sticking over the browser menu.
 - The downloads menu row is visibly disabled as unsupported instead of inviting use of an engine-limited feature.
+- Frames are read back directly in GPUI-compatible BGRA byte order where supported, removing the browser's extra red/blue CPU swap; RGBA conversion remains the fallback.
 
 ### Known limitations
 
 - Linux Servo sandbox is unstable and disabled by default.
-- Persistent cookies/localStorage across engine restart are unreliable in Servo 0.9.
+- Persistent cookies/localStorage are verified only for the controlled clean-shutdown fixture lifecycle; broader storage types and crash-time flush guarantees remain uncertain in Servo 0.9.
+- Suspended tabs are lazy reloads, not true session restoration: back/forward and in-page JavaScript state are not preserved because Servo 0.9 exposes no supported session-state reinstantiation API.
 - Downloads, extensions, DevTools, DRM, synchronized multi-window state, complete media playback and platform accessibility integration are missing or engine-limited.

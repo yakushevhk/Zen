@@ -1,0 +1,16 @@
+{
+  "source": "hibernated-20-run1 saved session before restore click",
+  "tab_count": 20,
+  "lifecycle_counts": {
+    "suspended": 11,
+    "background": 8,
+    "loaded": 1
+  },
+  "active_tab": "c69034ce-7613-47a3-b066-a0432474e8a4",
+  "urls_unique": 1,
+  "sample_titles": [
+    "Zen controlled fixture",
+    "Zen controlled fixture",
+    "Zen controlled fixture"
+  ]
+}

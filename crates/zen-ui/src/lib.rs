@@ -32,8 +32,8 @@ use zen_engine::{
 };
 use zen_profiles::{ImportOptions, ImportPreview, Profile};
 use zen_state::{
-    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId, ThemeMode,
-    normalize_url_or_search,
+    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId,
+    TabLifecycle, ThemeMode, normalize_url_or_search,
 };
 
 actions!(
@@ -75,6 +75,7 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
 const MAX_PENDING_MOUSE_INPUTS: usize = 256;
+const MAX_LIVE_BACKGROUND_TABS: usize = 8;
 
 type PendingMouseInputs = std::collections::VecDeque<(TabId, servo::InputEvent)>;
 
@@ -94,6 +95,84 @@ fn push_bounded_mouse_input(queue: &mut PendingMouseInputs, tab: TabId, event: s
     }
     queue.push_back((tab, event));
 }
+
+type SuspensionCheckCell = Rc<RefCell<Option<Result<String, String>>>>;
+
+fn max_live_background_tabs() -> usize {
+    std::env::var("ZEN_MAX_LIVE_BACKGROUND_TABS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(MAX_LIVE_BACKGROUND_TABS)
+}
+
+fn choose_hibernation_candidates(
+    recency: &[TabId],
+    live: &HashSet<TabId>,
+    visible: &HashSet<TabId>,
+    excluded: &HashSet<TabId>,
+    max_live_background: usize,
+) -> Vec<TabId> {
+    let mut live_background = 0;
+    let mut candidates = Vec::new();
+    for tab in recency {
+        if !live.contains(tab) || visible.contains(tab) {
+            continue;
+        }
+        live_background += 1;
+        if live_background > max_live_background && !excluded.contains(tab) {
+            candidates.push(*tab);
+        }
+    }
+    candidates
+}
+
+pub const SUSPENSION_SAFETY_SCRIPT: &str = r#"(() => {
+  try {
+    const inspect = (doc, depth) => {
+      let unknown = false;
+      const media = [...doc.querySelectorAll('audio,video')].some((el) => el.currentTime > 0 && !el.ended);
+      const dirty = [...doc.querySelectorAll('input,textarea,select')].some((el) => {
+        if (el.tagName === 'SELECT') {
+          const options = [...el.options];
+          let initial = options.findIndex((option) => option.defaultSelected);
+          if (!el.multiple && initial < 0) initial = options.findIndex((option) => !option.disabled);
+          return options.some((option, index) => option.selected !== (el.multiple ? option.defaultSelected : index === initial));
+        }
+        if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+        return el.value !== el.defaultValue;
+      });
+      const editable = [...doc.querySelectorAll('[contenteditable]')].some((el) => el.isContentEditable && el.textContent.trim().length > 0);
+      let childMedia = false;
+      let childDirty = false;
+      let childEditable = false;
+      if (depth < 4) {
+        for (const frame of doc.querySelectorAll('iframe,frame')) {
+          try {
+            const child = frame.contentDocument;
+            if (!child) {
+              unknown = true;
+            } else {
+              const result = inspect(child, depth + 1);
+              childMedia ||= result.media;
+              childDirty ||= result.dirty;
+              childEditable ||= result.editable;
+              unknown ||= result.unknown;
+            }
+          } catch (error) {
+            unknown = true;
+          }
+        }
+      } else if (doc.querySelector('iframe,frame')) {
+        unknown = true;
+      }
+      return { media: media || childMedia, dirty: dirty || childDirty, editable: editable || childEditable, unknown };
+    };
+    const result = inspect(document, 0);
+    return `${result.media || result.dirty || result.editable || result.unknown ? 'blocked' : 'safe'}|${Math.round(window.scrollX || 0)}|${Math.round(window.scrollY || 0)}`;
+  } catch (error) {
+    return 'error|0|0';
+  }
+})()"#;
 
 fn drain_coalesced_mouse_inputs(queue: &mut PendingMouseInputs) -> Vec<(TabId, servo::InputEvent)> {
     let mut coalesced: Vec<(TabId, servo::InputEvent)> = Vec::new();
@@ -298,6 +377,10 @@ pub struct BrowserView {
     mouse_flush_scheduled: bool,
     animating_tabs: HashSet<TabId>,
     animation_pump_scheduled: bool,
+    tab_recency: Vec<TabId>,
+    suspension_checks: HashMap<TabId, SuspensionCheckCell>,
+    suspension_blocked: HashSet<TabId>,
+    scroll_offsets: HashMap<TabId, (f64, f64)>,
     state_dirty: bool,
     state_save_scheduled: bool,
     web_notifications: std::collections::VecDeque<(String, String)>,
@@ -352,6 +435,20 @@ impl BrowserView {
         }
         if state.active_tab.is_none() {
             state.active_tab = state.tabs.last().map(|tab| tab.id);
+        }
+        if !preload_tabs {
+            let mut initially_live = HashSet::new();
+            if let Some(active) = state.active_tab {
+                initially_live.insert(active);
+                if let Some(group) = state.split_for_tab(active) {
+                    initially_live.extend(group.tabs.iter().copied());
+                }
+            }
+            for tab in &mut state.tabs {
+                if !initially_live.contains(&tab.id) && tab.lifecycle != TabLifecycle::Crashed {
+                    tab.lifecycle = TabLifecycle::Suspended;
+                }
+            }
         }
 
         let mut config = EngineConfig {
@@ -497,6 +594,16 @@ impl BrowserView {
             }
         }));
 
+        let initial_tab_recency = state
+            .active_tab
+            .into_iter()
+            .chain(state.tabs.iter().map(|tab| tab.id).rev())
+            .fold(Vec::new(), |mut recency, tab| {
+                if !recency.contains(&tab) {
+                    recency.push(tab);
+                }
+                recency
+            });
         let mut view = Self {
             profile,
             state,
@@ -539,6 +646,10 @@ impl BrowserView {
             mouse_flush_scheduled: false,
             animating_tabs: HashSet::new(),
             animation_pump_scheduled: false,
+            tab_recency: initial_tab_recency,
+            suspension_checks: HashMap::new(),
+            suspension_blocked: HashSet::new(),
+            scroll_offsets: HashMap::new(),
             state_dirty: false,
             state_save_scheduled: false,
             web_notifications: std::collections::VecDeque::new(),
@@ -674,7 +785,7 @@ impl BrowserView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.animation_pump_scheduled = false;
-                if !view.animating_tabs.is_empty() {
+                if !view.animating_tabs.is_empty() || !view.suspension_checks.is_empty() {
                     view.pump_engine(cx);
                 }
             });
@@ -760,7 +871,9 @@ impl BrowserView {
                 changed = true;
             }
         }
-        if !self.animating_tabs.is_empty() {
+        self.process_suspension_checks();
+        self.enforce_hibernation_policy();
+        if !self.animating_tabs.is_empty() || !self.suspension_checks.is_empty() {
             self.schedule_animation_pump(cx);
         }
         if changed {
@@ -771,6 +884,8 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
+                self.suspension_checks.remove(&tab);
+                self.suspension_blocked.remove(&tab);
                 let private = history_is_private(&self.state, tab, self.private);
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.url = url.clone();
@@ -802,7 +917,19 @@ impl BrowserView {
                 self.mark_state_dirty();
             }
             EngineEvent::LoadChanged { tab, status } => {
+                if matches!(
+                    status,
+                    EngineLoadStatus::Started | EngineLoadStatus::HeadParsed
+                ) {
+                    self.suspension_checks.remove(&tab);
+                }
+                let mut restore_scroll = None;
+                let mut restore_finished = false;
                 if let Some(item) = self.state.tab_mut(tab) {
+                    let complete = matches!(
+                        status,
+                        EngineLoadStatus::Complete | EngineLoadStatus::Stopped
+                    );
                     item.load = Some(match status {
                         EngineLoadStatus::Started | EngineLoadStatus::HeadParsed => {
                             LoadState::Loading
@@ -811,12 +938,29 @@ impl BrowserView {
                             LoadState::Complete
                         }
                     });
+                    restore_finished = complete && item.lifecycle == TabLifecycle::Restoring;
+                }
+                if restore_finished {
+                    if let Some(item) = self.state.tab_mut(tab) {
+                        item.lifecycle = TabLifecycle::Loaded;
+                    }
+                    self.status = "Sleeping tab reloaded; page state was not preserved".into();
+                    self.benchmark_event("restore_complete");
+                    restore_scroll = self.scroll_offsets.remove(&tab);
+                }
+                if let Some((x, y)) = restore_scroll
+                    && let Some(engine) = &self.engine
+                {
+                    let script = format!("window.scrollTo({x}, {y})");
+                    engine.evaluate(tab, script, |_| {});
+                    self.wake_engine();
                 }
                 self.mark_state_dirty();
             }
             EngineEvent::Crashed { tab, reason } => {
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.load = Some(LoadState::Crashed(reason.clone()));
+                    item.lifecycle = TabLifecycle::Crashed;
                 }
                 self.status = format!("Tab crashed: {reason}");
                 self.mark_state_dirty();
@@ -904,21 +1048,239 @@ impl BrowserView {
         }
     }
 
-    fn create_engine_tab(&mut self, id: TabId, url: &str) {
-        let Some(engine) = &mut self.engine else {
+    fn benchmark_event(&self, event: &str) {
+        let Ok(path) = std::env::var("ZEN_BENCHMARK_EVENTS") else {
             return;
         };
+        let Ok(ms) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return;
+        };
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(file, "{{\"event\":\"{event}\",\"ms\":{}}}", ms.as_millis());
+        }
+    }
+
+    fn touch_tab_recency(&mut self, id: TabId) {
+        self.tab_recency.retain(|tab| *tab != id);
+        self.tab_recency.insert(0, id);
+    }
+
+    fn visible_tabs(&self) -> HashSet<TabId> {
+        let mut visible: HashSet<TabId> = self.panes.iter().map(|pane| pane.tab).collect();
+        if let Some(active) = self.state.active_tab {
+            visible.insert(active);
+        }
+        visible
+    }
+
+    fn can_suspend_tab(&self, id: TabId) -> bool {
+        let visible = self.visible_tabs();
+        self.state.tab(id).is_some()
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|engine| engine.tab(id).is_some())
+            && !visible.contains(&id)
+            && !self.suspension_blocked.contains(&id)
+            && !self.suspension_checks.contains_key(&id)
+            && self.state.tab(id).is_some_and(|tab| {
+                !tab.pinned
+                    && !tab.essential
+                    && tab.lifecycle != TabLifecycle::Suspended
+                    && tab.lifecycle != TabLifecycle::Restoring
+                    && tab.lifecycle != TabLifecycle::Crashed
+                    && !matches!(tab.load, Some(LoadState::Loading))
+                    && !matches!(tab.load, Some(LoadState::Crashed(_)))
+            })
+    }
+
+    fn start_suspension_check(&mut self, id: TabId) {
+        if !self.can_suspend_tab(id) {
+            return;
+        }
+        let cell: SuspensionCheckCell = Rc::new(RefCell::new(None));
+        let callback_cell = cell.clone();
+        let started = self.engine.as_ref().is_some_and(|engine| {
+            engine.evaluate(id, SUSPENSION_SAFETY_SCRIPT, move |result| {
+                let result = result
+                    .map_err(|error| format!("{error:?}"))
+                    .and_then(|value| match value {
+                        servo::JSValue::String(report) => Ok(report),
+                        other => Err(format!("unexpected suspension check result {other:?}")),
+                    });
+                *callback_cell.borrow_mut() = Some(result);
+            })
+        });
+        if started {
+            log::debug!("starting tab suspension safety check for {id:?}");
+            self.suspension_checks.insert(id, cell);
+            self.wake_engine();
+        } else {
+            self.suspension_blocked.insert(id);
+        }
+    }
+
+    fn complete_suspension(&mut self, id: TabId, scroll_x: f64, scroll_y: f64) {
+        if !self.can_suspend_tab(id) {
+            return;
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.close_tab(id);
+        }
+        self.frame_cache.remove(&id);
+        self.navigation_history.remove(&id);
+        self.pane_sizes.remove(&id);
+        self.embedder_controls.remove(&id);
+        self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
+        self.animating_tabs.remove(&id);
+        self.scroll_offsets.insert(id, (scroll_x, scroll_y));
+        if let Some(tab) = self.state.tab_mut(id) {
+            tab.lifecycle = TabLifecycle::Suspended;
+        }
+        log::debug!("suspended inactive tab {id:?}");
+        self.status = "Inactive tab asleep; selecting it reloads the page".into();
+        self.mark_state_dirty();
+    }
+
+    fn process_suspension_checks(&mut self) {
+        let finished: Vec<(TabId, Result<String, String>)> = self
+            .suspension_checks
+            .iter()
+            .filter_map(|(tab, cell)| cell.borrow_mut().take().map(|result| (*tab, result)))
+            .collect();
+        for (tab, result) in finished {
+            self.suspension_checks.remove(&tab);
+            let report = match result {
+                Ok(report) => report,
+                Err(_) => {
+                    self.suspension_blocked.insert(tab);
+                    continue;
+                }
+            };
+            let mut parts = report.split('|');
+            let verdict = parts.next().unwrap_or("error");
+            let scroll_x = parts
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let scroll_y = parts
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if verdict == "safe" {
+                self.complete_suspension(tab, scroll_x, scroll_y);
+            } else {
+                log::debug!("tab suspension blocked for {tab:?}: {verdict}");
+                self.suspension_blocked.insert(tab);
+            }
+        }
+    }
+
+    fn enforce_hibernation_policy(&mut self) {
+        if self.engine.is_none() {
+            return;
+        }
+        self.tab_recency
+            .retain(|tab| self.state.tab(*tab).is_some());
+        for tab in self.state.tabs.iter().rev() {
+            if !self.tab_recency.contains(&tab.id) {
+                self.tab_recency.push(tab.id);
+            }
+        }
+
+        let visible = self.visible_tabs();
+        let mut live = HashSet::new();
+        let mut excluded = HashSet::new();
+        if let Some(engine) = &self.engine {
+            for tab in &self.state.tabs {
+                if engine.tab(tab.id).is_some() {
+                    live.insert(tab.id);
+                }
+                if tab.pinned
+                    || tab.essential
+                    || matches!(tab.load, Some(LoadState::Loading))
+                    || matches!(
+                        tab.lifecycle,
+                        TabLifecycle::Restoring | TabLifecycle::Crashed
+                    )
+                    || self.suspension_blocked.contains(&tab.id)
+                    || self.suspension_checks.contains_key(&tab.id)
+                {
+                    excluded.insert(tab.id);
+                }
+            }
+        }
+
+        let candidates = choose_hibernation_candidates(
+            &self.tab_recency,
+            &live,
+            &visible,
+            &excluded,
+            max_live_background_tabs(),
+        );
+        let mut lifecycle_updates = Vec::new();
+        for tab in &self.state.tabs {
+            let next = if visible.contains(&tab.id) {
+                match tab.lifecycle {
+                    TabLifecycle::Background => Some((tab.id, TabLifecycle::Loaded)),
+                    _ => None,
+                }
+            } else if live.contains(&tab.id) && tab.lifecycle == TabLifecycle::Loaded {
+                Some((tab.id, TabLifecycle::Background))
+            } else {
+                None
+            };
+            lifecycle_updates.extend(next);
+        }
+        for (id, lifecycle) in lifecycle_updates {
+            if let Some(tab) = self.state.tab_mut(id) {
+                tab.lifecycle = lifecycle;
+            }
+        }
+        let candidates: Vec<_> = candidates.into_iter().take(4).collect();
+        if !candidates.is_empty() {
+            log::debug!("tab hibernation candidates {candidates:?}");
+        }
+        for candidate in candidates {
+            self.start_suspension_check(candidate);
+        }
+    }
+
+    fn create_engine_tab(&mut self, id: TabId, url: &str) {
+        let was_suspended = self
+            .state
+            .tab(id)
+            .is_some_and(|tab| tab.lifecycle == TabLifecycle::Suspended);
         let (width, height) = self.content_size;
-        if engine.tab(id).is_none()
-            && let Err(error) = engine.create_tab(
+        let mut created = false;
+        if let Some(engine) = &mut self.engine
+            && engine.tab(id).is_none()
+        {
+            match engine.create_tab(
                 id,
                 url,
                 dpi::PhysicalSize::new(width.max(1), height.max(1)),
                 1.0,
-            )
-        {
-            log::error!("creating engine tab failed: {error:#}");
-            self.status = "Could not create web view".into();
+            ) {
+                Ok(()) => created = true,
+                Err(error) => {
+                    log::error!("creating engine tab failed: {error:#}");
+                    self.status = "Could not create web view".into();
+                }
+            }
+        }
+        if created && was_suspended {
+            if let Some(tab) = self.state.tab_mut(id) {
+                tab.lifecycle = TabLifecycle::Restoring;
+            }
+            self.status =
+                "Restoring sleeping tab by reloading it; page state was not preserved".into();
+            self.mark_state_dirty();
         }
         self.wake_engine();
     }
@@ -951,6 +1313,8 @@ impl BrowserView {
 
     fn new_tab(&mut self, url: &str, private: bool, cx: &mut Context<Self>) -> TabId {
         let id = self.state.new_tab(url, private || self.private);
+        self.touch_tab_recency(id);
+        self.suspension_blocked.remove(&id);
         self.mark_state_dirty();
         self.create_engine_tab(id, url);
         self.address.update(cx, |input, cx| input.set_text(url, cx));
@@ -968,6 +1332,10 @@ impl BrowserView {
         self.split_selection.retain(|tab| *tab != id);
         self.workspace_tab_memory.retain(|_, tab| *tab != id);
         self.animating_tabs.remove(&id);
+        self.tab_recency.retain(|tab| *tab != id);
+        self.suspension_checks.remove(&id);
+        self.suspension_blocked.remove(&id);
+        self.scroll_offsets.remove(&id);
         if self._glance == Some(id) {
             self._glance = None;
             self.glance_url = None;
@@ -994,6 +1362,8 @@ impl BrowserView {
 
     fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.state.reopen_closed_tab() {
+            self.touch_tab_recency(id);
+            self.suspension_blocked.remove(&id);
             self.mark_state_dirty();
             let url = self
                 .state
@@ -1006,6 +1376,15 @@ impl BrowserView {
     }
 
     fn select_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if self
+            .state
+            .tab(id)
+            .is_some_and(|tab| tab.lifecycle == TabLifecycle::Suspended)
+        {
+            self.benchmark_event("restore_click");
+        }
+        self.touch_tab_recency(id);
+        self.suspension_blocked.remove(&id);
         if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
             self.workspace_tab_memory.insert(workspace, id);
         }
@@ -1813,6 +2192,13 @@ impl BrowserView {
                     .text_color(if active { colors.fg } else { colors.fg_muted })
                     .child(title),
             )
+            .when(tab.lifecycle == TabLifecycle::Suspended, |el| {
+                el.child(
+                    Icon::new(IconName::Moon)
+                        .size(IconSize::Xs)
+                        .color(colors.fg_muted),
+                )
+            })
             .when(essential, |el| {
                 el.child(
                     Icon::new(IconName::Sparkles)
@@ -5741,10 +6127,7 @@ fn uuid_key(uuid: &uuid::Uuid) -> u64 {
     u64::from_le_bytes(uuid.as_bytes()[..8].try_into().unwrap_or_default())
 }
 
-fn render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
+fn render_image(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
         rgba.width(),
         rgba.height(),
@@ -5797,10 +6180,12 @@ pub fn wake_channel() -> (
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs, connection_security,
-        drain_coalesced_mouse_inputs, history_is_private, inherited_private,
-        push_bounded_mouse_input, shifted_split_ratios,
+        ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
+        choose_hibernation_candidates, connection_security, drain_coalesced_mouse_inputs,
+        history_is_private, inherited_private, push_bounded_mouse_input, shifted_split_ratios,
     };
+    use std::collections::HashSet;
+
     use zen_engine::servo;
     use zen_state::BrowserState;
 
@@ -5873,6 +6258,29 @@ mod tests {
             .filter(|(_, event)| matches!(event, servo::InputEvent::MouseButton(_)))
             .count();
         assert_eq!(clicks, 2);
+    }
+
+    #[test]
+    fn hibernation_policy_keeps_recent_live_background_tabs() {
+        let tabs: Vec<_> = (0..12).map(|_| zen_state::TabId::new()).collect();
+        let live = tabs.iter().copied().collect();
+        let visible = [tabs[0], tabs[3], tabs[4], tabs[5]].into_iter().collect();
+        let excluded = [tabs[1]].into_iter().collect();
+        let candidates = choose_hibernation_candidates(&tabs, &live, &visible, &excluded, 2);
+        assert_eq!(
+            candidates,
+            vec![tabs[6], tabs[7], tabs[8], tabs[9], tabs[10], tabs[11]]
+        );
+    }
+
+    #[test]
+    fn hibernation_policy_ignores_closed_or_suspended_tabs() {
+        let tabs: Vec<_> = (0..5).map(|_| zen_state::TabId::new()).collect();
+        let live = [tabs[0], tabs[1], tabs[3]].into_iter().collect();
+        let visible = HashSet::new();
+        let excluded = HashSet::new();
+        let candidates = choose_hibernation_candidates(&tabs, &live, &visible, &excluded, 1);
+        assert_eq!(candidates, vec![tabs[1], tabs[3]]);
     }
 
     #[test]

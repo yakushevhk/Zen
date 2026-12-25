@@ -46,6 +46,17 @@ pub enum LoadState {
     Crashed(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabLifecycle {
+    #[default]
+    Loaded,
+    Background,
+    Suspended,
+    Restoring,
+    Crashed,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tab {
     pub id: TabId,
@@ -58,6 +69,8 @@ pub struct Tab {
     pub group: Option<String>,
     pub private: bool,
     pub load: Option<LoadState>,
+    #[serde(default)]
+    pub lifecycle: TabLifecycle,
     pub zoom: f32,
 }
 
@@ -79,6 +92,7 @@ impl Tab {
             group: None,
             private,
             load: None,
+            lifecycle: TabLifecycle::Loaded,
             zoom: 1.0,
         }
     }
@@ -1253,5 +1267,23 @@ mod tests {
         let mut state = BrowserState::default();
         state.add_history("https://secret", "secret", 0, true);
         assert!(state.history.is_empty());
+    }
+    #[test]
+    fn missing_lifecycle_defaults_to_loaded_for_session_migration() {
+        let tab: Tab = serde_json::from_value(serde_json::json!({
+            "id": TabId::new(),
+            "workspace": WorkspaceId::new(),
+            "url": "https://example.test",
+            "title": "example",
+            "favicon": null,
+            "pinned": false,
+            "essential": false,
+            "group": null,
+            "private": false,
+            "load": null,
+            "zoom": 1.0
+        }))
+        .expect("migrate tab without lifecycle");
+        assert_eq!(tab.lifecycle, TabLifecycle::Loaded);
     }
 }

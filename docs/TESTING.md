@@ -50,7 +50,7 @@ The WPT smoke subset uses public WPT `testharness.js` and DOM node tests vendore
 | TLS failure | open self-signed loopback HTTPS | certificate error shown; no silent bypass | verified interactively |
 | packaged artifact | extract tar.xz, verify sha256, launch fixture | extracted binary opened rendered controlled page | verified in `install-smoke.png` |
 | crash restore | `kill -9`, relaunch | prior tabs/split layout restored | verified interactively |
-| media | click video control | pause icon changed but timestamp did not advance in observed run | failed/unproven; documented limitation |
+| media | click video control | controlled unprotected video playback position advanced in the P0-I exclusion run; full media parity/control correctness remains incomplete | partially verified; documented limitation |
 | notification display | grant permission/click fixture | prompt verified, actual notification not visually confirmed | unproven |
 | file picker | click file input | control path exists, end-to-end selection/upload not proven | unproven |
 
@@ -83,6 +83,14 @@ These checks were run against real windows on the VM display. Key page, address,
 | final install smoke | extract final tar.xz, verify SHA-256, launch controlled fixture | extracted release binary opened and rendered the fixture | `redesign-install-smoke.png` |
 | P0-E destructive clear | open Clear all data, cancel, confirm with bookmarks unselected | cancel left history unchanged; confirmed state had history 0, bookmark 1, permissions 0 in synthetic profile JSON | `ready-p0e-clear-confirmation.png`, `ready-p0e-after-clear.png` |
 | P0-E native export dialog | click Export data in VM without xdg-desktop-portal session bus | no file written; visible truthful portal failure rather than arbitrary-path fallback | `ready-p0e-export-portal-error.png` |
+| P0-I hibernation | open 12 controlled tabs with low test cap | clean inactive tabs close engine processes and show sleeping state; selecting one reloads it with explicit status | `ready-p0i-hibernate-12tabs.png`, `ready-p0i-hibernation-gui.txt` |
+| P0-I unsaved form | dirty controlled input then apply hibernation | dirty tab remains live/background while clean tabs suspend | `ready-p0i-dirty-input.png` |
+| P0-I media exclusion | play controlled video then apply hibernation | media tab remains live/background because playback position would otherwise be lost | `ready-p0i-media-playing.png` |
+| P0-I scroll restore | scroll controlled fixture, suspend, select tab | page reloads and captured scroll position is reapplied; JS/back-forward state is not claimed | `ready-p0i-scroll-before-sleep.png`, `ready-p0i-scroll-after-restore.png` |
+| P0-I visible split panes | restore real 2/4-pane split sessions with extra hidden tabs | every visible pane stays live; only non-visible extra tab suspends | `ready-p0i-split-two-visible.png`, `ready-p0i-split-four-visible.png` |
+| P0-I pinned exclusion | pin tab, select another, force hibernation with test cap zero | pinned background tab stays live while unpinned background tabs suspend | `ready-p0i-pinned-exclusion.png` |
+| P0-I BGRA visual correctness | open controlled fixture after direct-BGRA readback | links/color input/video test colors remain correct rather than red/blue swapped | `ready-p0i-bgra-visual.png` |
+| P0-I lazy restart | relaunch normal browser from saved 20-tab mixed session, then click one sleeping row | restart created only active webview (1 content process, 448.5 MiB RSS); click created exactly one additional webview/process and previous active became background | `ready-p0i-lazy-restart-before.png`, `ready-p0i-lazy-restore-click.png`, `ready-p0i-lazy-restart.txt` |
 
 HiDPI behavior is **not claimed**: the VM verification display was effectively 1× scale. Wayland/macOS/Windows visual behavior is also untested.
 
@@ -110,5 +118,10 @@ Captured evidence in this repository:
 - `docs/evidence/gui-demo.mp4` — earlier scripted recording of real GUI typing, navigation, palette, dark theme, tab creation, split view and divider interaction.
 - `docs/evidence/redesign-before.png` and the `redesign-*.png` series — direct window captures of the redesigned browser in the states named above.
 - `docs/evidence/redesign-gui-demo.mp4` — final 38 s silent video-only GUI recording of controlled/public navigation, form typing/submission, select/context controls, theme, split, compact mode, settings, workspace switching and resizing.
+- `docs/evidence/ready-p0i-*.png` and `ready-p0i-hibernation-gui.txt` — direct Xvfb window captures and exact lifecycle/process-count notes for hibernation, dirty-form/media/pinned exclusions, lazy reload, scroll restoration and 2/4-pane split visibility.
+- `docs/evidence/ready-p0i-engine-render-pipeline.json` — release-mode per-stage paint/readback/present timings at 1/2/4 equal-total-pixel panes.
+- `docs/evidence/ready-p0i-hibernation-benchmark.json` — raw 1/5/20/50/100-tab hibernation and 50-tab live-control RSS/PSS/CPU/process/FD/thread measurements.
+- `docs/evidence/ready-p0i-same-viewport-scroll.json` — raw same-800×600-viewport scroll CPU comparison against the checksum-verified v0.2 control binary.
+- `docs/evidence/ready-p0i-same-viewport-scroll-size5-recheck.json` and `ready-p0i-bgra-ab-scroll-probe.json` — supplementary clean 5-tab recheck and direct-BGRA/forced-RGBA comparison probes.
 
 This file intentionally distinguishes observed behavior from desired behavior; absence of evidence is not treated as success.

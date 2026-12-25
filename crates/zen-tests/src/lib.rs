@@ -62,6 +62,10 @@ mod tests {
                             "../fixtures/wpt/dom/nodes/Element-children.html"
                         )),
                     ),
+                    "/suspension.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>suspension fixture</title><input id=name value=typed><select><option>First<option>Second</select><video id=media controls loop></video><div style='height:1600px'>tail</div>".into(),
+                    ),
                     "/animation.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>animation fixture</title><style>body{background:white}#box{width:40px;height:40px;background:red;animation:move 1s linear infinite alternate}@keyframes move{from{transform:translateX(0);background:red}to{transform:translateX(120px);background:blue}}</style><div id=box></div><script>window.framesRun=0;function frame(){window.framesRun++;document.title='frame '+window.framesRun;requestAnimationFrame(frame)};requestAnimationFrame(frame)</script>".into(),
@@ -456,6 +460,120 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn suspension_safety_script_detects_clean_dirty_form_and_media_position() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-suspension-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}suspension.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("safe|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "document.getElementById('name').value='typed-user-edit'",
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("blocked|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "document.getElementById('name').value='typed'",
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("safe|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "Object.defineProperty(document.getElementById('media'), 'currentTime', {value: 1, configurable: true}); undefined",
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("blocked|")));
+        engine.close_tab(tab);
+
+        let iframe_tab = TabId::new();
+        engine
+            .create_tab(
+                iframe_tab,
+                &format!("{base}suspension.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, iframe_tab);
+        evaluate(
+            &mut engine,
+            iframe_tab,
+            "const frame=document.createElement('iframe'); frame.id='child'; frame.srcdoc='<input value=typed>'; document.body.appendChild(frame); undefined",
+        );
+        spin_until(&mut engine, |engine| {
+            matches!(
+                evaluate(
+                    engine,
+                    iframe_tab,
+                    "!!document.getElementById('child').contentDocument"
+                ),
+                JSValue::Boolean(true)
+            )
+        });
+        let report = evaluate(&mut engine, iframe_tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(
+            matches!(&report, JSValue::String(report) if report.starts_with("safe|")),
+            "same-origin clean iframe should be safe: {report:?}"
+        );
+        evaluate(
+            &mut engine,
+            iframe_tab,
+            "document.getElementById('child').contentDocument.querySelector('input').value='edited'; undefined",
+        );
+        let report = evaluate(&mut engine, iframe_tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(
+            matches!(&report, JSValue::String(report) if report.starts_with("blocked|")),
+            "dirty same-origin iframe should block: {report:?}"
+        );
+        engine.close_tab(iframe_tab);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn servo_hidden_webview_still_evaluates_javascript() {
+        let base = fixture_server();
+        let root =
+            std::env::temp_dir().join(format!("zen-hidden-eval-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}browser-test.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+        engine.set_visible(tab, false);
+        let value = evaluate(&mut engine, tab, "'hidden-eval-ok'");
+        assert!(matches!(value, JSValue::String(value) if value == "hidden-eval-ok"));
+        engine.close_tab(tab);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
     fn servo_animation_frames_progress_on_refresh_driver() {
         let url = fixture_server();
         let root = std::env::temp_dir().join(format!("zen-test-anim-{}", std::process::id()));

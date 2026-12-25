@@ -1,0 +1,179 @@
+{
+  "fixture": "http://127.0.0.1:8123/browser-test.html",
+  "current_sha256": "8cb73496130130218fdacd3149e93e5e705044d5676624a368f0b37842240862",
+  "control_sha256": "05473c455d2ac1711b71270b16e8e68c90f2a58ce529be7203062e5094e3897a",
+  "display": ":99",
+  "method": "viewport bounding box of controlled fixture background matched to the same pixel size after process-settle/state-save cooldown and before wheel scrolling; CPU is process-tree user+system time in percent of one core",
+  "rows": [
+    {
+      "label": "control",
+      "tabs": 5,
+      "run": 1,
+      "target_viewport": [
+        800,
+        600
+      ],
+      "viewport": {
+        "x": 255,
+        "y": 49,
+        "width": 800,
+        "height": 600
+      },
+      "window": {
+        "x": 2,
+        "y": 40,
+        "width": 1062,
+        "height": 618
+      },
+      "observed_content_processes": 5,
+      "pre_scroll_cpu_percent": 0.0,
+      "scroll_seconds": 3.017,
+      "scroll_cpu_percent": 37.12
+    },
+    {
+      "label": "control",
+      "tabs": 5,
+      "run": 2,
+      "target_viewport": [
+        800,
+        600
+      ],
+      "viewport": {
+        "x": 255,
+        "y": 49,
+        "width": 800,
+        "height": 600
+      },
+      "window": {
+        "x": 2,
+        "y": 40,
+        "width": 1062,
+        "height": 618
+      },
+      "observed_content_processes": 5,
+      "pre_scroll_cpu_percent": 0.0,
+      "scroll_seconds": 3.017,
+      "scroll_cpu_percent": 36.46
+    },
+    {
+      "label": "control",
+      "tabs": 5,
+      "run": 3,
+      "target_viewport": [
+        800,
+        600
+      ],
+      "viewport": {
+        "x": 255,
+        "y": 49,
+        "width": 800,
+        "height": 600
+      },
+      "window": {
+        "x": 2,
+        "y": 40,
+        "width": 1062,
+        "height": 618
+      },
+      "observed_content_processes": 5,
+      "pre_scroll_cpu_percent": 0.0,
+      "scroll_seconds": 3.018,
+      "scroll_cpu_percent": 34.13
+    },
+    {
+      "label": "current",
+      "tabs": 5,
+      "run": 1,
+      "target_viewport": [
+        800,
+        600
+      ],
+      "viewport": {
+        "x": 255,
+        "y": 49,
+        "width": 800,
+        "height": 600
+      },
+      "window": {
+        "x": 2,
+        "y": 40,
+        "width": 1062,
+        "height": 618
+      },
+      "observed_content_processes": 5,
+      "pre_scroll_cpu_percent": 0.0,
+      "scroll_seconds": 3.021,
+      "scroll_cpu_percent": 39.4
+    },
+    {
+      "label": "current",
+      "tabs": 5,
+      "run": 2,
+      "target_viewport": [
+        800,
+        600
+      ],
+      "viewport": {
+        "x": 255,
+        "y": 49,
+        "width": 800,
+        "height": 600
+      },
+      "window": {
+        "x": 2,
+        "y": 40,
+        "width": 1062,
+        "height": 618
+      },
+      "observed_content_processes": 5,
+      "pre_scroll_cpu_percent": 0.0,
+      "scroll_seconds": 3.022,
+      "scroll_cpu_percent": 58.57
+    },
+    {
+      "label": "current",
+      "tabs": 5,
+      "run": 3,
+      "target_viewport": [
+        800,
+        600
+      ],
+      "viewport": {
+        "x": 255,
+        "y": 49,
+        "width": 800,
+        "height": 600
+      },
+      "window": {
+        "x": 2,
+        "y": 40,
+        "width": 1062,
+        "height": 618
+      },
+      "observed_content_processes": 5,
+      "pre_scroll_cpu_percent": 0.0,
+      "scroll_seconds": 3.017,
+      "scroll_cpu_percent": 35.79
+    }
+  ],
+  "aggregate": [
+    {
+      "label": "control",
+      "tabs": 5,
+      "runs": 3,
+      "scroll_cpu_percent_p50": 36.46,
+      "scroll_cpu_percent_p95": 37.12,
+      "viewport_area_min": 480000,
+      "viewport_area_max": 480000
+    },
+    {
+      "label": "current",
+      "tabs": 5,
+      "runs": 3,
+      "scroll_cpu_percent_p50": 39.4,
+      "scroll_cpu_percent_p95": 58.57,
+      "viewport_area_min": 480000,
+      "viewport_area_max": 480000
+    }
+  ]
+}
