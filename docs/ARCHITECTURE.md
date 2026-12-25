@@ -37,7 +37,7 @@ GPUI 0.3 images are CPU-backed atlas entries keyed by unique image IDs and Servo
 
 ## Input and focus
 
-GPUI pointer/keyboard events are translated into Servo input events. Text input is forwarded through Servo's IME/input methods. Embedder controls (`select`, color/file picker, dialogs, context menus) are represented as native GPUI overlays rather than HTML lookalikes inside the page.
+GPUI pointer/keyboard events are translated into Servo input events. Text input is forwarded through Servo's IME/input methods. Embedder controls (`select`, color/file picker, dialogs, context menus) are represented as native GPUI overlays rather than HTML lookalikes inside the page. Controls carry exact ownership: unique id, owning tab and document generation; only the control instance actually rendered can be responded to, generation bumps on navigation invalidate stale queued dialogs, the detached file chooser validates its authorization token before submitting, and beforeunload requests reach a native Stay/Leave dialog rather than being auto-allowed.
 
 A real upstream Servo 0.9 focus/blur bug closed `<select>` controls immediately. `vendor/servo-script` is an exact copy of the published `servo-script-0.9.0` crate plus narrow corrections in `dom/html/form_controls/htmlselectelement.rs` and favicon rasterization completion: the embedder control is hidden on the actual `blur` event rather than on non-blur focus events, and vector favicons are completed through the document that requested rasterization instead of being dropped by the layout-image completion path. The crate remains MPL-2.0 and the `[patch.crates-io]` entry makes the provenance explicit.
 

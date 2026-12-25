@@ -11,6 +11,21 @@ cargo test --workspace                           pass
 ```
 
 
+## Web dialog ownership regression coverage (dialog/unload milestone)
+
+| Case | Evidence |
+| ---- | -------- |
+| Alert/confirm/prompt native rendering and response | GUI clickthrough `ready-p0dlg-d1/d3-crop/d4-crop.png` — prompt seeds the page default once per presented control |
+| beforeunload surfaces native Stay/Leave | GUI `ready-p0dlg-d7-v.png`; deterministic engine regression `servo_beforeunload_stay_and_leave_gate_navigation` (deny keeps original document, allow navigates) |
+| Escape means stay | GUI `ready-p0dlg-d12-crop.png` — original document intact after Escape |
+| Stay keeps original document | GUI `ready-p0dlg-d13-crop.png` |
+| Leave navigates | GUI `ready-p0dlg-d11-v.png` — second fixture loaded |
+| Permission prompt with honest origin disclosure | GUI `ready-p0dlg-d17-v.png` |
+| File chooser native dialog + portal-blocked completion | GUI `ready-p0dlg-d14-crop.png`; OS picker completion BLOCKED on this VM (no xdg-desktop-portal) — stale-submit fencing (tab+generation+active+in-flight token) enforced in code |
+| 100 dialog open/respond cycles | process/fd counts before/after (see milestone report) |
+| Background prompt no longer overwrites foreground input | code: seeding moved out of the drain loop into `update_presented_control`, keyed by control id |
+| Cached permission auto-allow staleness | code: same tab+origin fencing as manual `respond_permission` before any automatic decision |
+
 ## Staged atomic import regression coverage (staged-import milestone)
 
 | Case | Evidence |

@@ -66,6 +66,14 @@ mod tests {
                         "text/html; charset=utf-8",
                         "<!doctype html><title>find fixture</title><h1>alpha match here</h1><div style='height:3000px'>tall spacer</div><p>beta match middle</p><p>gamma match tail</p>".into(),
                     ),
+                    "/unload.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>unload fixture</title><script>window.addEventListener('beforeunload', function (e) { e.preventDefault(); e.returnValue = ''; });</script><a href='/second.html'>away</a>unload".into(),
+                    ),
+                    "/second.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>second fixture</title>second".into(),
+                    ),
                     "/suspension.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>suspension fixture</title><input id=name value=typed><select><option>First<option>Second</select><video id=media controls loop></video><div style='height:1600px'>tail</div>".into(),
@@ -939,6 +947,97 @@ mod tests {
         }
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn click_link(engine: &mut EngineRuntime, tab: TabId) {
+        let rect = evaluate(
+            engine,
+            tab,
+            "JSON.stringify(document.querySelector('a').getBoundingClientRect())",
+        );
+        let JSValue::String(rect) = rect else {
+            panic!("link rect evaluation failed: {rect:?}");
+        };
+        let rect: serde_json::Value = serde_json::from_str(&rect).expect("parse link rect");
+        let x = rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() / 2.0;
+        let y = rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() / 2.0;
+        let point = WebViewPoint::Page(euclid::Point2D::new(x as f32, y as f32));
+        for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+            assert!(engine.input(
+                tab,
+                InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, point))
+            ));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_beforeunload_stay_and_leave_gate_navigation() {
+        let url = format!("{}/unload.html", fixture_server().trim_end_matches('/'));
+        let root = std::env::temp_dir().join(format!("zen-unload-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        wait_for_complete(&mut engine, tab);
+        let shared = engine.shared();
+
+        // First attempt: JS-initiated navigation must surface a beforeunload request
+        // to the embedder instead of being unconditionally allowed.
+        click_link(&mut engine, tab);
+        let request = {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut found = None;
+            while Instant::now() < deadline && found.is_none() {
+                engine.spin();
+                if let Some((request_tab, request)) = shared.take_unload_request() {
+                    assert_eq!(request_tab, tab);
+                    found = Some(request);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            found.expect("beforeunload request never reached the embedder")
+        };
+
+        // Stay: deny keeps the original document loaded.
+        request.deny();
+        thread::sleep(Duration::from_millis(500));
+        for _ in 0..20 {
+            engine.spin();
+            thread::sleep(Duration::from_millis(20));
+        }
+        let url = evaluate(&mut engine, tab, "window.location.pathname");
+        assert!(
+            matches!(&url, JSValue::String(value) if value.contains("unload.html")),
+            "denied unload should keep original document, got {url:?}"
+        );
+
+        // Second attempt: allow navigates away.
+        click_link(&mut engine, tab);
+        let request = {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut found = None;
+            while Instant::now() < deadline && found.is_none() {
+                engine.spin();
+                if let Some((_, request)) = shared.take_unload_request() {
+                    found = Some(request);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            found.expect("second beforeunload request never reached the embedder")
+        };
+        request.allow();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            engine.spin();
+            let url = evaluate(&mut engine, tab, "window.location.pathname");
+            if matches!(&url, JSValue::String(value) if value.contains("second.html")) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "allowed unload never navigated");
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

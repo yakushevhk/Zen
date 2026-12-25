@@ -441,6 +441,17 @@ impl ClearDataRequest {
     }
 }
 
+/// An embedder control owned by exactly one tab and one document generation.
+/// `id` is monotonically increasing so the rendered dialog can be bound to the
+/// exact control instance instead of "whatever is first for the active tab".
+struct OwnedControl {
+    id: u64,
+    generation: u64,
+    control: servo::EmbedderControl,
+}
+
+const MAX_QUEUED_CONTROLS_PER_TAB: usize = 8;
+
 struct ImportConfirmation {
     path: PathBuf,
     staged: zen_profiles::StagedImport,
@@ -491,7 +502,13 @@ pub struct BrowserView {
     import_confirmation: Option<ImportConfirmation>,
     address_query: String,
     address_selection: usize,
-    embedder_controls: HashMap<TabId, Vec<servo::EmbedderControl>>,
+    embedder_controls: HashMap<TabId, Vec<OwnedControl>>,
+    next_control_id: u64,
+    tab_document_generation: HashMap<TabId, u64>,
+    presented_control: Option<(u64, TabId)>,
+    inflight_file_picker: Option<(u64, TabId, u64)>,
+    last_prompt_seeded: Option<u64>,
+    unload_dialog: Option<(TabId, servo::AllowOrDenyRequest)>,
     pending_mouse_inputs: std::collections::VecDeque<(TabId, servo::InputEvent)>,
     mouse_flush_scheduled: bool,
     animating_tabs: HashSet<TabId>,
@@ -792,6 +809,12 @@ impl BrowserView {
             address_query: String::new(),
             address_selection: 0,
             embedder_controls: HashMap::new(),
+            next_control_id: 1,
+            tab_document_generation: HashMap::new(),
+            presented_control: None,
+            inflight_file_picker: None,
+            last_prompt_seeded: None,
+            unload_dialog: None,
             pending_mouse_inputs: std::collections::VecDeque::new(),
             mouse_flush_scheduled: false,
             animating_tabs: HashSet::new(),
@@ -956,7 +979,9 @@ impl BrowserView {
                 .embedder_controls
                 .get(&tab)
                 .and_then(|controls| controls.first())
-                .is_some_and(|control| matches!(control, servo::EmbedderControl::SelectElement(_)));
+                .is_some_and(|owned| {
+                    matches!(owned.control, servo::EmbedderControl::SelectElement(_))
+                });
             if !select_opening_click_release && let Some(engine) = &self.engine {
                 engine.input(tab, input);
             }
@@ -976,7 +1001,17 @@ impl BrowserView {
         if self.permission_request.is_none()
             && let Some((tab, feature, origin, request)) = shared.take_permission_request()
         {
-            if self.state.tab(tab).is_none() || origin.is_empty() {
+            let current_origin = self
+                .state
+                .tab(tab)
+                .and_then(|tab| normalized_origin(&tab.url));
+            if self.state.tab(tab).is_none()
+                || origin.is_empty()
+                || current_origin.as_deref() != Some(origin.as_str())
+            {
+                // Same staleness fencing as the manual response path: a cached
+                // decision must never auto-allow a request whose document navigated
+                // or whose tab closed before the pump picked it up.
                 request.deny();
                 self.status = "Denied stale or unknown-origin permission request".into();
                 changed = true;
@@ -991,21 +1026,40 @@ impl BrowserView {
                 }
             }
         }
-        for (tab, control) in shared.drain_controls() {
-            if let servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Prompt(prompt)) =
-                &control
-            {
-                let value = prompt.current_value().to_string();
-                self.prompt_input
-                    .update(cx, |input, cx| input.set_text(value, cx));
+        if self.unload_dialog.is_none()
+            && let Some((tab, request)) = shared.take_unload_request()
+        {
+            if self.state.tab(tab).is_none() {
+                request.allow();
+            } else {
+                self.unload_dialog = Some((tab, request));
+                changed = true;
             }
+        }
+        for (tab, control) in shared.drain_controls() {
             match control {
                 servo::EmbedderControl::InputMethod(_) => {}
                 servo::EmbedderControl::Tooltip(tooltip) => {
                     self.status = tooltip.text;
                 }
                 control => {
-                    self.embedder_controls.entry(tab).or_default().push(control);
+                    let generation = self.tab_document_generation.get(&tab).copied().unwrap_or(0);
+                    let owned = OwnedControl {
+                        id: self.next_control_id,
+                        generation,
+                        control,
+                    };
+                    self.next_control_id += 1;
+                    let queue = self.embedder_controls.entry(tab).or_default();
+                    if queue.len() >= MAX_QUEUED_CONTROLS_PER_TAB {
+                        // Bounded queue: dropping the control releases Servo's automatic
+                        // default response instead of leaking unbounded pending dialogs.
+                        self.status =
+                            "Dismissed excess web dialog; page opened too many at once".into();
+                        drop(owned);
+                    } else {
+                        queue.push(owned);
+                    }
                     changed = true;
                 }
             }
@@ -1045,6 +1099,27 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
+                // New document commits invalidate every control queued by the previous
+                // document: dropping them releases Servo's automatic default response.
+                *self.tab_document_generation.entry(tab).or_insert(0) += 1;
+                if let Some(controls) = self.embedder_controls.get_mut(&tab) {
+                    if !controls.is_empty() {
+                        controls.clear();
+                        self.status = "Dismissed web dialogs invalidated by navigation".into();
+                    }
+                }
+                if self
+                    .presented_control
+                    .is_some_and(|(_, owner)| owner == tab)
+                {
+                    self.presented_control = None;
+                }
+                if self
+                    .inflight_file_picker
+                    .is_some_and(|(_, owner, _)| owner == tab)
+                {
+                    self.inflight_file_picker = None;
+                }
                 if self._glance == Some(tab) {
                     // Track redirects inside the ephemeral view so promote/split use
                     // the actual final URL rather than the captured request URL.
@@ -1167,10 +1242,11 @@ impl BrowserView {
             }
             EngineEvent::EmbedderControlHidden { tab, control } => {
                 if let Some(controls) = self.embedder_controls.get_mut(&tab) {
-                    controls.retain(|item| item.id() != control);
+                    controls.retain(|item| item.control.id() != control);
                 }
             }
             EngineEvent::PermissionRequested { .. } => {}
+            EngineEvent::UnloadRequested { .. } => {}
             EngineEvent::EmbedderControlShown { .. } => {}
             EngineEvent::StatusChanged { status, .. } => {
                 self.status = status.unwrap_or_default();
@@ -1331,6 +1407,23 @@ impl BrowserView {
         self.navigation_history.remove(&id);
         self.pane_sizes.remove(&id);
         self.embedder_controls.remove(&id);
+        if self.presented_control.is_some_and(|(_, owner)| owner == id) {
+            self.presented_control = None;
+        }
+        if self
+            .inflight_file_picker
+            .is_some_and(|(_, owner, _)| owner == id)
+        {
+            self.inflight_file_picker = None;
+        }
+        if let Some((unload_tab, _)) = &self.unload_dialog
+            && *unload_tab == id
+        {
+            // Explicit close is the leave decision.
+            if let Some((_, request)) = self.unload_dialog.take() {
+                request.allow();
+            }
+        }
         self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
         self.animating_tabs.remove(&id);
         self.scroll_offsets.insert(id, (scroll_x, scroll_y));
@@ -1561,6 +1654,23 @@ impl BrowserView {
         self.navigation_history.remove(&id);
         self.pane_sizes.remove(&id);
         self.embedder_controls.remove(&id);
+        if self.presented_control.is_some_and(|(_, owner)| owner == id) {
+            self.presented_control = None;
+        }
+        if self
+            .inflight_file_picker
+            .is_some_and(|(_, owner, _)| owner == id)
+        {
+            self.inflight_file_picker = None;
+        }
+        if let Some((unload_tab, _)) = &self.unload_dialog
+            && *unload_tab == id
+        {
+            // Explicit close is the leave decision.
+            if let Some((_, request)) = self.unload_dialog.take() {
+                request.allow();
+            }
+        }
         self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
         self.split_selection.retain(|tab| *tab != id);
         self.workspace_tab_memory.retain(|_, tab| *tab != id);
@@ -4345,7 +4455,8 @@ impl BrowserView {
             || self.find_visible
             || self.pane_layout_menu.is_some()
             || self.clear_confirmation.is_some()
-            || self.import_confirmation.is_some();
+            || self.import_confirmation.is_some()
+            || self.unload_dialog.is_some();
         self.show_palette = false;
         self.show_menu = false;
         self.show_history = false;
@@ -4359,6 +4470,11 @@ impl BrowserView {
         self.pane_layout_menu = None;
         self.clear_confirmation = None;
         self.import_confirmation = None;
+        if let Some((_, request)) = self.unload_dialog.take() {
+            // Escape means stay: never discard unsaved page state without an
+            // explicit Leave click.
+            request.deny();
+        }
         self.split_selection.clear();
         self.embedder_controls.clear();
         if self._glance.is_some() {
@@ -5309,6 +5425,71 @@ impl BrowserView {
             .into_any_element()
     }
 
+    fn render_unload_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(460.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Leave this page?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child("The page asked to confirm before you leave; changes you made may not be saved."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("unload-stay", "Stay").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some((_, request)) = this.unload_dialog.take() {
+                                            request.deny();
+                                        }
+                                        this.status = "Stayed on page".into();
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("unload-leave", "Leave")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((_, request)) = this.unload_dialog.take() {
+                                            request.allow();
+                                        }
+                                        this.status = "Leaving page".into();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_import_confirmation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let Some(confirmation) = self.import_confirmation.as_ref() else {
@@ -5404,18 +5585,75 @@ impl BrowserView {
             .into_any_element()
     }
 
-    fn take_active_control(&mut self) -> Option<servo::EmbedderControl> {
-        let active = self.state.active_tab?;
-        let controls = self.embedder_controls.get_mut(&active)?;
-        if controls.is_empty() {
-            None
-        } else {
-            Some(controls.remove(0))
+    /// Takes exactly the control instance currently rendered to the user, bound by
+    /// its unique id and owning tab — never "whatever happens to be first for the
+    /// active tab" at click time, which could be a different dialog after a tab
+    /// switch or queue change between render and click.
+    fn take_presented_control(&mut self) -> Option<servo::EmbedderControl> {
+        let (id, owner) = self.presented_control?;
+        if self.state.active_tab != Some(owner) {
+            return None;
+        }
+        let controls = self.embedder_controls.get_mut(&owner)?;
+        let index = controls.iter().position(|owned| owned.id == id)?;
+        let generation = self
+            .tab_document_generation
+            .get(&owner)
+            .copied()
+            .unwrap_or(0);
+        if controls[index].generation != generation {
+            return None;
+        }
+        self.presented_control = None;
+        Some(controls.remove(index).control)
+    }
+
+    /// Refreshes which control is presented on screen and seeds the prompt input
+    /// exactly once per control instance. Called from render, so the presented id
+    /// always tracks what the user actually sees.
+    fn update_presented_control(&mut self, cx: &mut Context<Self>) {
+        let active = self.state.active_tab;
+        let first = active.and_then(|active| {
+            self.embedder_controls
+                .get(&active)
+                .and_then(|controls| controls.first())
+                .map(|owned| (owned.id, owned.generation))
+        });
+        match (active, first) {
+            (Some(owner), Some((id, generation))) => {
+                self.presented_control = Some((id, owner));
+                let is_prompt = self
+                    .embedder_controls
+                    .get(&owner)
+                    .and_then(|controls| controls.first())
+                    .is_some_and(|owned| {
+                        matches!(
+                            owned.control,
+                            servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Prompt(_))
+                        )
+                    });
+                if is_prompt && self.last_prompt_seeded != Some(id) {
+                    if let Some(controls) = self.embedder_controls.get(&owner)
+                        && let Some(owned) = controls.first()
+                        && let servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Prompt(
+                            prompt,
+                        )) = &owned.control
+                    {
+                        let value = prompt.current_value().to_string();
+                        self.prompt_input
+                            .update(cx, |input, cx| input.set_text(value, cx));
+                    }
+                    self.last_prompt_seeded = Some(id);
+                }
+                let _ = generation;
+            }
+            _ => self.presented_control = None,
         }
     }
 
     fn respond_simple_dialog(&mut self, confirm: bool, cx: &mut Context<Self>) {
-        let Some(servo::EmbedderControl::SimpleDialog(dialog)) = self.take_active_control() else {
+        let Some(servo::EmbedderControl::SimpleDialog(dialog)) = self.take_presented_control()
+        else {
             return;
         };
         match dialog {
@@ -5441,7 +5679,7 @@ impl BrowserView {
     }
 
     fn dismiss_active_control(&mut self, cx: &mut Context<Self>) {
-        if let Some(control) = self.take_active_control() {
+        if let Some(control) = self.take_presented_control() {
             match control {
                 servo::EmbedderControl::ContextMenu(menu) => menu.dismiss(),
                 servo::EmbedderControl::SimpleDialog(servo::SimpleDialog::Confirm(dialog)) => {
@@ -5464,8 +5702,11 @@ impl BrowserView {
 
     fn render_controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
+        self.update_presented_control(cx);
         let active = self.state.active_tab;
-        let control = active.and_then(|active| self.embedder_controls.get(&active)?.first());
+        let control = active
+            .and_then(|active| self.embedder_controls.get(&active)?.first())
+            .map(|owned| &owned.control);
         let content = match control {
             Some(servo::EmbedderControl::ContextMenu(menu)) => {
                 let rows: Vec<_> = menu
@@ -5493,7 +5734,7 @@ impl BrowserView {
                                     cx.listener(move |this, _, _, cx| {
                                         if enabled
                                             && let Some(servo::EmbedderControl::ContextMenu(menu)) =
-                                                this.take_active_control()
+                                                this.take_presented_control()
                                         {
                                             menu.select(action);
                                         }
@@ -5592,7 +5833,7 @@ impl BrowserView {
                                                         servo::EmbedderControl::SelectElement(
                                                             mut select,
                                                         ),
-                                                    ) = this.take_active_control()
+                                                    ) = this.take_presented_control()
                                                 {
                                                     select.select(vec![id]);
                                                     select.submit();
@@ -5710,7 +5951,7 @@ impl BrowserView {
                                         cx.listener(move |this, _, _, cx| {
                                             if let Some(servo::EmbedderControl::ColorPicker(
                                                 mut picker,
-                                            )) = this.take_active_control()
+                                            )) = this.take_presented_control()
                                             {
                                                 picker.select(Some(color));
                                                 picker.submit();
@@ -5759,23 +6000,63 @@ impl BrowserView {
                             ely_core::buttons::Button::new("file-open", "Open file picker")
                                 .variant(ButtonVariant::Primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    let presented = this.presented_control;
                                     let Some(servo::EmbedderControl::FilePicker(mut picker)) =
-                                        this.take_active_control()
+                                        this.take_presented_control()
                                     else {
                                         return;
                                     };
+                                    // Authorization token for the detached chooser: the
+                                    // response may only be submitted while the owning tab
+                                    // still exists, is still on the same document
+                                    // generation, and this request is still the in-flight
+                                    // one. Tab switches alone do not invalidate, but
+                                    // navigation, close and tab switches do.
+                                    let Some((control_id, owner)) = presented else {
+                                        picker.dismiss();
+                                        return;
+                                    };
+                                    let generation = this
+                                        .tab_document_generation
+                                        .get(&owner)
+                                        .copied()
+                                        .unwrap_or(0);
+                                    this.inflight_file_picker =
+                                        Some((control_id, owner, generation));
                                     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
                                         files: !picker.select_directory(),
                                         directories: picker.select_directory(),
                                         multiple: picker.allow_select_multiple(),
                                         prompt: Some("Choose file for web page".into()),
                                     });
-                                    cx.spawn(async move |_, _| match receiver.await {
-                                        Ok(Ok(Some(paths))) if !paths.is_empty() => {
-                                            picker.select(&paths);
-                                            picker.submit();
-                                        }
-                                        _ => picker.dismiss(),
+                                    cx.spawn(async move |view, cx| {
+                                        let outcome = receiver.await;
+                                        let _ = view.update(cx, |this, _| {
+                                            let authorized = this.inflight_file_picker
+                                                == Some((control_id, owner, generation))
+                                                && this.state.tab(owner).is_some()
+                                                && this.state.active_tab == Some(owner)
+                                                && this
+                                                    .tab_document_generation
+                                                    .get(&owner)
+                                                    .copied()
+                                                    .unwrap_or(0)
+                                                    == generation;
+                                            this.inflight_file_picker = None;
+                                            if !authorized {
+                                                picker.dismiss();
+                                                this.status =
+                                                    "Dismissed stale file chooser response".into();
+                                                return;
+                                            }
+                                            match outcome {
+                                                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                                                    picker.select(&paths);
+                                                    picker.submit();
+                                                }
+                                                _ => picker.dismiss(),
+                                            }
+                                        });
                                     })
                                     .detach();
                                 })),
@@ -6808,6 +7089,9 @@ impl Render for BrowserView {
             })
             .when(self.import_confirmation.is_some(), |el| {
                 el.child(self.render_import_confirmation(cx))
+            })
+            .when(self.unload_dialog.is_some(), |el| {
+                el.child(self.render_unload_dialog(cx))
             })
             .when(
                 self.state
