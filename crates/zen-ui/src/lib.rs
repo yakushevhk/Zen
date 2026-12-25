@@ -30,7 +30,7 @@ use zen_engine::{
     EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin, servo,
     valid_favicon_rgba,
 };
-use zen_profiles::{ImportOptions, ImportPreview, Profile};
+use zen_profiles::{ImportOptions, Profile};
 use zen_state::{
     BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabGroup, TabId,
     TabLifecycle, ThemeMode, normalize_url_or_search,
@@ -443,7 +443,7 @@ impl ClearDataRequest {
 
 struct ImportConfirmation {
     path: PathBuf,
-    preview: ImportPreview,
+    staged: zen_profiles::StagedImport,
     import_settings: bool,
 }
 
@@ -4818,6 +4818,8 @@ impl BrowserView {
     }
 
     fn start_import(&mut self, cx: &mut Context<Self>) {
+        self.status = "Opening file chooser; nothing imported yet".into();
+        cx.notify();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -4830,11 +4832,11 @@ impl BrowserView {
                 match chosen {
                     Ok(Ok(Some(paths))) if !paths.is_empty() => {
                         let path = paths[0].clone();
-                        match this.profile.preview_import(&path) {
-                            Ok(preview) => {
+                        match this.profile.stage_import(&path) {
+                            Ok(staged) => {
                                 this.import_confirmation = Some(ImportConfirmation {
                                     path,
-                                    preview,
+                                    staged,
                                     import_settings: false,
                                 });
                             }
@@ -4857,25 +4859,21 @@ impl BrowserView {
         let Some(confirmation) = self.import_confirmation.take() else {
             return;
         };
-        match self.profile.import_user_data_with_options(
-            &confirmation.path,
+        let added = self.profile.apply_import(
+            &confirmation.staged,
             &mut self.state,
             ImportOptions {
                 import_settings: confirmation.import_settings,
             },
-        ) {
-            Ok(added) => {
-                self.status = format!(
-                    "Import complete: {added} new bookmarks added; duplicates and invalid entries skipped{}",
-                    if confirmation.import_settings {
-                        "; sanitized settings imported"
-                    } else {
-                        "; settings not imported"
-                    }
-                );
+        );
+        self.status = format!(
+            "Import complete: {added} new bookmarks added; duplicates and invalid entries skipped{}",
+            if confirmation.import_settings {
+                "; sanitized settings imported"
+            } else {
+                "; settings not imported"
             }
-            Err(error) => self.status = format!("Import failed; state unchanged: {error:#}"),
-        }
+        );
         self.mark_state_dirty();
         cx.notify();
     }
@@ -5349,13 +5347,13 @@ impl BrowserView {
                             .text_color(theme.colors.fg_muted)
                             .child(format!(
                                 "{}: {} valid bookmarks, {} valid history entries, {:.1} KiB. Duplicates, private entries, invalid URLs and oversized files are skipped or rejected.",
-                                confirmation.preview.format,
-                                confirmation.preview.bookmarks,
-                                confirmation.preview.history,
-                                confirmation.preview.bytes as f32 / 1024.0
+                                confirmation.staged.preview.format,
+                                confirmation.staged.preview.bookmarks,
+                                confirmation.staged.preview.history,
+                                confirmation.staged.preview.bytes as f32 / 1024.0
                             )),
                     )
-                    .when(confirmation.preview.settings_present, |el| {
+                    .when(confirmation.staged.preview.settings_present, |el| {
                         el.child(
                             Checkbox::new("import-settings", import_settings)
                                 .label("Import sanitized settings (off by default)")
@@ -5376,7 +5374,11 @@ impl BrowserView {
                         div()
                             .text_xs()
                             .text_color(theme.colors.fg_muted)
-                            .child(format!("Source: {}", confirmation.path.display())),
+                            .child(format!(
+                                "Source: {} — sha256 {}… (staged copy; the file is never reread)",
+                                confirmation.path.display(),
+                                &confirmation.staged.digest[..16]
+                            )),
                     )
                     .child(
                         div()
@@ -6770,10 +6772,7 @@ impl Render for BrowserView {
                 )
             })
             .when(
-                !self.status.is_empty()
-                    && !self.show_settings
-                    && !self.show_palette
-                    && !self.show_menu,
+                !self.status.is_empty() && !self.show_palette && !self.show_menu,
                 |el| {
                     el.child(
                         div()

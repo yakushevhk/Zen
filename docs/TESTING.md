@@ -10,6 +10,20 @@ cargo clippy --workspace --all-targets -- -D warnings  pass
 cargo test --workspace                           pass
 ```
 
+
+## Staged atomic import regression coverage (staged-import milestone)
+
+| Case | Evidence |
+| ---- | -------- |
+| Source replaced then deleted after preview | `staged_import_survives_source_replacement_and_deletion` — confirmation applies exactly the staged copy, original URL only |
+| HTML over-limit (>10000 entries) | `html_overlimit_import_fails_before_any_mutation` — error before any insert; pre-existing bookmarks untouched |
+| Duplicate variants (host case, fragment, trailing slash) | `canonical_dedup_reports_exact_counts_across_json_and_html` — canonical in-payload and against-state dedup, exact added counts across JSON+HTML |
+| Malformed/unsupported/empty inputs | `malformed_and_unsupported_imports_never_mutate_state` — zero mutation for garbage bytes, linkless HTML, wrong format tag |
+| sha256 digest correctness | `sha256_hex_matches_known_vector` — FIPS test vectors |
+| Serialization/restart roundtrip | `staged_import_roundtrips_through_restart` |
+| 100 stage/apply/discard cycles | `staged_apply_discard_100_cycles_leak_no_handles` — zero surviving fds referencing the source |
+| Modal keyboard/Escape/focus, portal completion | BLOCKED on this VM: xdg-desktop-portal and its bus are absent, so the file picker cannot complete — GUI-verified honest visible failure (`Import file dialog failed: ZBus Error ... /run/user/1000/bus`, `ready-p0e2-import-portal-failure.png`), no fallback path. The status strip was previously hidden while the settings panel was open; that suppression is removed so the failure is actually visible from the panel where the import button lives. Modal cancel/Escape paths are wired through `close_overlays` and the Cancel button in code; the modal itself is unreachable without a portal. |
+
 GL integration tests are `#[ignore]` because they need a real display/GL stack. They must be invoked individually because Servo global options can be initialized once per process:
 
 ```text
