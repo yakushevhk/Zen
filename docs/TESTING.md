@@ -91,6 +91,10 @@ These checks were run against real windows on the VM display. Key page, address,
 | P0-I pinned exclusion | pin tab, select another, force hibernation with test cap zero | pinned background tab stays live while unpinned background tabs suspend | `ready-p0i-pinned-exclusion.png` |
 | P0-I BGRA visual correctness | open controlled fixture after direct-BGRA readback | links/color input/video test colors remain correct rather than red/blue swapped | `ready-p0i-bgra-visual.png` |
 | P0-I lazy restart | relaunch normal browser from saved 20-tab mixed session, then click one sleeping row | restart created only active webview (1 content process, 448.5 MiB RSS); click created exactly one additional webview/process and previous active became background | `ready-p0i-lazy-restart-before.png`, `ready-p0i-lazy-restore-click.png`, `ready-p0i-lazy-restart.txt` |
+| P0-I hibernation opt-in default | launch 12 controlled tabs with default settings | zero tabs suspend; all 12 content processes stay alive for the full observation window, so canvas/JS/application state is preserved by construction | `ready-p0i-optin-regression.json` |
+| P0-I hibernation opt-in enabled | same with `ZEN_HIBERNATE_INACTIVE=1` test override | policy reproduces: processes settle at 9, suspended lifecycle entries appear; exclusions unchanged | `ready-p0i-optin-regression.json` |
+| P0-I hibernation setting UI | open native settings | clear "Sleep inactive tabs" control defaulting to Off with concise reload/data-loss disclosure | `ready-p0i-hibernation-setting.png` |
+| P0-I stale-check invalidation | unit: toggle-off mid-check, visibility epoch change, navigation, closed tab | in-flight checks can never close a tab once stale (`suspension_check_staleness_covers_toggle_activation_and_navigation`); migration tests prove old settings stay off | unit tests |
 
 HiDPI behavior is **not claimed**: the VM verification display was effectively 1× scale. Wayland/macOS/Windows visual behavior is also untested.
 

@@ -136,10 +136,14 @@ def run_case(binary, size, mode, run_index, display, keep):
             "ZEN_BENCHMARK_EVENTS": str(events_path),
         }
     )
+    # Automatic hibernation is an explicit opt-in since the P0 correctness review;
+    # the benchmark exercises the opted-in policy through the test override.
     if mode == "live-control":
         env["ZEN_MAX_LIVE_BACKGROUND_TABS"] = "1000"
+        env.pop("ZEN_HIBERNATE_INACTIVE", None)
     else:
         env.pop("ZEN_MAX_LIVE_BACKGROUND_TABS", None)
+        env["ZEN_HIBERNATE_INACTIVE"] = "1"
 
     with log_path.open("w") as log:
         proc = psutil.Popen(
@@ -192,6 +196,7 @@ def run_case(binary, size, mode, run_index, display, keep):
         result = {
             "size": size,
             "mode": mode,
+            "hibernation": "opt-in" if mode == "hibernated" else "disabled-genuinely-live-baseline",
             "run": run_index,
             "expected_content_processes": expected,
             "observed_content_processes": children,

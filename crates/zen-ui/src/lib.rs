@@ -97,6 +97,29 @@ fn push_bounded_mouse_input(queue: &mut PendingMouseInputs, tab: TabId, event: s
 }
 
 type SuspensionCheckCell = Rc<RefCell<Option<Result<String, String>>>>;
+/// In-flight suspension check: result cell, visibility epoch and URL captured when the
+/// check started. The check is only allowed to close the tab if none of them changed.
+type SuspensionCheckEntry = (SuspensionCheckCell, u64, String);
+
+/// A suspension check may only close its tab while this returns false: the opt-in was
+/// not turned off, no visibility change (tab activation/split/unsplit) happened since
+/// the check started, and the tab did not navigate.
+fn suspension_check_is_stale(
+    enabled: bool,
+    current_epoch: u64,
+    check_epoch: u64,
+    current_url: Option<&str>,
+    check_url: &str,
+) -> bool {
+    !enabled || current_epoch != check_epoch || current_url != Some(check_url)
+}
+
+fn auto_hibernation_enabled(settings_enabled: bool) -> bool {
+    settings_enabled
+        || std::env::var("ZEN_HIBERNATE_INACTIVE")
+            .ok()
+            .is_some_and(|value| value == "1" || value == "true")
+}
 
 fn max_live_background_tabs() -> usize {
     std::env::var("ZEN_MAX_LIVE_BACKGROUND_TABS")
@@ -387,7 +410,8 @@ pub struct BrowserView {
     animating_tabs: HashSet<TabId>,
     animation_pump_scheduled: bool,
     tab_recency: Vec<TabId>,
-    suspension_checks: HashMap<TabId, SuspensionCheckCell>,
+    suspension_checks: HashMap<TabId, SuspensionCheckEntry>,
+    visibility_epoch: u64,
     suspension_blocked: HashSet<TabId>,
     scroll_offsets: HashMap<TabId, (f64, f64)>,
     state_dirty: bool,
@@ -657,6 +681,7 @@ impl BrowserView {
             animation_pump_scheduled: false,
             tab_recency: initial_tab_recency,
             suspension_checks: HashMap::new(),
+            visibility_epoch: 0,
             suspension_blocked: HashSet::new(),
             scroll_offsets: HashMap::new(),
             state_dirty: false,
@@ -1109,9 +1134,17 @@ impl BrowserView {
     }
 
     fn start_suspension_check(&mut self, id: TabId) {
-        if !self.can_suspend_tab(id) {
+        if !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
+            || !self.can_suspend_tab(id)
+        {
             return;
         }
+        let url = self
+            .state
+            .tab(id)
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let epoch = self.visibility_epoch;
         let cell: SuspensionCheckCell = Rc::new(RefCell::new(None));
         let callback_cell = cell.clone();
         let started = self.engine.as_ref().is_some_and(|engine| {
@@ -1127,7 +1160,7 @@ impl BrowserView {
         });
         if started {
             log::debug!("starting tab suspension safety check for {id:?}");
-            self.suspension_checks.insert(id, cell);
+            self.suspension_checks.insert(id, (cell, epoch, url));
             self.wake_engine();
         } else {
             self.suspension_blocked.insert(id);
@@ -1135,7 +1168,9 @@ impl BrowserView {
     }
 
     fn complete_suspension(&mut self, id: TabId, scroll_x: f64, scroll_y: f64) {
-        if !self.can_suspend_tab(id) {
+        if !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
+            || !self.can_suspend_tab(id)
+        {
             return;
         }
         if let Some(engine) = &mut self.engine {
@@ -1157,13 +1192,38 @@ impl BrowserView {
     }
 
     fn process_suspension_checks(&mut self) {
-        let finished: Vec<(TabId, Result<String, String>)> = self
+        let enabled = auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs);
+        if !enabled {
+            // The opt-in was turned off after checks started: every in-flight result is
+            // stale and must never close a tab.
+            self.suspension_checks.clear();
+            return;
+        }
+        let epoch = self.visibility_epoch;
+        let finished: Vec<(TabId, u64, String, Result<String, String>)> = self
             .suspension_checks
             .iter()
-            .filter_map(|(tab, cell)| cell.borrow_mut().take().map(|result| (*tab, result)))
+            .filter_map(|(tab, (cell, check_epoch, url))| {
+                cell.borrow_mut()
+                    .take()
+                    .map(|result| (*tab, *check_epoch, url.clone(), result))
+            })
             .collect();
-        for (tab, result) in finished {
+        for (tab, check_epoch, check_url, result) in finished {
             self.suspension_checks.remove(&tab);
+            let stale = suspension_check_is_stale(
+                true,
+                epoch,
+                check_epoch,
+                self.state.tab(tab).map(|tab| tab.url.as_str()),
+                &check_url,
+            );
+            if stale {
+                // The tab was activated/shown in a split or navigated while the check
+                // was in flight; the result no longer describes current page state.
+                log::debug!("discarding stale suspension check for {tab:?}");
+                continue;
+            }
             let report = match result {
                 Ok(report) => report,
                 Err(_) => {
@@ -1193,6 +1253,12 @@ impl BrowserView {
     fn enforce_hibernation_policy(&mut self) {
         if self.engine.is_none() {
             return;
+        }
+        let hibernation_opted_in =
+            auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs);
+        if !hibernation_opted_in && !self.suspension_checks.is_empty() {
+            // Opt-in turned off mid-check: discard everything in flight.
+            self.suspension_checks.clear();
         }
         self.tab_recency
             .retain(|tab| self.state.tab(*tab).is_some());
@@ -1225,13 +1291,17 @@ impl BrowserView {
             }
         }
 
-        let candidates = choose_hibernation_candidates(
-            &self.tab_recency,
-            &live,
-            &visible,
-            &excluded,
-            max_live_background_tabs(),
-        );
+        let candidates = if hibernation_opted_in {
+            choose_hibernation_candidates(
+                &self.tab_recency,
+                &live,
+                &visible,
+                &excluded,
+                max_live_background_tabs(),
+            )
+        } else {
+            Vec::new()
+        };
         let mut lifecycle_updates = Vec::new();
         for tab in &self.state.tabs {
             let next = if visible.contains(&tab.id) {
@@ -1392,6 +1462,7 @@ impl BrowserView {
         {
             self.benchmark_event("restore_click");
         }
+        self.visibility_epoch += 1;
         self.touch_tab_recency(id);
         self.suspension_blocked.remove(&id);
         if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
@@ -1634,6 +1705,7 @@ impl BrowserView {
     }
 
     fn split_active_with_recent(&mut self, layout: SplitLayout, cx: &mut Context<Self>) {
+        self.visibility_epoch += 1;
         let workspace_tabs: Vec<_> = self
             .state
             .ordered_workspace_tabs(self.state.active_workspace)
@@ -1718,6 +1790,7 @@ impl BrowserView {
     }
 
     fn unsplit_active(&mut self, cx: &mut Context<Self>) {
+        self.visibility_epoch += 1;
         if let Some(active) = self.state.active_tab
             && let Some(group) = self.state.split_for_tab(active).cloned()
         {
@@ -5735,7 +5808,33 @@ impl BrowserView {
                             this.state.settings.ctrl_tab_recent = value == "recent";
                             cx.notify();
                         },
-                    )),
+                    ))
+                    .child(self.settings_select(
+                        "settings-hibernate",
+                        "Sleep inactive tabs",
+                        if settings.hibernate_inactive_tabs {
+                            "on"
+                        } else {
+                            "off"
+                        },
+                        vec![("off", "Off"), ("on", "On")],
+                        cx,
+                        |this, value, cx| {
+                            this.state.settings.hibernate_inactive_tabs = value == "on";
+                            this.mark_state_dirty();
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.fg_muted)
+                            .child(if settings.hibernate_inactive_tabs {
+                                "On: inactive tabs beyond the most recent eight are closed and reloaded when selected. Reloading discards page state; unsaved site data may be lost."
+                            } else {
+                                "Off: background tabs stay fully loaded. Tabs restored as sleeping from a previous session stay asleep and load only when selected."
+                            }),
+                    ),
             )
             .child(div().h(px(1.0)).bg(colors.border))
             .child(
@@ -6192,6 +6291,7 @@ mod tests {
         ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
         choose_hibernation_candidates, connection_security, drain_coalesced_mouse_inputs,
         history_is_private, inherited_private, push_bounded_mouse_input, shifted_split_ratios,
+        suspension_check_is_stale,
     };
     use std::collections::HashSet;
 
@@ -6316,5 +6416,49 @@ mod tests {
         assert!(matches!(&drained[1].1, servo::InputEvent::MouseButton(_)));
         assert!(matches!(&drained[2].1, servo::InputEvent::MouseMove(_)));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn suspension_check_staleness_covers_toggle_activation_and_navigation() {
+        // Fresh check: same epoch, same URL, feature enabled.
+        assert!(!suspension_check_is_stale(
+            true,
+            7,
+            7,
+            Some("https://a.test"),
+            "https://a.test"
+        ));
+        // Opt-in turned off mid-check.
+        assert!(suspension_check_is_stale(
+            false,
+            7,
+            7,
+            Some("https://a.test"),
+            "https://a.test"
+        ));
+        // Tab activation/split/unsplit bumped the visibility epoch.
+        assert!(suspension_check_is_stale(
+            true,
+            8,
+            7,
+            Some("https://a.test"),
+            "https://a.test"
+        ));
+        // Navigation changed the URL.
+        assert!(suspension_check_is_stale(
+            true,
+            7,
+            7,
+            Some("https://b.test"),
+            "https://a.test"
+        ));
+        // Tab closed entirely.
+        assert!(suspension_check_is_stale(
+            true,
+            7,
+            7,
+            None,
+            "https://a.test"
+        ));
     }
 }

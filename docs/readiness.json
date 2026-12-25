@@ -372,7 +372,7 @@
       "feature": "Tab hibernation/rendering performance readiness",
       "area": "p0",
       "status": "PARTIAL",
-      "current_result": "Bounded loaded/background/suspended/restoring/crashed lifecycle implemented and exercised on controlled GUI fixtures. Mixed 50-tab workload (9 live + 41 suspended) measured 2009.2 MiB RSS/1151.8 MiB PSS/10 processes versus 8305.5 MiB RSS/3344.0 MiB PSS/51 processes for the same-fixture genuinely-live control; restore click-to-load-complete p50/p95 was 78/97 ms. Unsaved-state protection is a best-effort in-page heuristic, honestly documented as such: a document-start input/change event tracker injected through Servo's supported UserContentManager API (proven end-to-end by servo_user_script_dirty_tracker_marks_input_events, including the case where snapshot values are pristine) plus a point-in-time DOM snapshot comparing form values against defaults, media playback positions and same-origin frames. It is not engine-verified dirty state: the tracker runs in the page realm and can be tampered with, programmatic value writes are only caught by the snapshot, post-check script-driven mutation is unobservable, and non-form application state (canvas editors etc.) is undetectable. Hidden tabs receive no user input, so user typing cannot race the check. Dirty-form/media/pinned/split/lazy-restart evidence captured. Same-800x600-viewport scroll CPU versus the checksum-verified v0.2 control was -0.66pp at 1 tab but +6.27/+3.10/+2.28pp at 5/20/50 tabs by median, with substantial run-to-run variance; a supplementary A/B probe favored direct BGRA over forced RGBA (33.05% vs 36.79% median). Memory/hibernation targets are met, but the small scroll regression risk and lack of true session restore keep this PARTIAL.",
+      "current_result": "Bounded loaded/background/suspended/restoring/crashed lifecycle implemented. Automatic hibernation is now an explicit user opt-in (hibernate_inactive_tabs, default off; old settings files migrate to off \u2014 proven by missing_hibernate_setting_migrates_to_off). Native settings UI shows the control with concise disclosure: 'inactive tabs beyond the most recent eight are closed and reloaded when selected; reloading discards page state; unsaved site data may be lost' (ready-p0i-hibernation-setting.png / -on.png). Controlled 12-tab GUI regression (ready-p0i-optin-regression.json): default-off kept all 12 content processes alive for the full observation window (lifecycle: 1 loaded + 11 background, zero suspended \u2014 canvas/JS/application state preserved by construction); opted-in run reproduced the policy exactly (settled at 9 processes, 3 suspended). In-flight suspension checks can never close a tab once stale: results are discarded when the opt-in is toggled off, the tab is activated/shown in a split (visibility epoch), or it navigates \u2014 covered by suspension_check_staleness_covers_toggle_activation_and_navigation. Turning the setting off never reloads already-suspended tabs; startup lazy restore is retained regardless of the setting because nothing live is destroyed. Opted-in 50-tab mixed workload previously measured 2009.2 MiB RSS/1151.8 MiB PSS/10 processes vs 8305.5/3344.0/51 genuinely-live baseline; restore p50/p95 78/97ms. Unsaved-state protection remains a best-effort in-page heuristic (UserContentManager input/change tracking plus DOM snapshot), not engine-verified dirty state. Same-viewport scroll CPU remains +2.28..+6.27pp vs v0.2 at 5/20/50 with high variance; memory targets met. Status stays PARTIAL: no true session restore, heuristic unsaved-state protection, residual scroll regression risk.",
       "target": "Bounded inactive-tab hibernation without silent data loss; honest lazy reload rather than false true-restore claim; lower memory/process/FD cost and no avoidable rendering copies or scroll regression.",
       "acceptance": "1/5/20/50/100 controlled tabs measured for RSS/PSS/CPU/process/FD/thread counts over 3 runs with p50/p95; pinned/media/dirty-form/split/pinned GUI evidence; lazy restore and scroll-restoration evidence; render-stage timings at 1/2/4 panes; same-size viewport scroll comparison.",
       "code_paths": [
@@ -403,7 +403,11 @@
         "zen-tests::tests::servo_hidden_webview_still_evaluates_javascript",
         "zen-tests::tests::servo_animation_frames_progress_on_refresh_driver",
         "GUI controlled hibernation/restore/dirty/media/pinned/split/scroll/BGRA evidence",
-        "zen-tests::tests::servo_user_script_dirty_tracker_marks_input_events"
+        "zen-tests::tests::servo_user_script_dirty_tracker_marks_input_events",
+        "zen-state::tests::missing_hibernate_setting_migrates_to_off",
+        "zen-state::tests::explicit_hibernate_opt_in_round_trips",
+        "zen-ui::tests::suspension_check_staleness_covers_toggle_activation_and_navigation",
+        "GUI opt-in regression: docs/evidence/ready-p0i-optin-regression.json"
       ],
       "evidence": [
         "docs/evidence/ready-p0i-hibernation-benchmark.json",
@@ -430,9 +434,12 @@
         "docs/evidence/ready-p0i-suspension-test.txt",
         "docs/evidence/ready-p0i-hidden-eval-test.txt",
         "docs/evidence/ready-p0i-animation-test.txt",
-        "docs/evidence/ready-p0i-release-build.txt"
+        "docs/evidence/ready-p0i-release-build.txt",
+        "docs/evidence/ready-p0i-optin-regression.json",
+        "docs/evidence/ready-p0i-hibernation-setting.png",
+        "docs/evidence/ready-p0i-hibernation-setting-on.png"
       ],
-      "verified_sha": "41102e5591228cac1ab309b0d14c49cf68671880",
+      "verified_sha": "pending-commit",
       "external_constraints": "Servo 0.9 exposes no WebView/delegate API for form-mutation or dirty-document state (verified by static inspection of webview.rs/webview_delegate.rs: no dirty/beforeunload/form-state member exists). WebViewDelegate::request_unload fires only for document-initiated unloads, not embedder-initiated close, and cannot be queried in advance. A genuine engine-level dirty bit would require new constellation IPC plus patches across the non-vendored servo/constellation/embedder-traits crates \u2014 out of scope. The strongest supported-API implementation (UserContentManager document-start injection) is implemented and remains a page-realm heuristic. Servo 0.9 has no session serialization/reinstantiation API: suspended tabs are lazy reloads, not true restores; back-forward history and JS state are lost. Inaccessible/cross-origin iframes cannot be inspected and conservatively block suspension.",
       "next_step": "Upstream contribution candidate: expose document dirty/mutation state or beforeunload-query capability in servo embedder APIs. Investigate the residual +2-6pp same-viewport scroll CPU delta vs v0.2 control. Do not upgrade the unsaved-form claim beyond 'best-effort heuristic' until an engine-level signal exists."
     },

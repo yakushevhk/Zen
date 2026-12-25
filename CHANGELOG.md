@@ -17,7 +17,7 @@
 - Explicit export/reset-permission/clear-data controls.
 - Zen-style native visual redesign: client-decorated frame, graphite/light design tokens, compact domain/security address pill, centered address suggestions, flattened workspace sections, resizable sidebar, polished split pane headers, compact edge reveal and native settings controls.
 - Real Servo favicon decoding/rendering in tab rows with safe fallback icons.
-- Bounded inactive-tab lifecycle/hibernation with pinned, media, visible-split and unknown-iframe exclusions, explicit sleeping state and lazy reload semantics. Unsaved-form protection is a documented best-effort in-page heuristic (document-start input/change tracking via Servo user scripts plus DOM snapshot comparison), not engine-verified dirty state.
+- Bounded inactive-tab lifecycle/hibernation, now an explicit opt-in setting (default off, old settings migrate to off) with mid-check invalidation on setting toggle, tab activation/split or navigation; pinned, media, visible-split and unknown-iframe exclusions, explicit sleeping state and lazy reload semantics. Unsaved-form protection is a documented best-effort in-page heuristic (document-start input/change tracking via Servo user scripts plus DOM snapshot comparison), not engine-verified dirty state.
 - Controlled hibernation, same-viewport scroll and Servo render-pipeline benchmark harnesses.
 
 ### Fixed

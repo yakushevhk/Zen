@@ -205,6 +205,11 @@ pub struct BrowserSettings {
     pub permission_overrides: HashMap<String, PermissionDecision>,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    /// Automatic inactive-tab hibernation. Default off: suspension discards
+    /// arbitrary page state, so it must be an explicit user opt-in. Old settings
+    /// files lack this field and therefore migrate to `false`.
+    #[serde(default)]
+    pub hibernate_inactive_tabs: bool,
 }
 
 fn default_sidebar_width() -> f32 {
@@ -227,6 +232,7 @@ impl Default for BrowserSettings {
             ctrl_tab_recent: false,
             permission_overrides: HashMap::new(),
             sidebar_width: default_sidebar_width(),
+            hibernate_inactive_tabs: false,
         }
     }
 }
@@ -1285,5 +1291,29 @@ mod tests {
         }))
         .expect("migrate tab without lifecycle");
         assert_eq!(tab.lifecycle, TabLifecycle::Loaded);
+    }
+
+    #[test]
+    fn missing_hibernate_setting_migrates_to_off() {
+        // Settings written before the opt-in existed must not silently enable a
+        // feature that closes and reloads pages.
+        let mut value = serde_json::to_value(BrowserSettings::default()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("hibernate_inactive_tabs");
+        let settings: BrowserSettings = serde_json::from_value(value)
+            .expect("migrate settings without hibernate_inactive_tabs");
+        assert!(!settings.hibernate_inactive_tabs);
+    }
+
+    #[test]
+    fn explicit_hibernate_opt_in_round_trips() {
+        let mut settings = BrowserSettings::default();
+        assert!(!settings.hibernate_inactive_tabs, "default must be off");
+        settings.hibernate_inactive_tabs = true;
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: BrowserSettings = serde_json::from_str(&json).unwrap();
+        assert!(restored.hibernate_inactive_tabs);
     }
 }

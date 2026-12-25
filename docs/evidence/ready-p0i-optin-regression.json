@@ -1,0 +1,31 @@
+{
+  "tabs": 12,
+  "fixture": "http://127.0.0.1:8123/browser-test.html",
+  "cases": [
+    {
+      "label": "default-off",
+      "opt_in": false,
+      "startup_content_processes": 23,
+      "min_content_processes_observed": 12,
+      "max_content_processes_observed": 24,
+      "final_content_processes": 12,
+      "lifecycle_counts": {
+        "background": 11,
+        "loaded": 1
+      }
+    },
+    {
+      "label": "opted-in",
+      "opt_in": true,
+      "startup_content_processes": 23,
+      "min_content_processes_observed": 9,
+      "max_content_processes_observed": 24,
+      "final_content_processes": 9,
+      "lifecycle_counts": {
+        "suspended": 3,
+        "background": 8,
+        "loaded": 1
+      }
+    }
+  ]
+}
