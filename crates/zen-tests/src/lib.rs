@@ -896,7 +896,6 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
-
     fn servo_public_wpt_dom_subset() {
         let base = fixture_server();
         let root = std::env::temp_dir().join(format!("zen-wpt-test-{}", std::process::id()));
