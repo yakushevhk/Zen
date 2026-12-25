@@ -3100,8 +3100,10 @@ impl BrowserView {
                 let id = tab.id;
                 let active = self.state.active_tab == Some(id);
                 let icon = self.tab_icon(tab, colors.fg_muted);
+                let ghost_title = tab.display_title().to_string();
                 div()
                     .id(("essential-tile", uuid_key(&id.0)))
+                    .group("essential-tile")
                     .size(px(46.0))
                     .rounded_lg()
                     .border_1()
@@ -3119,14 +3121,65 @@ impl BrowserView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .on_drag(
+                        BrowserTabDrag {
+                            owner: sidebar_owner,
+                            tab: id,
+                        },
+                        move |_, _, _, cx| DragGhost::new(ghost_title.clone().into(), None, cx),
+                    )
+                    .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                        if drag.owner == sidebar_owner {
+                            style.border_color(colors.accent)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &BrowserTabDrag, _, cx| {
+                        if drag.owner == sidebar_owner && drag.tab != id {
+                            this.state.move_tab_before(drag.tab, id);
+                            this.mark_state_dirty();
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.select_tab(id, cx);
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.modifiers.shift {
+                                if this.split_selection.contains(&id) {
+                                    this.split_selection.retain(|item| *item != id);
+                                } else if this.split_selection.len() < 4 {
+                                    this.split_selection.push(id);
+                                }
+                            } else {
+                                this.split_selection.clear();
+                                this.select_tab(id, cx);
+                            }
                             cx.notify();
                         }),
                     )
                     .child(div().size(px(20.0)).child(icon))
+                    .child(
+                        div()
+                            .invisible()
+                            .group_hover("essential-tile", |el| el.visible())
+                            .absolute()
+                            .top(px(-4.0))
+                            .right(px(-4.0))
+                            .child(
+                                Self::button(
+                                    ("close-essential", uuid_key(&id.0)),
+                                    IconName::X,
+                                    "Close tab",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.close_tab(id);
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Sm),
+                            ),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -3246,179 +3299,187 @@ impl BrowserView {
                     cx.notify();
                 }
             }))
-            .child(
-                div()
-                    .id("sidebar-titlebar")
-                    .h(px(40.0))
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                    .child(
-                        Self::button(
-                            "browser-menu",
-                            IconName::Ellipsis,
-                            "Settings and browser menu",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.show_menu = !this.show_menu;
-                                if this.show_menu {
-                                    this.embedder_controls.clear();
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Self::button(
-                            "back",
-                            IconName::ArrowLeft,
-                            "Back",
-                            !can_back,
-                            cx.listener(|this, _, _, cx| {
-                                this.active_engine_call(|engine, id| {
-                                    engine.go_back(id);
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(
-                        Self::button(
-                            "forward",
-                            IconName::ArrowRight,
-                            "Forward",
-                            !can_forward,
-                            cx.listener(|this, _, _, cx| {
-                                this.active_engine_call(|engine, id| {
-                                    engine.go_forward(id);
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(
-                        Self::button(
-                            "reload-stop",
-                            if loading {
-                                IconName::X
-                            } else {
-                                IconName::RotateCw
-                            },
-                            if loading { "Stop" } else { "Reload" },
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                if loading {
-                                    this.active_engine_call(|engine, id| {
-                                        engine.stop(id);
-                                    });
-                                } else {
-                                    this.active_engine_call(|engine, id| {
-                                        engine.reload(id);
-                                    });
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .size(ControlSize::Lg),
-                    )
-                    .child(
-                        Self::button(
-                            "window-minimize",
-                            IconName::Minus,
-                            "Minimize window",
-                            false,
-                            cx.listener(|_, _, window, _| window.minimize_window()),
-                        )
-                        .size(ControlSize::Md),
-                    )
-                    .child(
-                        Self::button(
-                            "window-zoom",
-                            IconName::Square,
-                            "Maximize or restore window",
-                            false,
-                            cx.listener(|_, _, window, _| window.zoom_window()),
-                        )
-                        .size(ControlSize::Md),
-                    )
-                    .child(
-                        Self::button(
-                            "window-close",
-                            IconName::X,
-                            "Close window",
-                            false,
-                            cx.listener(|_, _, window, _| window.remove_window()),
-                        )
-                        .size(ControlSize::Md),
-                    ),
-            )
-            .when(!split_active, |el| {
-                el.child(
-                    div().px_2().pb_2().child(
+            .when(
+                !matches!(self.state.settings.compact, CompactMode::HideToolbar),
+                |el| {
+                    el.child(
                         div()
-                            .relative()
-                            .w_full()
-                            .child(self.render_address_input(security, false, cx))
-                            .when(!address_focused, |el| {
-                                el.child(
-                                    div()
-                                        .id("sidebar-address-collapsed")
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded_lg()
-                                        .border_1()
-                                        .border_color(colors.border)
-                                        .bg(colors.surface)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_2()
-                                        .hover(|el| el.bg(colors.hover.opacity(0.62)))
-                                        .occlude()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                this.focus_address(window, cx);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(
-                                            Icon::new(security_icon(security))
-                                                .size(IconSize::Sm)
-                                                .color(match security {
-                                                    ConnectionSecurity::HttpsUnknown => {
-                                                        colors.fg_muted
-                                                    }
-                                                    ConnectionSecurity::HttpInsecure => {
-                                                        colors.warning
-                                                    }
-                                                    ConnectionSecurity::NonNetwork => {
-                                                        colors.fg_muted
-                                                    }
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(if has_active_tab {
-                                                    colors.fg
-                                                } else {
-                                                    colors.fg_muted
-                                                })
-                                                .child(display_host.clone()),
-                                        ),
+                            .id("sidebar-titlebar")
+                            .h(px(40.0))
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move();
+                            })
+                            .child(
+                                Self::button(
+                                    "browser-menu",
+                                    IconName::Ellipsis,
+                                    "Settings and browser menu",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.show_menu = !this.show_menu;
+                                        if this.show_menu {
+                                            this.embedder_controls.clear();
+                                        }
+                                        cx.notify();
+                                    }),
                                 )
-                            }),
-                    ),
-                )
-            })
+                                .size(ControlSize::Lg),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Self::button(
+                                    "back",
+                                    IconName::ArrowLeft,
+                                    "Back",
+                                    !can_back,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.active_engine_call(|engine, id| {
+                                            engine.go_back(id);
+                                        });
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                            .child(
+                                Self::button(
+                                    "forward",
+                                    IconName::ArrowRight,
+                                    "Forward",
+                                    !can_forward,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.active_engine_call(|engine, id| {
+                                            engine.go_forward(id);
+                                        });
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                            .child(
+                                Self::button(
+                                    "reload-stop",
+                                    if loading {
+                                        IconName::X
+                                    } else {
+                                        IconName::RotateCw
+                                    },
+                                    if loading { "Stop" } else { "Reload" },
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if loading {
+                                            this.active_engine_call(|engine, id| {
+                                                engine.stop(id);
+                                            });
+                                        } else {
+                                            this.active_engine_call(|engine, id| {
+                                                engine.reload(id);
+                                            });
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                            .child(
+                                Self::button(
+                                    "window-minimize",
+                                    IconName::Minus,
+                                    "Minimize window",
+                                    false,
+                                    cx.listener(|_, _, window, _| window.minimize_window()),
+                                )
+                                .size(ControlSize::Md),
+                            )
+                            .child(
+                                Self::button(
+                                    "window-zoom",
+                                    IconName::Square,
+                                    "Maximize or restore window",
+                                    false,
+                                    cx.listener(|_, _, window, _| window.zoom_window()),
+                                )
+                                .size(ControlSize::Md),
+                            )
+                            .child(
+                                Self::button(
+                                    "window-close",
+                                    IconName::X,
+                                    "Close window",
+                                    false,
+                                    cx.listener(|_, _, window, _| window.remove_window()),
+                                )
+                                .size(ControlSize::Md),
+                            ),
+                    )
+                },
+            )
+            .when(
+                !split_active && !matches!(self.state.settings.compact, CompactMode::HideToolbar),
+                |el| {
+                    el.child(
+                        div().px_2().pb_2().child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .child(self.render_address_input(security, false, cx))
+                                .when(!address_focused, |el| {
+                                    el.child(
+                                        div()
+                                            .id("sidebar-address-collapsed")
+                                            .absolute()
+                                            .inset_0()
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .bg(colors.surface)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap_2()
+                                            .hover(|el| el.bg(colors.hover.opacity(0.62)))
+                                            .occlude()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.focus_address(window, cx);
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                Icon::new(security_icon(security))
+                                                    .size(IconSize::Sm)
+                                                    .color(match security {
+                                                        ConnectionSecurity::HttpsUnknown => {
+                                                            colors.fg_muted
+                                                        }
+                                                        ConnectionSecurity::HttpInsecure => {
+                                                            colors.warning
+                                                        }
+                                                        ConnectionSecurity::NonNetwork => {
+                                                            colors.fg_muted
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(if has_active_tab {
+                                                        colors.fg
+                                                    } else {
+                                                        colors.fg_muted
+                                                    })
+                                                    .child(display_host.clone()),
+                                            ),
+                                    )
+                                }),
+                        ),
+                    )
+                },
+            )
             .child(
                 div().px_2().pb_2().child(div()).child(
                     div()
@@ -3670,38 +3731,6 @@ impl BrowserView {
                 )
                 .into_any_element()
         };
-        let menu_open = self.pane_layout_menu == Some(tab_id);
-        macro_rules! layout_row {
-            ($id:literal, $icon:expr, $label:literal, $layout:expr) => {{
-                div()
-                    .id($id)
-                    .h(px(30.0))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .hover(|el| el.bg(colors.hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(group) = this
-                                .state
-                                .split_groups
-                                .iter_mut()
-                                .find(|group| group.tabs.contains(&tab_id))
-                            {
-                                group.layout = $layout;
-                            }
-                            this.pane_layout_menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .child(Icon::new($icon).size(IconSize::Sm).color(colors.fg_muted))
-                    .child($label)
-            }};
-        }
         div()
             .absolute()
             .top(px(0.0))
@@ -3755,75 +3784,126 @@ impl BrowserView {
                 )
                 .size(ControlSize::Sm),
             )
-            .when(menu_open, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(34.0))
-                        .right(px(4.0))
-                        .w(px(168.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.overlay)
-                        .shadow_lg()
-                        .p_1()
-                        .flex()
-                        .flex_col()
-                        .occlude()
-                        .child(layout_row!(
-                            "pane-layout-horizontal",
-                            IconName::Columns2,
-                            "Horizontal",
-                            SplitLayout::Horizontal
-                        ))
-                        .child(layout_row!(
-                            "pane-layout-vertical",
-                            IconName::Rows2,
-                            "Vertical",
-                            SplitLayout::Vertical
-                        ))
-                        .child(layout_row!(
-                            "pane-layout-grid",
-                            IconName::LayoutGrid,
-                            "Grid",
-                            SplitLayout::Grid
-                        ))
-                        .child(
-                            div()
-                                .id("pane-layout-close")
-                                .h(px(30.0))
-                                .px_2()
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
-                                .hover(|el| el.bg(colors.hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(group) = this
-                                            .state
-                                            .split_for_tab(tab_id)
-                                            .map(|group| group.id.clone())
-                                        {
-                                            this.state.unsplit(&group);
-                                            this.mark_state_dirty();
-                                        }
-                                        this.pane_layout_menu = None;
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .size(IconSize::Sm)
-                                        .color(colors.fg_muted),
-                                )
-                                .child("Close split"),
-                        ),
-                )
-            })
+    }
+
+    fn render_pane_layout_menu_root(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let Some(tab_id) = self.pane_layout_menu else {
+            return div().into_any_element();
+        };
+        // Anchor at the pane header of the owning tab, clamped inside the viewport.
+        let viewport_h = self
+            .panes
+            .iter()
+            .map(|pane| pane.y + pane.height)
+            .fold(0.0_f32, f32::max);
+        let Some(pane) = self.panes.iter().find(|pane| pane.tab == tab_id) else {
+            return div().into_any_element();
+        };
+        let (origin_x, origin_y) = self.content_origin();
+        let menu_w = 168.0_f32;
+        let menu_h = 132.0_f32;
+        let pane_x = pane.x + origin_x;
+        let pane_y = pane.y + origin_y;
+        let right_edge = pane_x + pane.width;
+        let x = (right_edge - menu_w - 4.0).max(pane_x + 4.0);
+        let below = pane_y + 36.0;
+        let y = if below + menu_h > viewport_h + origin_y {
+            (pane_y + pane.height - menu_h - 4.0).max(origin_y + 4.0)
+        } else {
+            below
+        };
+        macro_rules! layout_row {
+            ($id:literal, $icon:expr, $label:literal, $layout:expr) => {{
+                div()
+                    .id($id)
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .hover(|el| el.bg(colors.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.set_split_layout(tab_id, $layout);
+                            this.mark_state_dirty();
+                            this.pane_layout_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(Icon::new($icon).size(IconSize::Sm).color(colors.fg_muted))
+                    .child($label)
+            }};
+        }
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.overlay)
+            .shadow_lg()
+            .p_1()
+            .flex()
+            .flex_col()
+            .occlude()
+            .child(layout_row!(
+                "pane-layout-horizontal",
+                IconName::Columns2,
+                "Horizontal",
+                SplitLayout::Horizontal
+            ))
+            .child(layout_row!(
+                "pane-layout-vertical",
+                IconName::Rows2,
+                "Vertical",
+                SplitLayout::Vertical
+            ))
+            .child(layout_row!(
+                "pane-layout-grid",
+                IconName::LayoutGrid,
+                "Grid",
+                SplitLayout::Grid
+            ))
+            .child(
+                div()
+                    .id("pane-layout-close")
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .hover(|el| el.bg(colors.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(group) = this
+                                .state
+                                .split_for_tab(tab_id)
+                                .map(|group| group.id.clone())
+                            {
+                                this.state.unsplit(&group);
+                                this.mark_state_dirty();
+                            }
+                            this.pane_layout_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        Icon::new(IconName::X)
+                            .size(IconSize::Sm)
+                            .color(colors.fg_muted),
+                    )
+                    .child("Close split"),
+            )
+            .into_any_element()
     }
 
     fn render_web_content(
@@ -3878,7 +3958,7 @@ impl BrowserView {
                             img(ImageSource::Render(image))
                                 .id(("web-frame", uuid_key(&pane.tab.0)))
                                 .size_full()
-                                .object_fit(gpui::ObjectFit::Fill),
+                                .object_fit(gpui::ObjectFit::Contain),
                         )
                         .into_any_element()
                 } else {
@@ -4877,7 +4957,14 @@ impl BrowserView {
                     .flex_col()
                     .gap_2()
                     .child(Input::new(&self.palette_input).size(ControlSize::Lg).clearable())
-                    .children(
+                    .child(
+                        div()
+                            .id("palette-results-scroll")
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .children(
                         results
                             .into_iter()
                             .take(12)
@@ -4920,6 +5007,7 @@ impl BrowserView {
                                     )
                             })
                             .collect::<Vec<_>>(),
+                            ),
                     )
                     .child(
                         div()
@@ -7114,11 +7202,18 @@ impl Render for BrowserView {
             .when(self.find_visible, |el| {
                 el.child(self.render_find_bar(window, cx))
             })
+            .when(self.pane_layout_menu.is_some(), |el| {
+                el.child(self.render_pane_layout_menu_root(cx))
+            })
             .when(compact_overlay, |el| {
                 el.child(
                     div()
                         .absolute()
-                        .top(px(0.0))
+                        .top(px(if self.content_unsandboxed {
+                            WARNING_STRIP_HEIGHT
+                        } else {
+                            0.0
+                        }))
                         .bottom(px(0.0))
                         .when(!sidebar_right, |el| el.left(px(0.0)))
                         .when(sidebar_right, |el| el.right(px(0.0)))
@@ -7133,7 +7228,11 @@ impl Render for BrowserView {
                     div()
                         .id("compact-sidebar-edge")
                         .absolute()
-                        .top(px(0.0))
+                        .top(px(if self.content_unsandboxed {
+                            WARNING_STRIP_HEIGHT
+                        } else {
+                            0.0
+                        }))
                         .bottom(px(0.0))
                         .when(!sidebar_right, |el| el.left(px(0.0)))
                         .when(sidebar_right, |el| el.right(px(0.0)))
