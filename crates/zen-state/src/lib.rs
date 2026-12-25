@@ -297,7 +297,7 @@ pub struct BrowserState {
 
 impl Default for BrowserState {
     fn default() -> Self {
-        let workspace = Workspace::new("Default", "#8b8b93", "folder");
+        let workspace = Workspace::new("Default", "#7f9f88", "folder");
         let active_workspace = workspace.id;
         Self {
             workspaces: vec![workspace],
@@ -687,7 +687,7 @@ impl BrowserState {
     pub fn normalize(&mut self) {
         if self.workspaces.is_empty() {
             self.workspaces
-                .push(Workspace::new("Default", "#8b8b93", "folder"));
+                .push(Workspace::new("Default", "#7f9f88", "folder"));
         }
         if !self
             .workspaces

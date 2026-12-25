@@ -3239,7 +3239,7 @@ impl BrowserView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(Self::tint(colors.sunken, workspace_color, 0.10))
+            .bg(Self::tint(colors.sunken, workspace_color, 0.30))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.compact_hover != *hovered {
                     this.compact_hover = *hovered;
@@ -6240,9 +6240,39 @@ impl BrowserView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Glance"),
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(
+                                                self.glance_url
+                                                    .as_deref()
+                                                    .and_then(|url| {
+                                                        servo::ServoUrl::parse(url).ok()
+                                                    })
+                                                    .and_then(|url| {
+                                                        url.host_str().map(|host| host.to_string())
+                                                    })
+                                                    .unwrap_or_else(|| "Glance".into()),
+                                            ),
+                                    )
+                                    .when_some(self.glance_url.clone(), |el, url| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.colors.fg_muted)
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(url),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -6919,7 +6949,7 @@ impl Render for BrowserView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(Self::tint(colors.bg, chrome_tint, 0.07))
+            .bg(Self::tint(colors.bg, chrome_tint, 0.20))
             .text_color(colors.fg)
             .font_family(font_family)
             .key_context("ZenBrowser")
