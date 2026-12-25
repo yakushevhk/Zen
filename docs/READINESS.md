@@ -30,7 +30,7 @@ Statuses: `VERIFIED` only with named test/evidence; `PARTIAL` means some real be
 | PARITY-004 | Vertical tabs | VERIFIED | compact resizable sidebar, favicons/titles, close-on-hover, active state, scrolling tab list and real switching; see `redesign-dark-normal.png`. |
 | PARITY-005 | Tab reorder | PARTIAL | drag payload/reorder implemented; broader edge cases not exhaustively verified. |
 | PARITY-006 | Pinned/essential tabs | PARTIAL | visually separated pinned/essential section with live pages verified; not all upstream behaviors replicated. |
-| PARITY-007 | Tab groups | PARTIAL | state field exists; full visual grouping UX is incomplete. |
+| PARITY-007 | Tab groups | VERIFIED | workspace-scoped create/rename/ungroup (never closes pages), collapse headers with counts, palette+drag assignment, pinned/essential/cross-workspace exclusions, auto-expand for active/split members, restart persistence; unit + GUI evidence. Remaining gaps vs full parity: no group colors/icons, no tab context menu. |
 | PARITY-008 | Workspaces | VERIFIED | flattened active workspace row, bottom switcher/add control, drag tab to workspace and runtime per-workspace active-tab memory verified. |
 | PARITY-009 | Workspace containers/profiles | NOT-STARTED | model has container field but no isolated container implementation. |
 | PARITY-010 | Command palette/tab search | PARTIAL | opens centered palette, searches tabs/bookmarks/history and commands; focus recovery after close is verified. |

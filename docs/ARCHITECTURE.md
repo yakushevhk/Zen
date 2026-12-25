@@ -78,3 +78,7 @@ Bookmarks/history/settings/session are implemented in `zen-state`. Clear-data co
 - no extension execution layer
 - no fake download entries
 - no hidden telemetry
+## Tab groups
+
+Tab groups are explicit workspace-scoped entities (`zen-state/src/groups.rs`): stable UUIDs, name, collapsed flag. They never close pages — `ungroup` only dissolves membership. Pinned/essential tabs are excluded because they live in the separate pinned section; moving a tab across workspaces drops membership; close/undo preserves membership while the group entity exists, and `normalize_tab_groups` drops dangling refs, cross-workspace membership, duplicate IDs and groups in unknown workspaces. Sessions written before groups existed migrate to an empty list. Selecting or splitting a collapsed member always expands its group, and rendering never hides the active or a split-visible member even in a collapsed group. Creation/rename/removal run through the native command palette (`group [new] <name>`, `group rename <name>`, `group remove`, `ungroup`), drag-and-drop onto a group header also assigns, and a palette `group new` name matching an existing workspace group reuses it. Group metadata is session state only: export files never contain groups, so private group names cannot leak through export.
+

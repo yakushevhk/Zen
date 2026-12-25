@@ -555,18 +555,15 @@
       "id": "PARITY-007",
       "feature": "Tab groups",
       "area": "parity",
-      "status": "PARTIAL",
-      "current_result": "state field exists; full visual grouping UX is incomplete.",
+      "status": "VERIFIED",
+      "current_result": "Native tab groups: workspace-scoped entities with stable IDs in zen-state/groups.rs; palette commands group [new]/rename/remove/ungroup plus drag-and-drop assignment; collapsible sidebar headers with member counts; pinned/essential/cross-workspace exclusions; active/split members never hidden; close/undo/normalize/migration validated; ungroup never closes pages; restart persistence verified end-to-end.",
       "target": "Zen-like behavior where feasible without copying protected assets or pretending unsupported engine capability.",
       "acceptance": "Real GUI or controlled integration test with linked evidence; no checkbox-only claim.",
       "code_paths": [],
-      "tests": [],
-      "evidence": [
-        "docs/PARITY.md",
-        "docs/TESTING.md"
-      ],
+      "tests": "zen-state tab_groups_* (5 tests); GUI clickthrough evidence ready-p1-groups-*.png",
+      "evidence": "docs/evidence/ready-p1-groups-dark-expanded.png, ready-p1-groups-dark-collapsed.png, ready-p1-groups-pinned-rejected.png, ready-p1-groups-split.png, ready-p1-groups-restart-restored.png, ready-p1-groups-ungroup-keeps-pages.png, ready-p1-groups-light.png, ready-p1-groups-light-narrow.png, ready-p1-groups-compact-mode.png",
       "verified_sha": null,
-      "external_constraints": "",
+      "external_constraints": "No group colors/icons or tab context menu yet; engine unaware of groups by design.",
       "next_step": "re-audit on ready branch"
     },
     {
