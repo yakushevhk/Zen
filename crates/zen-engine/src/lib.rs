@@ -15,8 +15,8 @@ use image::RgbaImage;
 use servo::{
     AllowOrDenyRequest, CreateNewWebViewRequest, EmbedderControl, EventLoopWaker, InputEvent,
     JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest, Opts, PermissionRequest,
-    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewPoint,
+    Preferences, RenderingContext, Scroll, Servo, ServoBuilder, Theme, UserContentManager,
+    UserScript, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
 use surfman::Error as SurfmanError;
 use url::Url;
@@ -24,6 +24,26 @@ use zen_state::TabId;
 
 pub use rendering::{RenderBackend, ZenRefreshDriver, ZenRenderingContext};
 pub use servo;
+
+/// Property name shared with the suspension inspector in zen-ui. Both names must stay in sync.
+pub const MUTATION_COUNTER_PROPERTY: &str = "__zenMutationEvents";
+
+/// Document-start tracker injected through Servo's supported `UserContentManager` API.
+/// It records `input`/`change` events per frame window so the hibernation check can
+/// tell observed mutation events apart from a static DOM snapshot. This is an in-page
+/// heuristic: it runs in the page realm, so a hostile or broken page can tamper with it,
+/// and programmatic `value` writes that fire no events are only covered by the separate
+/// snapshot comparison.
+pub const DIRTY_TRACKER_SCRIPT: &str = r#"(() => {
+  if (window.__zenDirtyTrackerInstalled) return;
+  window.__zenDirtyTrackerInstalled = true;
+  window.__zenMutationEvents = 0;
+  const record = () => {
+    window.__zenMutationEvents = (window.__zenMutationEvents || 0) + 1;
+  };
+  window.addEventListener('input', record, true);
+  window.addEventListener('change', record, true);
+})()"#;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -442,6 +462,7 @@ pub struct EngineRuntime {
     tabs: HashMap<TabId, EngineTab>,
     config: EngineConfig,
     last_frame_start_count: usize,
+    user_content_manager: Rc<UserContentManager>,
 }
 
 impl EngineRuntime {
@@ -480,12 +501,18 @@ impl EngineRuntime {
             .preferences(preferences)
             .event_loop_waker(Box::new(ZenEventLoopWaker::new(wake_sender)))
             .build();
+        let user_content_manager = Rc::new(UserContentManager::new(&servo));
+        user_content_manager.add_script(Rc::new(UserScript::new(
+            DIRTY_TRACKER_SCRIPT.to_string(),
+            None,
+        )));
         Ok(Self {
             servo,
             shared: Rc::new(SharedEngineState::default()),
             tabs: HashMap::new(),
             config,
             last_frame_start_count: ZenRefreshDriver::shared().frame_starts(),
+            user_content_manager,
         })
     }
 
@@ -603,6 +630,7 @@ impl EngineRuntime {
         };
         let webview = builder
             .delegate(delegate)
+            .user_content_manager(self.user_content_manager.clone())
             .hidpi_scale_factor(euclid::Scale::new(scale))
             .build();
         webview.resize(size);

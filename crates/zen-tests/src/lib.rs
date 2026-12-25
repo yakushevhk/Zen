@@ -550,6 +550,55 @@ mod tests {
 
     #[test]
     #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
+    fn servo_user_script_dirty_tracker_marks_input_events() {
+        let base = fixture_server();
+        let root =
+            std::env::temp_dir().join(format!("zen-dirty-tracker-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}suspension.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .unwrap();
+        wait_for_complete(&mut engine, tab);
+
+        let installed = evaluate(
+            &mut engine,
+            tab,
+            "window.__zenDirtyTrackerInstalled === true && window.__zenMutationEvents === 0",
+        );
+        assert!(
+            matches!(installed, JSValue::Boolean(true)),
+            "document-start tracker should be installed with zero events: {installed:?}"
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(matches!(&report, JSValue::String(report) if report.starts_with("safe|")));
+
+        evaluate(
+            &mut engine,
+            tab,
+            "const el=document.getElementById('name'); el.value=el.defaultValue; el.dispatchEvent(new Event('input',{bubbles:true})); undefined",
+        );
+        let counted = evaluate(&mut engine, tab, "window.__zenMutationEvents > 0");
+        assert!(
+            matches!(counted, JSValue::Boolean(true)),
+            "input event should increment the document-start tracker: {counted:?}"
+        );
+        let report = evaluate(&mut engine, tab, zen_ui::SUSPENSION_SAFETY_SCRIPT);
+        assert!(
+            matches!(&report, JSValue::String(report) if report.starts_with("blocked|")),
+            "mutation events must block suspension even when snapshot values are pristine: {report:?}"
+        );
+        engine.close_tab(tab);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a fresh Servo runtime; run one test per process with --ignored"]
     fn servo_hidden_webview_still_evaluates_javascript() {
         let base = fixture_server();
         let root =

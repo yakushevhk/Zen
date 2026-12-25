@@ -126,10 +126,19 @@ fn choose_hibernation_candidates(
     candidates
 }
 
+// Best-effort in-page heuristic, not engine-verified dirty state. It combines the
+// document-start mutation-event counter injected through Servo's UserContentManager
+// (zen_engine::DIRTY_TRACKER_SCRIPT) with a point-in-time DOM snapshot. Limits:
+// the tracker lives in the page realm so a page can tamper with it; programmatic
+// value writes fire no events and are only caught by the snapshot; state mutated
+// after the check but before close cannot be observed. Hidden tabs receive no user
+// input, so the user-typing race is closed, but script-driven mutation is not.
 pub const SUSPENSION_SAFETY_SCRIPT: &str = r#"(() => {
   try {
     const inspect = (doc, depth) => {
       let unknown = false;
+      const win = doc.defaultView;
+      const mutated = !!(win && win.__zenMutationEvents > 0);
       const media = [...doc.querySelectorAll('audio,video')].some((el) => el.currentTime > 0 && !el.ended);
       const dirty = [...doc.querySelectorAll('input,textarea,select')].some((el) => {
         if (el.tagName === 'SELECT') {
@@ -141,7 +150,7 @@ pub const SUSPENSION_SAFETY_SCRIPT: &str = r#"(() => {
         if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
         return el.value !== el.defaultValue;
       });
-      const editable = [...doc.querySelectorAll('[contenteditable]')].some((el) => el.isContentEditable && el.textContent.trim().length > 0);
+      const editable = [...doc.querySelectorAll('[contenteditable]')].some((el) => el.isContentEditable && el.textContent.trim().length > 0 && mutated);
       let childMedia = false;
       let childDirty = false;
       let childEditable = false;
@@ -165,7 +174,7 @@ pub const SUSPENSION_SAFETY_SCRIPT: &str = r#"(() => {
       } else if (doc.querySelector('iframe,frame')) {
         unknown = true;
       }
-      return { media: media || childMedia, dirty: dirty || childDirty, editable: editable || childEditable, unknown };
+      return { media: media || childMedia, dirty: mutated || dirty || childDirty, editable: editable || childEditable, unknown };
     };
     const result = inspect(document, 0);
     return `${result.media || result.dirty || result.editable || result.unknown ? 'blocked' : 'safe'}|${Math.round(window.scrollX || 0)}|${Math.round(window.scrollY || 0)}`;
