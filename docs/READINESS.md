@@ -51,9 +51,9 @@ Statuses: `VERIFIED` only with named test/evidence; `PARTIAL` means some real be
 | PARITY-024 | History | PARTIAL | shell history records completed navigations and panel/search. |
 | PARITY-025 | Downloads | BLOCKED | menu row is visibly disabled/unsupported; no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
 | PARITY-026 | Find in page | VERIFIED | per-query generation+tab fencing (stale async results discarded), invalidation on tab switch/close/navigation with requery on activation, truthful zero/loading/error states, real TreeWalker/Range/Selection stepping (Servo 0.9 has no `window.find`) with scroll-into-view verified by visible scroll movement, Enter=next, prev/next buttons gated on real matches, responsive width, multilingual input, focus returned on close. Limitations: no Shift+Enter (Ely input events carry no modifiers); selection highlight painting depends on Servo rendering. |
-| PARITY-027 | Zoom | PARTIAL | per-tab zoom forwarded to engine. |
-| PARITY-028 | Fullscreen | PARTIAL | fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete. |
-| PARITY-029 | Light/dark/system themes | PARTIAL | explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited. |
+| PARITY-027 | Zoom | PARTIAL | per-tab zoom verified at 80/100/150% on loopback fixture; persists across restart for restored tabs. |
+| PARITY-028 | Fullscreen | PARTIAL | web fullscreen events forwarded from Servo; sidebar chrome hides while fullscreen; explicit OS fullscreen, pane-header hiding and video behavior not implemented. |
+| PARITY-029 | Light/dark/system themes | PARTIAL | explicit dark/light reaches pages via prefers-color-scheme in existing tabs, inherited by new tabs, startup honours saved mode; system-mode platform integration limited. |
 | PARITY-030 | Settings/profile UI | PARTIAL | settings panel, clear/export/reset permissions; no full profile manager. |
 | PARITY-031 | Camera/mic/geolocation/notifications prompts | PARTIAL | permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support. |
 | PARITY-032 | Per-site permissions | VERIFIED | allow/deny decisions persist in browser settings and can reset. |

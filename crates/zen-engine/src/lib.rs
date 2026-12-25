@@ -115,6 +115,9 @@ pub enum EngineEvent {
         height: u32,
         rgba: Vec<u8>,
     },
+    UnloadRequested {
+        tab: TabId,
+    },
     PermissionRequested {
         tab: TabId,
         feature: String,
@@ -222,6 +225,8 @@ pub struct SharedEngineState {
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
     permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
+    dark_theme: std::cell::Cell<bool>,
+    unload_requests: RefCell<VecDeque<(TabId, AllowOrDenyRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
     render_perf: RefCell<RenderPerfStats>,
     sandbox_active: std::cell::Cell<bool>,
@@ -366,6 +371,26 @@ impl SharedEngineState {
                     origin,
                     request,
                 ));
+            }
+        }
+    }
+
+    pub fn take_unload_request(&self) -> Option<(TabId, AllowOrDenyRequest)> {
+        self.unload_requests.borrow_mut().pop_front()
+    }
+
+    /// Resolves any pending beforeunload requests for a closing tab with Allow:
+    /// the user's explicit close is the leave decision, and an unanswered request
+    /// would otherwise block the teardown indefinitely.
+    pub fn allow_unload_requests_for_tab(&self, tab: TabId) {
+        let requests = std::mem::take(&mut *self.unload_requests.borrow_mut());
+        for (request_tab, request) in requests {
+            if request_tab == tab {
+                request.allow();
+            } else {
+                self.unload_requests
+                    .borrow_mut()
+                    .push_back((request_tab, request));
             }
         }
     }
@@ -689,6 +714,11 @@ impl EngineRuntime {
             .user_content_manager(self.user_content_manager.clone())
             .hidpi_scale_factor(euclid::Scale::new(scale))
             .build();
+        webview.notify_theme_change(if self.shared.dark_theme.get() {
+            Theme::Dark
+        } else {
+            Theme::Light
+        });
         webview.resize(size);
         webview.show();
         self.tabs.insert(
@@ -704,6 +734,7 @@ impl EngineRuntime {
 
     pub fn close_tab(&mut self, id: TabId) -> bool {
         self.shared.deny_permission_requests_for_tab(id);
+        self.shared.allow_unload_requests_for_tab(id);
         self.shared.frames.borrow_mut().remove(&id);
         self.shared.dirty_frames.borrow_mut().remove(&id);
         self.shared.paint_requests.borrow_mut().remove(&id);
@@ -859,7 +890,18 @@ impl EngineRuntime {
         true
     }
 
+    pub fn exit_fullscreen(&self, id: TabId) -> bool {
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
+        tab.webview.exit_fullscreen();
+        true
+    }
+
     pub fn theme(&self, dark: bool) {
+        // Recorded so webviews created later (new/restored tabs) start with the
+        // correct prefers-color-scheme instead of the default until the next toggle.
+        self.shared.dark_theme.set(dark);
         let theme = if dark { Theme::Dark } else { Theme::Light };
         for tab in self.tabs.values() {
             tab.webview.notify_theme_change(theme);
@@ -1023,6 +1065,13 @@ impl WebViewDelegate for ZenWebViewDelegate {
         });
     }
 
+    fn notify_fullscreen_state_changed(&self, _webview: WebView, fullscreen: bool) {
+        self.shared.push(EngineEvent::FullscreenChanged {
+            tab: self.tab,
+            fullscreen,
+        });
+    }
+
     fn notify_closed(&self, _webview: WebView) {
         self.shared.push(EngineEvent::Closed { tab: self.tab });
     }
@@ -1090,7 +1139,25 @@ impl WebViewDelegate for ZenWebViewDelegate {
     }
 
     fn request_unload(&self, _webview: WebView, unload_request: AllowOrDenyRequest) {
-        unload_request.allow();
+        // Bounded per-tab queue: one pending beforeunload prompt per tab. Additional
+        // requests are allowed immediately rather than trapping the user behind
+        // stacked invisible prompts.
+        let already_pending = self
+            .shared
+            .unload_requests
+            .borrow()
+            .iter()
+            .any(|(tab, _)| *tab == self.tab);
+        if already_pending {
+            unload_request.allow();
+            return;
+        }
+        self.shared
+            .unload_requests
+            .borrow_mut()
+            .push_back((self.tab, unload_request));
+        self.shared
+            .push(EngineEvent::UnloadRequested { tab: self.tab });
     }
 
     fn show_embedder_control(&self, _webview: WebView, control: EmbedderControl) {
