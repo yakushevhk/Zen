@@ -238,7 +238,7 @@ def one_run(binary, label, tabs, run, display, target):
             time.sleep(0.1)
         if not wid:
             raise RuntimeError("no visible window")
-        expected = tabs if label == "control" else min(tabs, 9)
+        expected = tabs if label == "control" or os.environ.get("ZEN_SCROLL_EXPECT_ALL_LIVE") else min(tabs, 9)
         if expected < tabs:
             wait_for_child_count_reached(proc, tabs, 45 + tabs * 2)
         observed_content_processes = wait_for_child_count(proc, expected, 45 + tabs * 2)
@@ -306,6 +306,7 @@ def main():
     parser.add_argument("--current", default="target/release/zen")
     parser.add_argument("--control", default="/tmp/zen-control-549b/zen-rust-linux-x86_64/zen")
     parser.add_argument("--sizes", default="1,5,20,50")
+    parser.add_argument("--labels", default="control,current")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--display", default=":99")
     parser.add_argument("--width", type=int, default=800)
@@ -314,7 +315,10 @@ def main():
     args = parser.parse_args()
     rows = []
     sizes = [int(value) for value in args.sizes.split(",") if value]
+    labels = [value for value in args.labels.split(",") if value]
     for label, binary in [("control", Path(args.control)), ("current", Path(args.current))]:
+        if label not in labels:
+            continue
         for tabs in sizes:
             for run in range(1, args.runs + 1):
                 print(f"{label} tabs={tabs} run={run}", flush=True)

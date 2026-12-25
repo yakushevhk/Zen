@@ -74,6 +74,7 @@ fn main() -> Result<()> {
                 cx.quit();
                 return;
             }
+            cx.set_reduce_motion(zen_ui::detect_reduced_motion());
             zen_ui::install_theme(cx);
             bind_keys(cx);
             cx.bind_keys([

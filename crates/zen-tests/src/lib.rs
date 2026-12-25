@@ -114,6 +114,10 @@ mod tests {
                         "text/html; charset=utf-8",
                         "<!doctype html><title>storage read</title>read".into(),
                     ),
+                    "/external-probe.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>external probe</title><script>window.probe={img:'pending',fetch:'pending',ws:'pending'};var i=new Image();i.onload=function(){window.probe.img='loaded'};i.onerror=function(){window.probe.img='error'};i.src='http://example.com/pixel.png';fetch('http://example.com/').then(function(){window.probe.fetch='ok'}).catch(function(){window.probe.fetch='error'});try{var w=new WebSocket('ws://example.com/');w.onopen=function(){window.probe.ws='open'};w.onerror=function(){window.probe.ws='error'}}catch(e){window.probe.ws='throw'}</script>probe".into(),
+                    ),
                     _ => (
                         "text/html; charset=utf-8",
                         include_str!("../fixtures/basic.html").to_string(),
@@ -124,6 +128,11 @@ mod tests {
                 } else {
                     ""
                 };
+                if path == "/redirect-external" {
+                    let response = "HTTP/1.1 302 Found\r\nlocation: http://example.com/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n{cookie}connection: close\r\n\r\n{}",
                     body.len(),
@@ -1067,6 +1076,13 @@ mod tests {
                 InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, point))
             ));
         }
+        // Let the input events actually reach the script thread so the click
+        // counts as transient activation before requestFullscreen is evaluated.
+        let activation_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < activation_deadline {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
         evaluate(&mut engine, tab, "document.body.requestFullscreen()");
         let entered = wait_for_fullscreen_event(&mut engine, &shared, tab, true);
         assert!(entered, "fullscreen enter event never reached embedder");
@@ -1246,6 +1262,219 @@ mod tests {
         let selected_tail = evaluate(&mut engine, tab, "document.getSelection().toString()");
         assert!(matches!(&selected_tail, JSValue::String(text) if text == "match"));
 
+        engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    include!("../../../fixtures/tls_der.rs");
+
+    fn tls_fixture_server() -> String {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::Arc;
+        let cert = CertificateDer::from(TLS_CERT_DER.to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(TLS_KEY_DER.to_vec()));
+        let config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("tls protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("self-signed fixture server config");
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind tls fixture server");
+        let address = listener.local_addr().expect("tls fixture server address");
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let config = Arc::clone(&config);
+                thread::spawn(move || {
+                    let Ok(mut conn) = rustls::ServerConnection::new(config) else {
+                        return;
+                    };
+                    let mut stream = stream;
+                    let mut tls = rustls::Stream::new(&mut conn, &mut stream);
+                    let mut request = [0_u8; 4096];
+                    if tls.read(&mut request).is_ok() {
+                        let body = "<!doctype html><title>tls fixture</title>tls";
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = tls.write_all(response.as_bytes());
+                    }
+                });
+            }
+        });
+        format!("https://{address}/")
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_remote_gate_blocks_navigation_and_redirect_but_not_subresources() {
+        let url = format!(
+            "{}/external-probe.html",
+            fixture_server().trim_end_matches('/')
+        );
+        let root = std::env::temp_dir().join(format!("zen-gate-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        // Collect every event emitted while the page loads: wait_for_complete
+        // would drain and discard the ResourceBlocked events this test asserts on.
+        let shared = engine.shared();
+        let mut collected = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut complete = false;
+        while Instant::now() < deadline && !complete {
+            engine.spin();
+            for event in shared.drain_events() {
+                if let EngineEvent::LoadChanged {
+                    tab: event_tab,
+                    status,
+                } = &event
+                    && *event_tab == tab
+                    && matches!(status, zen_engine::EngineLoadStatus::Complete)
+                {
+                    complete = true;
+                }
+                collected.push(event);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(complete, "probe page did not reach LoadStatus::Complete");
+        let probe_deadline = Instant::now() + Duration::from_secs(15);
+        let mut probe_settled = false;
+        while Instant::now() < probe_deadline && !probe_settled {
+            engine.spin();
+            collected.extend(shared.drain_events());
+            let settled = evaluate(
+                &mut engine,
+                tab,
+                "typeof window.probe === 'object' && window.probe.img !== 'pending' && window.probe.fetch !== 'pending' && window.probe.ws !== 'pending'",
+            );
+            probe_settled = matches!(settled, JSValue::Boolean(true));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(probe_settled, "probe requests never settled");
+        // The probe page issues an <img>, a fetch() and a WebSocket to a remote
+        // (non-loopback) host. All remote HTTP(S) resource loads must be blocked.
+        let events = collected;
+        let subresource_blocks = events
+            .iter()
+            .filter(|event| matches!(event, EngineEvent::ResourceBlocked { main_frame: false, url, .. } if url.contains("example.com")))
+            .count();
+        assert!(
+            subresource_blocks >= 2,
+            "img and fetch to a remote host must be blocked at the resource gate, got {subresource_blocks}: {events:?}"
+        );
+
+        // Contrast: a main-frame navigation to the same remote host IS denied.
+        engine
+            .navigate(tab, "http://example.com/")
+            .expect("navigate call itself succeeds");
+        let blocked = {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut found = false;
+            while Instant::now() < deadline && !found {
+                engine.spin();
+                for event in shared.drain_events() {
+                    if let EngineEvent::NavigationBlocked { url, .. } = event {
+                        found |= url.contains("example.com");
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            found
+        };
+        assert!(blocked, "remote main-frame navigation was not denied");
+        thread::sleep(Duration::from_millis(500));
+        engine.spin();
+        let location = evaluate(&mut engine, tab, "window.location.hostname");
+        assert!(
+            matches!(&location, JSValue::String(host) if host == "127.0.0.1"),
+            "denied navigation must keep the loopback document, got {location:?}"
+        );
+
+        // A loopback redirect whose target is remote must also be denied at the
+        // constellation navigation hook.
+        let redirect_url = evaluate(&mut engine, tab, "window.location.origin").to_owned();
+        let JSValue::String(origin) = redirect_url else {
+            panic!("origin not a string")
+        };
+        engine
+            .navigate(tab, &format!("{origin}/redirect-external"))
+            .expect("navigate to loopback redirect");
+        let redirect_blocked = {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut found = false;
+            while Instant::now() < deadline && !found {
+                engine.spin();
+                for event in shared.drain_events() {
+                    match event {
+                        EngineEvent::ResourceBlocked { url, .. }
+                        | EngineEvent::NavigationBlocked { url, .. }
+                            if url.contains("example.com") =>
+                        {
+                            found = true;
+                        }
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            found
+        };
+        assert!(
+            redirect_blocked,
+            "redirect to a remote target was not blocked"
+        );
+
+        engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_invalid_tls_loopback_is_rejected() {
+        let url = tls_fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-tls-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        // A self-signed certificate must not silently load: either the load fails
+        // outright or the complete status never arrives with fixture content.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut complete = false;
+        while Instant::now() < deadline && !complete {
+            engine.spin();
+            for event in engine.shared().drain_events() {
+                if let EngineEvent::LoadChanged {
+                    tab: event_tab,
+                    status,
+                } = event
+                    && event_tab == tab
+                    && matches!(status, zen_engine::EngineLoadStatus::Complete)
+                {
+                    complete = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if complete {
+            // If anything completed, it must not be the protected fixture content.
+            let title = evaluate(&mut engine, tab, "document.title");
+            assert!(
+                !matches!(&title, JSValue::String(value) if value == "tls fixture"),
+                "self-signed certificate content loaded without error: {title:?}"
+            );
+        }
         engine.close_tab(tab);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);

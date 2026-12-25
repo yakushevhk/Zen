@@ -61,15 +61,25 @@ def tree(proc):
 def tree_stats(proc):
     members = tree(proc)
     rss = 0
+    pss = 0
+    fds = 0
     cpu = 0.0
     for member in members:
         try:
             rss += member.memory_info().rss
+            try:
+                pss += member.memory_full_info().pss
+            except (psutil.Error, PermissionError):
+                pass
+            try:
+                fds += member.num_fds()
+            except (psutil.Error, PermissionError):
+                pass
             times = member.cpu_times()
             cpu += times.user + times.system
         except psutil.Error:
             pass
-    return rss, cpu, len(members)
+    return rss, cpu, len(members), pss, fds
 
 
 def window_visible(proc):
@@ -168,11 +178,11 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
         stop(proc)
         raise RuntimeError(f"{kind} produced no visible window")
     time.sleep(4)
-    rss_before, cpu_before, process_count_before = tree_stats(proc)
+    rss_before, cpu_before, process_count_before, pss_before, fds_before = tree_stats(proc)
     load_elapsed = time.perf_counter() - started
     sample_start = time.perf_counter()
     time.sleep(3)
-    rss_after, cpu_after, process_count_after = tree_stats(proc)
+    rss_after, cpu_after, process_count_after, pss_after, fds_after = tree_stats(proc)
     elapsed = max(time.perf_counter() - sample_start, 0.001)
     cpu_percent = 100 * (cpu_after - cpu_before) / elapsed
     scroll_cpu_percent = None
@@ -209,6 +219,8 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
         "startup_ms": round(visible_ms, 1),
         "first_render_beacon_ms": round(paint_ms, 1) if paint_ms is not None else None,
         "rss_mib": round(max(rss_before, rss_after) / 1024 / 1024, 1),
+        "pss_mib": round(max(pss_before, pss_after) / 1024 / 1024, 1),
+        "fd_count": max(fds_before, fds_after),
         "idle_cpu_percent": round(cpu_percent, 2),
         "process_count": max(process_count_before, process_count_after),
         "startup_load_cpu_percent": round(100 * cpu_before / max(load_elapsed, 0.001), 2),
@@ -271,6 +283,8 @@ def summarize(data):
                 {
                     "tabs": group["tabs"],
                     "rss_mib": aggregate(group["rows"], "rss_mib"),
+                    "pss_mib": aggregate(group["rows"], "pss_mib"),
+                    "fd_count": aggregate(group["rows"], "fd_count"),
                     "idle_cpu_percent": aggregate(group["rows"], "idle_cpu_percent"),
                     "process_count": aggregate(group["rows"], "process_count"),
                     "startup_load_cpu_percent": aggregate(group["rows"], "startup_load_cpu_percent"),

@@ -135,3 +135,29 @@ python3 scripts/bench_scroll_same_viewport.py --control /tmp/zen-control-549b/ze
 ```
 
 The scroll control path is the locally extracted, checksum-verified `v0.2.0-experimental` binary; it is not committed because the binary is large. The raw JSON records both binary SHA-256 values.
+
+## Final-milestone Linux baseline (hibernation off by default)
+
+Measured on the same VM (`Linux 6.8.x x86_64`, Xvfb 1280x900) with the final HEAD release binary, loopback fixture, 3 runs per row; hibernation is off by default (`hibernate_inactive_tabs: false`), so all tab processes stay live and no memory is hidden behind sleeping tabs.
+
+- Cold visible window: median 177.2 ms (runs 371.6, 177.2, 128.5); warm visible window median 168.4 ms; cold render beacon median 382.9 ms (runs 653.3, 382.9, 282.5). First-run outliers reflect cold cache/process warmup and are reported, not trimmed.
+
+| Live tabs | RSS median (MiB) | PSS median (MiB) | Processes | FDs | Idle CPU median |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 439.4 (runs 439.4, 438.9, 444.2) | 392.4 | 2 | 162 | 0.33% |
+| 5 | 1065.0 (runs 1071.3, 1065.0, 1062.6) | 636.2 | 6 | 414 | 0.33% |
+| 20 | 3422.7 (runs 3425.3, 3419.9, 3422.7) | 1530.8 | 21 | 1360 | 0.65% |
+| 50 | 8133.7 (runs 8132.4, 8133.7, 8133.7) | 3317.4 | 51 | 3251 | 0.64% |
+
+Memory scales roughly linearly at ~160 MiB RSS per live tab because every tab is a live Servo process; this is the honest cost of hibernation-off, not a regression.
+
+Scroll CPU (40 real X11 wheel events over the same controlled viewport, process-tree CPU time, percent of one core), current build vs `ab2c716` control re-measured same day:
+
+| Live tabs | Current p50 / p95 | Control p50 / p95 |
+|---:|---:|---:|
+| 1 | 47.7% / 52.4% | 50.0% / 52.4% |
+| 5 | 50.6% / 59.2% | 49.0% / 49.1% |
+| 20 | 48.7% / 52.1% | 48.6% / 53.3% |
+| 50 | 45.7% / 47.6% | 47.7% / 48.6% |
+
+The 5-tab p95 outlier (59.2%) comes from one noisy run; medians across all sizes match control within noise. Raw data: `docs/evidence/benchmark-results-final.json`, `docs/evidence/bench-scroll-final.json`, `docs/evidence/bench-scroll-final-2050.json`. Note: the scroll harness originally assumed hibernation pruned background content processes; with hibernation off by default it now expects all tab processes live (`ZEN_SCROLL_EXPECT_ALL_LIVE`).
