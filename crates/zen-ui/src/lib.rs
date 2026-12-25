@@ -638,7 +638,9 @@ impl BrowserView {
             }
         };
         if let Some(engine) = &engine {
-            engine.theme(matches!(state.settings.theme, ThemeMode::System) && dark);
+            // `dark` is already the effective value for every mode; passing it only
+            // for System previously made explicit Dark pages render light.
+            engine.theme(dark);
         }
         let engine_error = if engine.is_none() {
             Some(
@@ -1102,11 +1104,11 @@ impl BrowserView {
                 // New document commits invalidate every control queued by the previous
                 // document: dropping them releases Servo's automatic default response.
                 *self.tab_document_generation.entry(tab).or_insert(0) += 1;
-                if let Some(controls) = self.embedder_controls.get_mut(&tab) {
-                    if !controls.is_empty() {
-                        controls.clear();
-                        self.status = "Dismissed web dialogs invalidated by navigation".into();
-                    }
+                if let Some(controls) = self.embedder_controls.get_mut(&tab)
+                    && !controls.is_empty()
+                {
+                    controls.clear();
+                    self.status = "Dismissed web dialogs invalidated by navigation".into();
                 }
                 if self
                     .presented_control
@@ -1597,6 +1599,14 @@ impl BrowserView {
                 }
             }
         }
+        if created {
+            let zoom = self.state.tab(id).map_or(1.0, |tab| tab.zoom);
+            if (zoom - 1.0).abs() > f32::EPSILON
+                && let Some(engine) = &self.engine
+            {
+                engine.zoom(id, zoom);
+            }
+        }
         if created && was_suspended {
             if let Some(tab) = self.state.tab_mut(id) {
                 tab.lifecycle = TabLifecycle::Restoring;
@@ -1894,8 +1904,12 @@ impl BrowserView {
         };
         self.mark_state_dirty();
         if let Some(engine) = &self.engine {
-            engine
-                .theme(matches!(self.state.settings.theme, ThemeMode::System) && self.system_dark);
+            let effective_dark = match self.state.settings.theme {
+                ThemeMode::Dark => true,
+                ThemeMode::Light => false,
+                ThemeMode::System => self.system_dark,
+            };
+            engine.theme(effective_dark);
         }
     }
 
@@ -2281,7 +2295,7 @@ impl BrowserView {
     }
 
     fn sidebar_layout_visible(&self) -> bool {
-        !self.compact_sidebar_hidden()
+        !self.compact_sidebar_hidden() && !self.web_fullscreen
     }
 
     fn sidebar_overlay_visible(&self) -> bool {
@@ -4479,6 +4493,12 @@ impl BrowserView {
         self.embedder_controls.clear();
         if self._glance.is_some() {
             self.close_glance();
+        }
+        if !had_overlay
+            && self.web_fullscreen
+            && let (Some(active), Some(engine)) = (self.state.active_tab, &self.engine)
+        {
+            engine.exit_fullscreen(active);
         }
         if had_overlay {
             window.focus(&self.web_focus.clone(), cx);

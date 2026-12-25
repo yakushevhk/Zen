@@ -186,3 +186,6 @@ Captured evidence in this repository:
 | Find: bar width clamp pure logic | Unit | `zen-ui` `find_bar_width_clamps_to_viewport` | PASS |
 | Mouse input: clicks land on intended elements with warning strip visible | GUI clickthrough | `docs/evidence/ready-p1gf-input-accurate.png` (Alert hit exactly) | PASS |
 This file intentionally distinguishes observed behavior from desired behavior; absence of evidence is not treated as success.
+
+| Theme propagation | `servo_theme_reaches_existing_and_new_tabs_and_zoom_applies` | engine regression: explicit dark reaches existing tab via prefers-color-scheme, new tab inherits it without further theme() call, 150% zoom shrinks CSS viewport |
+| Fullscreen events | `servo_fullscreen_events_reach_embedder` | engine regression: requestFullscreen/exitFullscreen surface FullscreenChanged enter+exit events to the embedder |

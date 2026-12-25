@@ -70,6 +70,10 @@ mod tests {
                         "text/html; charset=utf-8",
                         "<!doctype html><title>unload fixture</title><script>window.addEventListener('beforeunload', function (e) { e.preventDefault(); e.returnValue = ''; });</script><a href='/second.html'>away</a>unload".into(),
                     ),
+                    "/theme-probe.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>theme probe</title><div id=p>pending</div><script>document.getElementById('p').textContent='prefers-dark:'+window.matchMedia('(prefers-color-scheme: dark)').matches</script>".into(),
+                    ),
                     "/second.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>second fixture</title>second".into(),
@@ -968,6 +972,135 @@ mod tests {
                 InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, point))
             ));
         }
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_theme_reaches_existing_and_new_tabs_and_zoom_applies() {
+        let base = fixture_server();
+        let url = format!("{}/theme-probe.html", base.trim_end_matches('/'));
+        let root = std::env::temp_dir().join(format!("zen-theme-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let first = TabId::new();
+        engine
+            .create_tab(first, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create first tab");
+        wait_for_complete(&mut engine, first);
+
+        // Default (light): the media query is false.
+        let probe = evaluate(
+            &mut engine,
+            first,
+            "window.matchMedia('(prefers-color-scheme: dark)').matches",
+        );
+        assert!(
+            matches!(probe, JSValue::Boolean(false)),
+            "default should be light, got {probe:?}"
+        );
+
+        // Explicit dark reaches the existing tab.
+        engine.theme(true);
+        let shared = engine.shared();
+        spin_until(&mut engine, |engine| {
+            matches!(
+                evaluate(
+                    engine,
+                    first,
+                    "window.matchMedia('(prefers-color-scheme: dark)').matches"
+                ),
+                JSValue::Boolean(true)
+            )
+        });
+
+        // A tab created after the theme was set starts dark too, without any
+        // further theme() call — regression for "only existing tabs receive theme".
+        let second = TabId::new();
+        engine
+            .create_tab(second, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create second tab");
+        wait_for_complete(&mut engine, second);
+        let probe_new = evaluate(
+            &mut engine,
+            second,
+            "window.matchMedia('(prefers-color-scheme: dark)').matches",
+        );
+        assert!(
+            matches!(probe_new, JSValue::Boolean(true)),
+            "new tab should inherit dark theme, got {probe_new:?}"
+        );
+
+        // Page zoom changes layout metrics.
+        let width_before = evaluate(&mut engine, second, "window.innerWidth");
+        engine.zoom(second, 1.5);
+        let width_after = evaluate(&mut engine, second, "window.innerWidth");
+        if let (JSValue::Number(before), JSValue::Number(after)) = (&width_before, &width_after) {
+            assert!(
+                after < before,
+                "150% zoom should shrink CSS viewport width: {before} -> {after}"
+            );
+        } else {
+            panic!("innerWidth not numeric: {width_before:?} / {width_after:?}");
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = shared;
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_fullscreen_events_reach_embedder() {
+        let url = format!("{}/basic.html", fixture_server().trim_end_matches('/'));
+        let root = std::env::temp_dir().join(format!("zen-fs-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        wait_for_complete(&mut engine, tab);
+        let shared = engine.shared();
+
+        // requestFullscreen requires transient activation; produce it with a real click.
+        let point = WebViewPoint::Page(euclid::Point2D::new(400.0, 300.0));
+        for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+            assert!(engine.input(
+                tab,
+                InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, point))
+            ));
+        }
+        evaluate(&mut engine, tab, "document.body.requestFullscreen()");
+        let entered = wait_for_fullscreen_event(&mut engine, &shared, tab, true);
+        assert!(entered, "fullscreen enter event never reached embedder");
+
+        evaluate(&mut engine, tab, "document.exitFullscreen()");
+        let exited = wait_for_fullscreen_event(&mut engine, &shared, tab, false);
+        assert!(exited, "fullscreen exit event never reached embedder");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn wait_for_fullscreen_event(
+        engine: &mut EngineRuntime,
+        shared: &std::rc::Rc<zen_engine::SharedEngineState>,
+        tab: TabId,
+        target: bool,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            engine.spin();
+            for event in shared.drain_events() {
+                if let EngineEvent::FullscreenChanged {
+                    tab: event_tab,
+                    fullscreen,
+                } = event
+                    && event_tab == tab
+                    && fullscreen == target
+                {
+                    return true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 
     #[test]

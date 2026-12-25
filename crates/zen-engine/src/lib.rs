@@ -225,6 +225,7 @@ pub struct SharedEngineState {
     pending_new_views: RefCell<Vec<(TabId, CreateNewWebViewRequest)>>,
     embedder_controls: RefCell<HashMap<TabId, Vec<EmbedderControl>>>,
     permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
+    dark_theme: std::cell::Cell<bool>,
     unload_requests: RefCell<VecDeque<(TabId, AllowOrDenyRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
     render_perf: RefCell<RenderPerfStats>,
@@ -713,6 +714,11 @@ impl EngineRuntime {
             .user_content_manager(self.user_content_manager.clone())
             .hidpi_scale_factor(euclid::Scale::new(scale))
             .build();
+        webview.notify_theme_change(if self.shared.dark_theme.get() {
+            Theme::Dark
+        } else {
+            Theme::Light
+        });
         webview.resize(size);
         webview.show();
         self.tabs.insert(
@@ -884,7 +890,18 @@ impl EngineRuntime {
         true
     }
 
+    pub fn exit_fullscreen(&self, id: TabId) -> bool {
+        let Some(tab) = self.tabs.get(&id) else {
+            return false;
+        };
+        tab.webview.exit_fullscreen();
+        true
+    }
+
     pub fn theme(&self, dark: bool) {
+        // Recorded so webviews created later (new/restored tabs) start with the
+        // correct prefers-color-scheme instead of the default until the next toggle.
+        self.shared.dark_theme.set(dark);
         let theme = if dark { Theme::Dark } else { Theme::Light };
         for tab in self.tabs.values() {
             tab.webview.notify_theme_change(theme);
@@ -1045,6 +1062,13 @@ impl WebViewDelegate for ZenWebViewDelegate {
             tab: self.tab,
             entries: entries.into_iter().map(|url| url.to_string()).collect(),
             current,
+        });
+    }
+
+    fn notify_fullscreen_state_changed(&self, _webview: WebView, fullscreen: bool) {
+        self.shared.push(EngineEvent::FullscreenChanged {
+            tab: self.tab,
+            fullscreen,
         });
     }
 
