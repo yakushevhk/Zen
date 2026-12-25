@@ -5,7 +5,14 @@ export DISPLAY="${DISPLAY:-:0}"
 for test in \
   servo_engine_loads_js_css_input_resize_and_multiple_tabs \
   servo_private_storage_is_isolated_from_persistent_profile \
-  servo_public_wpt_dom_subset
+  servo_public_wpt_dom_subset \
+  servo_remote_gate_blocks_navigation_and_redirect_but_not_subresources \
+  servo_invalid_tls_loopback_is_rejected \
+  servo_beforeunload_stay_and_leave_gate_navigation \
+  servo_fullscreen_events_reach_embedder \
+  servo_theme_reaches_existing_and_new_tabs_and_zoom_applies \
+  servo_find_count_and_selection_stepping \
+  servo_persistent_storage_survives_restarts_and_clears
 do
   cargo test -p zen-tests "tests::$test" -- --ignored --exact --nocapture
 done

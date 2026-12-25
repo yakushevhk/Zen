@@ -13505,6 +13505,7 @@ dependencies = [
  "dpi",
  "euclid",
  "futures",
+ "rustls",
  "serde_json",
  "servo",
  "url",

@@ -12,6 +12,7 @@ crossbeam-channel.workspace = true
 dpi.workspace = true
 euclid.workspace = true
 futures.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 servo.workspace = true
 url.workspace = true

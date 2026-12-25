@@ -138,6 +138,11 @@ pub enum EngineEvent {
         tab: TabId,
         url: String,
     },
+    ResourceBlocked {
+        tab: TabId,
+        url: String,
+        main_frame: bool,
+    },
     ConsoleMessage {
         tab: TabId,
         level: String,
@@ -1109,6 +1114,26 @@ impl WebViewDelegate for ZenWebViewDelegate {
             navigation_request.deny();
         } else {
             navigation_request.allow();
+        }
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: servo::WebResourceLoad) {
+        // Full network gate: every HTTP/HTTPS resource load passes through this
+        // hook, including subresources, fetch() and redirect hops that never
+        // reach the navigation request hook.
+        let url = load.request().url.clone();
+        let url_string = url.to_string();
+        if !self.shared.navigation_permitted(&url_string) {
+            log::warn!(
+                "fail-closed: blocked remote resource load of {url_string} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
+            );
+            self.shared.push(EngineEvent::ResourceBlocked {
+                tab: self.tab,
+                url: url_string,
+                main_frame: load.request().is_for_main_frame,
+            });
+            let response = servo::WebResourceResponse::new(url.into_url());
+            load.intercept(response).cancel();
         }
     }
 

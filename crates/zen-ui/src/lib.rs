@@ -19,10 +19,10 @@ use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{
-    App, ClickEvent, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable,
-    ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, RenderImage, ResizeEdge, ScrollDelta, ScrollEvent, Subscription, Window,
-    actions, div, img, prelude::*, px,
+    Animation, AnimationExt, App, ClickEvent, Context, DragMoveEvent, EmptyView, Entity,
+    FocusHandle, Focusable, ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, RenderImage, ResizeEdge, ScrollDelta, ScrollEvent,
+    Subscription, Window, actions, div, ease_out_quint, img, prelude::*, px,
 };
 use image::Frame;
 use smallvec::SmallVec;
@@ -75,6 +75,22 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const CONTENT_MARGIN: f32 = 8.0;
 const WARNING_STRIP_HEIGHT: f32 = 28.0;
+
+pub fn detect_reduced_motion() -> bool {
+    if std::env::var("ZEN_REDUCED_MOTION").is_ok_and(|value| value == "1") {
+        return true;
+    }
+    // GNOME/GTK expose reduced motion as disabled interface animations.
+    if let Ok(output) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return stdout.trim() == "false";
+    }
+    false
+}
 
 fn palette_layout(viewport_h: f32) -> (f32, f32) {
     let top = if viewport_h < 500.0 { 24.0 } else { 72.0 };
@@ -537,6 +553,7 @@ pub struct BrowserView {
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
     compact_hover: bool,
+    compact_hover_generation: u64,
     system_dark: bool,
     private: bool,
     crash_recovery: bool,
@@ -846,6 +863,7 @@ impl BrowserView {
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
             compact_hover: false,
+            compact_hover_generation: 0,
             system_dark: true,
             private,
             crash_recovery: crashed && !private,
@@ -1306,6 +1324,21 @@ impl BrowserView {
                 } else {
                     self.animating_tabs.remove(&tab);
                 }
+            }
+            EngineEvent::ResourceBlocked {
+                tab,
+                url,
+                main_frame,
+            } => {
+                // Subresource blocks must not clobber an otherwise loadable page;
+                // a main-frame block means the document itself never ran.
+                if main_frame && let Some(tab_state) = self.state.tab_mut(tab) {
+                    tab_state.load = Some(LoadState::Failed(format!(
+                        "Blocked remote load of {url}: web content is not sandboxed on this platform. Only loopback/local pages load by default. Never enter real passwords or payment data."
+                    )));
+                    self.mark_state_dirty();
+                }
+                cx.notify();
             }
             EngineEvent::NavigationBlocked { tab, url } => {
                 // Fail-closed posture: the engine denied this navigation because content
@@ -2322,7 +2355,40 @@ impl BrowserView {
     }
 
     fn sidebar_overlay_visible(&self) -> bool {
-        self.compact_sidebar_hidden() && self.compact_hover
+        self.compact_sidebar_hidden() && self.compact_hover && !self.web_fullscreen
+    }
+
+    fn compact_edge_visible(&self) -> bool {
+        self.compact_sidebar_hidden() && !self.web_fullscreen
+    }
+
+    fn set_compact_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.compact_hover_generation += 1;
+        if hovered {
+            if !self.compact_hover {
+                self.compact_hover = true;
+                cx.notify();
+            }
+            return;
+        }
+        if !self.compact_hover {
+            return;
+        }
+        // Delayed hide: the overlay stays for about a second after the pointer
+        // leaves so small overshoots do not collapse it under the cursor.
+        let generation = self.compact_hover_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1000))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.compact_hover_generation == generation && view.compact_hover {
+                    view.compact_hover = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn sidebar_width(&self) -> f32 {
@@ -3320,10 +3386,7 @@ impl BrowserView {
             .flex_col()
             .bg(Self::tint(colors.sunken, workspace_color, 0.30))
             .on_hover(cx.listener(|this, hovered, _, cx| {
-                if this.compact_hover != *hovered {
-                    this.compact_hover = *hovered;
-                    cx.notify();
-                }
+                this.set_compact_hover(*hovered, cx);
             }))
             .when(
                 !matches!(self.state.settings.compact, CompactMode::HideToolbar),
@@ -6776,7 +6839,7 @@ impl BrowserView {
             CompactMode::Off => "off",
             CompactMode::HideSidebar => "hide",
             CompactMode::HideBoth => "both",
-            CompactMode::HideToolbar => "hide",
+            CompactMode::HideToolbar => "toolbar",
         };
         let duckduckgo_search = "https://duckduckgo.com/?q=%s";
         let google_search = "https://www.google.com/search?q=%s";
@@ -6858,11 +6921,17 @@ impl BrowserView {
                         "settings-compact",
                         "Compact mode",
                         compact_selected,
-                        vec![("off", "Off"), ("hide", "Hide sidebar"), ("both", "Hide all")],
+                        vec![
+                            ("off", "Off"),
+                            ("hide", "Hide sidebar"),
+                            ("toolbar", "Hide toolbar"),
+                            ("both", "Hide all"),
+                        ],
                         cx,
                         |this, value, cx| {
                             this.state.settings.compact = match value {
                                 "hide" => CompactMode::HideSidebar,
+                                "toolbar" => CompactMode::HideToolbar,
                                 "both" => CompactMode::HideBoth,
                                 _ => CompactMode::Off,
                             };
@@ -7047,8 +7116,8 @@ impl Render for BrowserView {
             (theme.colors.clone(), theme.font_family.clone())
         };
         let sidebar_visible = self.sidebar_layout_visible();
-        let compact_hidden = self.compact_sidebar_hidden();
         let compact_overlay = self.sidebar_overlay_visible();
+        let compact_edge = self.compact_edge_visible();
         let sidebar_right = self.state.settings.sidebar_right;
         let content = div()
             .flex()
@@ -7092,7 +7161,21 @@ impl Render for BrowserView {
                 window.remove_window();
             }))
             .on_action(
-                cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)),
+                cx.listener(|this, _: &FocusAddress, window, cx| {
+                    if this.compact_sidebar_hidden()
+                        || matches!(
+                            this.state.settings.compact,
+                            CompactMode::HideToolbar | CompactMode::HideBoth
+                        )
+                        || this.web_fullscreen
+                    {
+                        if !this.show_palette {
+                            this.toggle_palette(window, cx);
+                        }
+                    } else {
+                        this.focus_address(window, cx);
+                    }
+                }),
             )
             .on_action(cx.listener(|this, _: &AddressSuggestionUp, window, cx| {
                 this.step_address_selection(-1, window, cx)
@@ -7242,24 +7325,38 @@ impl Render for BrowserView {
                 el.child(self.render_pane_layout_menu_root(cx))
             })
             .when(compact_overlay, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(if self.content_unsandboxed {
-                            WARNING_STRIP_HEIGHT
+                let reveal_width = self.sidebar_width();
+                let overlay = div()
+                    .absolute()
+                    .top(px(if self.content_unsandboxed {
+                        WARNING_STRIP_HEIGHT
+                    } else {
+                        0.0
+                    }))
+                    .bottom(px(0.0))
+                    .when(!sidebar_right, |el| el.left(px(0.0)))
+                    .when(sidebar_right, |el| el.right(px(0.0)))
+                    .h_full()
+                    .occlude()
+                    .shadow_lg()
+                    .child(self.render_sidebar(window, cx));
+                // 180ms eased reveal; gpui collapses it to the static end state
+                // when App::reduce_motion is set.
+                el.child(overlay.with_animation(
+                    "compact-reveal",
+                    Animation::new(std::time::Duration::from_millis(180))
+                        .with_easing(ease_out_quint()),
+                    move |el, t| {
+                        let hidden_offset = (1.0 - t.clamp(0.0, 1.0)) * reveal_width;
+                        if sidebar_right {
+                            el.right(px(-hidden_offset))
                         } else {
-                            0.0
-                        }))
-                        .bottom(px(0.0))
-                        .when(!sidebar_right, |el| el.left(px(0.0)))
-                        .when(sidebar_right, |el| el.right(px(0.0)))
-                        .h_full()
-                        .occlude()
-                        .shadow_lg()
-                        .child(self.render_sidebar(window, cx)),
-                )
+                            el.left(px(-hidden_offset))
+                        }
+                    },
+                ))
             })
-            .when(compact_hidden && !compact_overlay, |el| {
+            .when(compact_edge && !compact_overlay, |el| {
                 el.child(
                     div()
                         .id("compact-sidebar-edge")
