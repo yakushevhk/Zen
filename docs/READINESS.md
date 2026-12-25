@@ -43,14 +43,14 @@ Statuses: `VERIFIED` only with named test/evidence; `PARTIAL` means some real be
 | PARITY-016 | Session restore | VERIFIED | restart and `kill -9` crash-restore manually verified. |
 | PARITY-017 | Split view up to 4 live pages | VERIFIED | two/three/four live controlled/public panes with per-pane headers/layout controls verified; see `redesign-split.png`, `redesign-split-three-panes.png` and `redesign-grid-four-panes.png`. |
 | PARITY-018 | Split resize | VERIFIED | horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`. |
-| PARITY-019 | Glance | PARTIAL | modifier-click overlay opens a real page with dimmed backdrop and close/expand/split controls; source+target split verified in `redesign-glance-split.png`; lifecycle/edge cases incomplete. |
+| PARITY-019 | Glance | VERIFIED | alt-click overlay opens a real engine-backed page; single-owner teardown across replacement/Escape/close/opener close+navigation/workspace switch/promote/split with zero orphan engine tabs (100-cycle zero process/fd delta); redirect-aware promote opens the final URL in a new tab without clobbering the opener; overlay clamps inside narrow/short viewports and resizes with the window. In-overlay page interaction is not routed (read-only preview); group colors/icons out of scope. |
 | PARITY-020 | Compact mode | PARTIAL | hidden sidebar and edge-hover overlay verified; behavior is simpler than upstream compact-mode customization. |
 | PARITY-021 | Keyboard shortcuts | VERIFIED | core mappings documented in README/source; not full upstream set. |
 | PARITY-022 | Native menus/context menus | PARTIAL | app menu and link context menu exist; full page/image/tab context menus incomplete. |
 | PARITY-023 | Bookmarks | PARTIAL | toggle/list/search/export support; no rich folders/editing UX. |
 | PARITY-024 | History | PARTIAL | shell history records completed navigations and panel/search. |
 | PARITY-025 | Downloads | BLOCKED | menu row is visibly disabled/unsupported; no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
-| PARITY-026 | Find in page | PARTIAL | uses engine evaluation/`window.find`, count display; no full highlight navigation UX. |
+| PARITY-026 | Find in page | VERIFIED | per-query generation+tab fencing (stale async results discarded), invalidation on tab switch/close/navigation with requery on activation, truthful zero/loading/error states, real TreeWalker/Range/Selection stepping (Servo 0.9 has no `window.find`) with scroll-into-view verified by visible scroll movement, Enter=next, prev/next buttons gated on real matches, responsive width, multilingual input, focus returned on close. Limitations: no Shift+Enter (Ely input events carry no modifiers); selection highlight painting depends on Servo rendering. |
 | PARITY-027 | Zoom | PARTIAL | per-tab zoom forwarded to engine. |
 | PARITY-028 | Fullscreen | PARTIAL | fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete. |
 | PARITY-029 | Light/dark/system themes | PARTIAL | explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited. |

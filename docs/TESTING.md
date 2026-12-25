@@ -137,4 +137,23 @@ Captured evidence in this repository:
 | Fail-closed remote gate: loopback fixture loads fully by default, warning strip visible | GUI clickthrough | `docs/evidence/ready-p0fc-loopback-loads-warning-strip.png` | PASS |
 | Sandbox capability probe: seccomp filter installs but rendering never completes; upstream profile lacks font paths | Empirical probe | `docs/SECURITY.md` sandbox row, `/proc/<pid>/status` evidence | PASS |
 | Navigation policy loopback/scheme matrix | Unit | `zen-engine` `loopback_gate_matches_only_loopback_and_local_schemes` | PASS |
+| Glance: alt+click opens ephemeral engine-backed overlay on loopback fixture; process count +1 | GUI clickthrough | `docs/evidence/ready-p1gf-glance-open.png` | PASS |
+| Glance: Escape close returns engine process/fd counts to baseline, no orphan | GUI + /proc counts | 3 procs/205 fds before and after | PASS |
+| Glance: 100 open/close cycles — zero process/fd delta | Scripted xdotool cycle | baseline (3,205) final (3,205) delta 0/0 | PASS |
+| Glance: meta-refresh redirect followed inside overlay; promote opens final page in a new tab, opener intact | GUI clickthrough | `docs/evidence/ready-p1gf-glance-redirect.png`, `ready-p1gf-glance-promoted.png` | PASS |
+| Glance: split-from-glance preserves source tab state, correct final URL, status branch | GUI clickthrough | `docs/evidence/ready-p1gf-glance-split.png` | PASS |
+| Glance: overlay clamps inside 800x600 and 700x420 viewports | GUI clickthrough | `docs/evidence/ready-p1gf-glance-narrow800.png`, `ready-p1gf-glance-short700.png` | PASS |
+| Glance: opener tab close tears down glance, no orphans (5 to 3 procs) | GUI clickthrough | proc count evidence | PASS |
+| Glance: light theme overlay | GUI clickthrough | `docs/evidence/ready-p1gf-glance-light.png` | PASS |
+| Glance overlay size/fencing pure logic | Unit | `zen-ui` `glance_overlay_size_stays_inside_narrow_and_short_viewports` | PASS |
+| Find: bar renders clear of warning strip, accurate count (4 for fixture) | GUI clickthrough | `docs/evidence/ready-p1gf-find-count4.png` | PASS |
+| Find: stepping scrolls page to off-screen match with painted selection highlight (Servo has no window.find; real Range/Selection stepping) | GUI clickthrough | `docs/evidence/ready-p1gf-find-step-scroll.png` | PASS |
+| Find: deterministic engine regression — exact counts (3/0/empty), selection text, forward/backward/wrap indices, tail-match scroll | Engine integration | `zen-tests` `servo_find_count_and_selection_stepping` (release, 1 passed) | PASS |
+| Find: tab activation re-runs query — count 4 restored on returning to fixture tab; blank tab shows truthful Unavailable/0 rather than perpetual loading | GUI clickthrough | z53/z60-z61 sequence notes | PASS |
+| Find: rapid query replacement A-B-A shows final query count only | GUI clickthrough | rapid zzzzz to fixture retype, count 4 | PASS |
+| Find: Cyrillic input renders, truthful zero count | GUI clickthrough | `docs/evidence/ready-p1gf-find-ru.png` | PASS |
+| Find: responsive width inside 800x600 window | GUI clickthrough | `docs/evidence/ready-p1gf-find-narrow800.png` | PASS |
+| Find: generation/tab fencing pure logic | Unit | `zen-ui` `find_response_fencing_rejects_stale_generation_and_inactive_tab` | PASS |
+| Find: bar width clamp pure logic | Unit | `zen-ui` `find_bar_width_clamps_to_viewport` | PASS |
+| Mouse input: clicks land on intended elements with warning strip visible | GUI clickthrough | `docs/evidence/ready-p1gf-input-accurate.png` (Alert hit exactly) | PASS |
 This file intentionally distinguishes observed behavior from desired behavior; absence of evidence is not treated as success.

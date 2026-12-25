@@ -65,7 +65,9 @@ Linux process isolation is enabled through Servo multiprocess mode. Sandbox mode
 
 A split group contains two to four real tab IDs, one layout and resize ratios. Horizontal/vertical groups have draggable dividers and persist adjusted ratios. Grid layout positions up to four live pages; cell weights drive row/column sizes and adjacent row/column divider drags adjust pairs while preserving their sum.
 
-Glance is implemented as an overlay backed by a real additional engine tab. The configured modifier click marks the next link navigation as a glance request; the adapter denies the in-place navigation and opens the target in the overlay instead.
+Glance is implemented as an overlay backed by a real additional engine tab. The configured modifier click marks the next link navigation as a glance request (expiring after 1200 ms, so late navigations are not misattributed); the adapter denies the in-place navigation and opens the target in the overlay instead. A single owner teardown path covers replacement, close button, Escape, opener close or navigation, workspace switch, promote and split, so the ephemeral engine tab and its caches cannot be orphaned; URL changes inside the overlay are tracked so promote/split open the actual post-redirect page in a new tab without clobbering the opener, and the ephemeral view is resized when the window size changes.
+
+Find in page evaluates a small script in the active tab. Servo 0.9 has no `window.find`, so match stepping is implemented with a real TreeWalker/Range/Selection flow evaluated in the page: the selection object genuinely changes and the match is scrolled into view, while highlight painting depends on Servo's selection rendering. Results carry a per-query generation and the originating tab; the pump discards late responses whose generation or tab no longer matches, and tab activation/close/navigation invalidates state, with the open query re-run against the newly active tab. Because Ely input events do not carry modifiers, Shift+Enter backward stepping is unavailable; Enter steps forward and the previous/next buttons use the same mechanism.
 
 ## Data management
 

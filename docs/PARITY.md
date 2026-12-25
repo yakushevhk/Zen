@@ -29,14 +29,14 @@ This matrix compares UX concepts, not source code/assets. It does not claim offi
 | Session restore | works-verified | restart and `kill -9` crash-restore manually verified. |
 | Split view up to 4 live pages | works-verified | two/three/four live controlled/public panes with per-pane headers/layout controls verified; see `redesign-split.png`, `redesign-split-three-panes.png` and `redesign-grid-four-panes.png`. |
 | Split resize | works-verified | horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`. |
-| Glance | implemented-partial | modifier-click overlay opens a real page with dimmed backdrop and close/expand/split controls; source+target split verified in `redesign-glance-split.png`; lifecycle/edge cases incomplete. |
+| Glance | implemented | modifier-click overlay opens a real engine-backed page with dimmed backdrop; single owner teardown covers replacement, Escape, close button, opener close/navigation, workspace switch, promote and split with no orphaned engine tabs (100-cycle zero process/fd delta); promote/split use the redirect-aware final URL in a new tab without clobbering the opener; overlay clamps inside narrow/short viewports and the ephemeral view resizes with the window. In-overlay interaction with the previewed page is not routed (read-only preview). |
 | Compact mode | implemented-partial | hidden sidebar and edge-hover overlay verified; behavior is simpler than upstream compact-mode customization. |
 | Keyboard shortcuts | works-verified | core mappings documented in README/source; not full upstream set. |
 | Native menus/context menus | implemented-partial | app menu and link context menu exist; full page/image/tab context menus incomplete. |
 | Bookmarks | implemented-partial | toggle/list/search/export support; no rich folders/editing UX. |
 | History | implemented-partial | shell history records completed navigations and panel/search. |
 | Downloads | engine-limited | menu row is visibly disabled/unsupported; no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
-| Find in page | implemented-partial | uses engine evaluation/`window.find`, count display; no full highlight navigation UX. |
+| Find in page | implemented | engine evaluation with per-query generation fencing keyed to the originating tab (late async results from older queries, previous tabs or before navigation are discarded), invalidation on tab switch/close/navigation, truthful loading/zero/error states, Enter steps to next match, previous/next buttons enabled only with real matches, responsive width, focus returned to web content. Shift+Enter backward stepping is unavailable because Ely's input event carries no modifiers; full match highlighting depends on Servo's `window.find` rendering. |
 | Zoom | implemented-partial | per-tab zoom forwarded to engine. |
 | Fullscreen | implemented-partial | fullscreen event hides browser chrome; OS fullscreen transition/video behavior not complete. |
 | Light/dark/system themes | implemented-partial | explicit graphite dark and light chrome verified; system mode observes host appearance, while platform integration remains limited. |
