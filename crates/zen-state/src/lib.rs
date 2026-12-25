@@ -1,5 +1,8 @@
 //! Browser state independent from a web engine.
 
+mod groups;
+
+pub use groups::TabGroup;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -285,6 +288,8 @@ pub struct BrowserState {
     pub history: Vec<HistoryEntry>,
     pub downloads: Vec<Download>,
     pub split_groups: Vec<SplitGroup>,
+    #[serde(default)]
+    pub tab_groups: Vec<TabGroup>,
     pub settings: BrowserSettings,
     #[serde(skip)]
     history_index: HashMap<String, usize>,
@@ -304,6 +309,7 @@ impl Default for BrowserState {
             history: Vec::new(),
             downloads: Vec::new(),
             split_groups: Vec::new(),
+            tab_groups: Vec::new(),
             settings: BrowserSettings::default(),
             history_index: HashMap::new(),
         }
@@ -461,6 +467,8 @@ impl BrowserState {
         }
         if let Some(tab) = self.tab_mut(id) {
             tab.workspace = workspace;
+            // Groups are workspace-scoped: moving across workspaces drops membership.
+            tab.group = None;
             true
         } else {
             false
@@ -472,6 +480,10 @@ impl BrowserState {
             return false;
         };
         tab.pinned = !tab.pinned;
+        if tab.pinned {
+            // Pinned tabs live in the separate pinned section and cannot stay grouped.
+            tab.group = None;
+        }
         true
     }
 
@@ -482,6 +494,7 @@ impl BrowserState {
         tab.essential = !tab.essential;
         if tab.essential {
             tab.pinned = true;
+            tab.group = None;
         }
         true
     }
@@ -788,6 +801,7 @@ impl BrowserState {
             self.settings.sidebar_width = default_sidebar_width();
         }
         self.settings.sidebar_width = self.settings.sidebar_width.clamp(208.0, 320.0);
+        self.normalize_tab_groups();
     }
 
     pub fn search_tabs(&self, query: &str) -> Vec<&Tab> {
@@ -1315,5 +1329,140 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: BrowserSettings = serde_json::from_str(&json).unwrap();
         assert!(restored.hibernate_inactive_tabs);
+    }
+
+    #[test]
+    fn tab_groups_create_rename_assign_ungroup_lifecycle() {
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        let tab_a = state.new_tab("https://a.test", false);
+        let tab_b = state.new_tab("https://b.test", false);
+        let group = state
+            .create_group(workspace, "Research")
+            .expect("create group");
+        assert!(state.assign_tab_to_group(tab_a, &group));
+        assert!(state.assign_tab_to_group(tab_b, &group));
+        assert_eq!(state.group_member_count(&group), 2);
+        assert!(state.rename_group(&group, " Papers "));
+        assert_eq!(state.group(&group).unwrap().name, "Papers");
+        assert!(!state.rename_group(&group, "   "), "empty rename rejected");
+        // Ungroup never closes pages.
+        assert!(state.ungroup(&group));
+        assert!(state.tab(tab_a).is_some() && state.tab(tab_b).is_some());
+        assert!(state.tab(tab_a).unwrap().group.is_none());
+        assert_eq!(state.group_member_count(&group), 0);
+        assert!(state.group(&group).is_none());
+    }
+
+    #[test]
+    fn tab_groups_reject_pinned_essential_and_cross_workspace() {
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        let tab = state.new_tab("https://a.test", false);
+        let group = state.create_group(workspace, "G").unwrap();
+        state.toggle_pinned(tab);
+        assert!(!state.assign_tab_to_group(tab, &group), "pinned excluded");
+        state.toggle_pinned(tab);
+        state.toggle_essential(tab);
+        assert!(
+            !state.assign_tab_to_group(tab, &group),
+            "essential excluded"
+        );
+        // Cross-workspace assignment rejected.
+        state
+            .workspaces
+            .push(Workspace::new("Other", "#fff", "folder"));
+        let other_ws = state.workspaces[1].id;
+        let other_group = state.create_group(other_ws, "O").unwrap();
+        assert!(
+            !state.assign_tab_to_group(tab, &other_group),
+            "cross-workspace rejected"
+        );
+    }
+
+    #[test]
+    fn tab_groups_pinning_moving_and_normalize_clear_membership() {
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        let tab = state.new_tab("https://a.test", false);
+        let group = state.create_group(workspace, "G").unwrap();
+        assert!(state.assign_tab_to_group(tab, &group));
+        // Pinning removes membership.
+        state.toggle_pinned(tab);
+        assert!(state.tab(tab).unwrap().group.is_none());
+        state.toggle_pinned(tab);
+        assert!(state.assign_tab_to_group(tab, &group));
+        // Moving workspaces removes membership.
+        state
+            .workspaces
+            .push(Workspace::new("Other", "#fff", "folder"));
+        let other = state.workspaces[1].id;
+        assert!(state.move_tab_to_workspace(tab, other));
+        assert!(state.tab(tab).unwrap().group.is_none());
+        // Normalize drops dangling refs, unknown groups and unknown workspaces.
+        state.tab_mut(tab).unwrap().group = Some("missing-group".into());
+        state.tab_groups.push(TabGroup {
+            id: "orphan".into(),
+            workspace: WorkspaceId::new(),
+            name: "orphan".into(),
+            collapsed: false,
+        });
+        state.normalize_tab_groups();
+        assert!(
+            state.tab(tab).unwrap().group.is_none(),
+            "dangling ref cleared"
+        );
+        assert!(
+            state.group("orphan").is_none(),
+            "group in unknown workspace dropped"
+        );
+    }
+
+    #[test]
+    fn tab_groups_close_undo_and_migration() {
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        let tab = state.new_tab("https://a.test", false);
+        let group = state.create_group(workspace, "G").unwrap();
+        assert!(state.assign_tab_to_group(tab, &group));
+        // Closing the page never closes the group entity; undo restores membership.
+        state.close_tab(tab);
+        assert!(state.group(&group).is_some(), "group survives member close");
+        let reopened = state.reopen_closed_tab().expect("undo close");
+        assert_eq!(reopened, tab);
+        assert_eq!(
+            state.tab(tab).unwrap().group.as_deref(),
+            Some(group.as_str()),
+            "undo restores membership while group exists"
+        );
+        // Migration: sessions without tab_groups deserialize with empty list.
+        let mut value = serde_json::to_value(&state).unwrap();
+        value.as_object_mut().unwrap().remove("tab_groups");
+        let migrated: BrowserState =
+            serde_json::from_value(value).expect("migrate without tab_groups");
+        assert!(migrated.tab_groups.is_empty());
+        // Serialized round trip keeps stable group IDs and collapse state.
+        state.set_group_collapsed(&group, true);
+        let json = serde_json::to_string(&state).unwrap();
+        let restored: BrowserState = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.tab_groups.len(), 1);
+        assert_eq!(restored.tab_groups[0].id, group);
+        assert!(restored.tab_groups[0].collapsed);
+    }
+
+    #[test]
+    fn tab_groups_collapse_auto_expands_for_member() {
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        let tab = state.new_tab("https://a.test", false);
+        let group = state.create_group(workspace, "G").unwrap();
+        assert!(state.assign_tab_to_group(tab, &group));
+        state.set_group_collapsed(&group, true);
+        assert!(state.group(&group).unwrap().collapsed);
+        state.ensure_group_expanded_for_tab(tab);
+        assert!(
+            !state.group(&group).unwrap().collapsed,
+            "selecting member expands"
+        );
     }
 }

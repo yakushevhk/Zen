@@ -32,7 +32,7 @@ use zen_engine::{
 };
 use zen_profiles::{ImportOptions, ImportPreview, Profile};
 use zen_state::{
-    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabId,
+    BrowserState, CompactMode, LoadState, PermissionDecision, SplitLayout, Tab, TabGroup, TabId,
     TabLifecycle, ThemeMode, normalize_url_or_search,
 };
 
@@ -1658,6 +1658,12 @@ impl BrowserView {
 
     fn execute_palette_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let query_lower = query.to_lowercase();
+        if query_lower == "ungroup" || query_lower.starts_with("group") {
+            self.run_group_command(query.trim(), cx);
+            self.show_palette = false;
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self
             .state
             .search_tabs(query)
@@ -1702,6 +1708,105 @@ impl BrowserView {
         }
         self.show_palette = false;
         cx.notify();
+    }
+
+    /// Palette-driven group commands, always operating on the active tab. They never
+    /// close pages: `ungroup` dissolves the group entity only.
+    fn run_group_command(&mut self, query: &str, _cx: &mut Context<Self>) {
+        let lower = query.to_lowercase();
+        let Some(active) = self.state.active_tab else {
+            self.status = "No active tab to group".into();
+            return;
+        };
+        let rest = query
+            .split_whitespace()
+            .skip(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if lower == "ungroup" {
+            let group = self.state.tab(active).and_then(|tab| tab.group.clone());
+            match group {
+                Some(group) if self.state.ungroup(&group) => {
+                    self.status = "Group dissolved; tabs kept open".into();
+                    self.mark_state_dirty();
+                }
+                _ => self.status = "Active tab is not in a group".into(),
+            }
+            return;
+        }
+        if lower.starts_with("group new") || lower == "group" {
+            if self
+                .state
+                .tab(active)
+                .is_some_and(|tab| tab.pinned || tab.essential)
+            {
+                self.status = "Pinned and essential tabs cannot be grouped".into();
+                return;
+            }
+            let workspace = self.state.active_workspace;
+            let name = if lower == "group" {
+                String::new()
+            } else {
+                rest.clone()
+            };
+            // A name matching an existing group in this workspace reuses it, so the
+            // palette is also the keyboard path for adding tabs to existing groups.
+            let existing = if name.is_empty() {
+                None
+            } else {
+                self.state
+                    .tab_groups
+                    .iter()
+                    .find(|group| {
+                        group.workspace == workspace && group.name.eq_ignore_ascii_case(&name)
+                    })
+                    .map(|group| group.id.clone())
+            };
+            let reused = existing.is_some();
+            let group = existing.or_else(|| self.state.create_group(workspace, &name));
+            if let Some(group) = group {
+                if self.state.assign_tab_to_group(active, &group) {
+                    let label = self
+                        .state
+                        .group(&group)
+                        .map(|group| group.name.clone())
+                        .unwrap_or_default();
+                    self.status = format!("Active tab moved to group {label}");
+                    self.mark_state_dirty();
+                } else {
+                    // Only dissolve a group this command created; never destroy a
+                    // pre-existing group because one assignment failed.
+                    if !reused {
+                        self.state.ungroup(&group);
+                    }
+                    self.status = "Active tab cannot be grouped here".into();
+                }
+            }
+            return;
+        }
+        if lower.starts_with("group rename") {
+            let group = self.state.tab(active).and_then(|tab| tab.group.clone());
+            match group {
+                Some(group) if !rest.is_empty() && self.state.rename_group(&group, &rest) => {
+                    self.status = format!("Group renamed to {rest}");
+                    self.mark_state_dirty();
+                }
+                Some(_) => self.status = "Usage: group rename <name>".into(),
+                None => self.status = "Active tab is not in a group".into(),
+            }
+            return;
+        }
+        if lower.starts_with("group remove") {
+            if self.state.remove_tab_from_group(active) {
+                self.status = "Tab removed from group".into();
+                self.mark_state_dirty();
+            } else {
+                self.status = "Active tab is not in a group".into();
+            }
+            return;
+        }
+        self.status =
+            "Commands: group [new] <name>, group rename <name>, group remove, ungroup".into();
     }
 
     fn split_active_with_recent(&mut self, layout: SplitLayout, cx: &mut Context<Self>) {
@@ -1757,6 +1862,10 @@ impl BrowserView {
                 let url = tab.url.clone();
                 self.create_engine_tab(*id, &url);
             }
+        }
+        // A tab shown in a split must never stay hidden inside a collapsed group.
+        for id in &selected {
+            self.state.ensure_group_expanded_for_tab(*id);
         }
         if self.state.split_tabs(selected, layout).is_some() {
             self.split_selection.clear();
@@ -2179,6 +2288,114 @@ impl BrowserView {
             .into_any_element()
     }
 
+    fn render_group_header(
+        &mut self,
+        group: &TabGroup,
+        member_count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = theme.colors.clone();
+        let owner = cx.entity_id();
+        let group_id = group.id.clone();
+        let collapsed = group.collapsed;
+        let toggle_id = group.id.clone();
+        let ungroup_id = group.id.clone();
+        div()
+            .id(("tab-group", string_key(&group_id)))
+            .group("tab-group-header")
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .px_2()
+            .h(px(28.0))
+            .mt_1()
+            .hover(|el| el.bg(colors.hover.opacity(0.5)))
+            .drag_over::<BrowserTabDrag>(move |style, drag, _, _| {
+                if drag.owner == owner {
+                    style.border_color(colors.accent)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener({
+                let group_id = group_id.clone();
+                move |this, drag: &BrowserTabDrag, _, cx| {
+                    if drag.owner == owner {
+                        if this.state.assign_tab_to_group(drag.tab, &group_id) {
+                            this.mark_state_dirty();
+                            this.status = "Tab added to group".into();
+                        } else {
+                            this.status =
+                                "Only unpinned tabs from this workspace can join a group".into();
+                        }
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.toggle_group_collapsed(&toggle_id);
+                    this.mark_state_dirty();
+                    cx.notify();
+                }),
+            )
+            .child(
+                Icon::new(if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(IconSize::Xs)
+                .color(colors.fg_muted),
+            )
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(IconSize::Sm)
+                    .color(colors.accent),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(colors.fg)
+                    .child(group.name.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(colors.fg_subtle)
+                    .child(format!("{member_count}")),
+            )
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("tab-group-header", |el| el.visible())
+                    .child(
+                        Self::button(
+                            ("ungroup", string_key(&group_id)),
+                            IconName::X,
+                            "Ungroup (tabs stay open)",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                if this.state.ungroup(&ungroup_id) {
+                                    this.status = "Group dissolved; tabs kept open".into();
+                                    this.mark_state_dirty();
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(ControlSize::Sm),
+                    ),
+            )
+    }
+
     fn render_tab_row(
         &mut self,
         tab: &Tab,
@@ -2488,8 +2705,49 @@ impl BrowserView {
             pinned_elements.push(self.render_tab_row(&tab, true, cx).into_any_element());
         }
         let mut tab_elements = Vec::new();
-        for tab in normal_tabs {
-            tab_elements.push(self.render_tab_row(&tab, false, cx).into_any_element());
+        // Grouped rendering: when the first member of a group is reached, the header and
+        // all of its members render as one contiguous block; ungrouped tabs keep position.
+        let mut rendered_groups: HashSet<String> = HashSet::new();
+        let visible_split: HashSet<TabId> = self.visible_tabs();
+        for tab in &normal_tabs {
+            if let Some(group_id) = tab.group.clone() {
+                if rendered_groups.contains(&group_id) {
+                    continue;
+                }
+                rendered_groups.insert(group_id.clone());
+                let Some(group) = self
+                    .state
+                    .tab_groups
+                    .iter()
+                    .find(|group| group.id == group_id)
+                    .cloned()
+                else {
+                    tab_elements.push(self.render_tab_row(tab, false, cx).into_any_element());
+                    continue;
+                };
+                let members: Vec<Tab> = normal_tabs
+                    .iter()
+                    .filter(|member| member.group.as_deref() == Some(group_id.as_str()))
+                    .cloned()
+                    .collect();
+                tab_elements.push(
+                    self.render_group_header(&group, members.len(), cx)
+                        .into_any_element(),
+                );
+                for member in members {
+                    // Defense in depth: active or split-visible members must never be
+                    // hidden even if the group is collapsed.
+                    let must_show = self.state.active_tab == Some(member.id)
+                        || visible_split.contains(&member.id);
+                    if group.collapsed && !must_show {
+                        continue;
+                    }
+                    let row = self.render_tab_row(&member, false, cx).into_any_element();
+                    tab_elements.push(div().pl_4().child(row).into_any_element());
+                }
+                continue;
+            }
+            tab_elements.push(self.render_tab_row(tab, false, cx).into_any_element());
         }
         let workspaces = self
             .state
@@ -6233,6 +6491,16 @@ impl Render for BrowserView {
 
 fn uuid_key(uuid: &uuid::Uuid) -> u64 {
     u64::from_le_bytes(uuid.as_bytes()[..8].try_into().unwrap_or_default())
+}
+
+fn string_key(value: &str) -> u64 {
+    // FNV-1a: stable element keys for string-identified entities such as tab groups.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 fn render_image(rgba: image::RgbaImage) -> Arc<RenderImage> {
