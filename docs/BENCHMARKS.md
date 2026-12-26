@@ -161,3 +161,18 @@ Scroll CPU (40 real X11 wheel events over the same controlled viewport, process-
 | 50 | 45.7% / 47.6% | 47.7% / 48.6% |
 
 The 5-tab p95 outlier (59.2%) comes from one noisy run; medians across all sizes match control within noise. Raw data: `docs/evidence/benchmark-results-final.json`, `docs/evidence/bench-scroll-final.json`, `docs/evidence/bench-scroll-final-2050.json`. Note: the scroll harness originally assumed hibernation pruned background content processes; with hibernation off by default it now expects all tab processes live (`ZEN_SCROLL_EXPECT_ALL_LIVE`).
+
+## Lifecycle-milestone A/B hibernation benchmark (same VM, Xvfb 1280x900, loopback fixture, 3 runs/row)
+
+Measured with the lifecycle HEAD release binary, `--benchmark-tabs` synthetic fixture tabs, hibernation opt-in (`ZEN_HIBERNATE_INACTIVE=1`, cap 8 live background tabs) versus genuinely-live control (`ZEN_MAX_LIVE_BACKGROUND_TABS=1000`). All hibernated cases converged to the expected live-process count in every run (0 mismatches), which is also the end-to-end proof that automatic hibernation still completes with the unified eligibility predicate and in-page safety probe. These are controlled same-fixture measurements, not universal memory promises for real web pages.
+
+| Tabs | Mode | RSS p50 (MiB) | PSS p50 (MiB) | Processes p50 | FDs p50 | Idle CPU p50 | Restore latency p50 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | opt-in | 453 | 407 | 2 | 157 | 0.33% | — |
+| 5 | opt-in | 1099 | 657 | 6 | 389 | 0.33% | — |
+| 20 | opt-in | 1815 | 974 | 10 | 624 | 0.65% | 86 ms |
+| 50 | opt-in | 2024 | 1182 | 10 | 641 | 0.66% | 80 ms |
+| 50 | live-control | 8320 | 3368 | 51 | 3000 | 0.0% | — |
+| 100 | opt-in | 2370 | 1528 | 10 | 671 | 0.65% | 107 ms |
+
+At 50 tabs the opt-in policy holds RSS at 24% of the genuinely-live control (2024 vs 8320 MiB) and PSS at 35% (1182 vs 3368 MiB); lazy restore of a sleeping tab completes in ~80–110 ms. Memory above the process floor still grows slowly with tab count because session/state bookkeeping is per-tab. Raw data: `docs/evidence/lifecycle-ab-benchmark.json`.

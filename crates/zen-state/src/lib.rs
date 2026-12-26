@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_HISTORY_ENTRIES: usize = 20_000;
+pub const MAX_WORKSPACE_MEMORY: usize = 64;
+pub const MAX_SCROLL_OFFSETS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub Uuid);
@@ -45,6 +47,10 @@ impl Default for WorkspaceId {
 pub enum LoadState {
     Loading,
     Complete,
+    /// The load was interrupted (stop, navigation race or shutdown) before
+    /// completion. Distinct from Complete so a hibernation restore is not
+    /// mistaken for a successful reload and scroll/retry state survives.
+    Stopped,
     Failed(String),
     Crashed(String),
 }
@@ -291,6 +297,16 @@ pub struct BrowserState {
     #[serde(default)]
     pub tab_groups: Vec<TabGroup>,
     pub settings: BrowserSettings,
+    /// Last active tab per workspace, persisted so a restart restores the same
+    /// per-space selection instead of falling back to the first tab. Entries are
+    /// validated on load: stale, deleted or cross-workspace targets are dropped.
+    #[serde(default)]
+    pub workspace_last_active: HashMap<WorkspaceId, TabId>,
+    /// Scroll positions of hibernated tabs: (x, y, url at suspension time). The URL
+    /// is part of the key material so a restore only applies when the tab still
+    /// shows the same document; offsets never capture form or DOM content.
+    #[serde(default)]
+    pub scroll_offsets: HashMap<TabId, (f64, f64, String)>,
     #[serde(skip)]
     history_index: HashMap<String, usize>,
 }
@@ -311,6 +327,8 @@ impl Default for BrowserState {
             split_groups: Vec::new(),
             tab_groups: Vec::new(),
             settings: BrowserSettings::default(),
+            workspace_last_active: HashMap::new(),
+            scroll_offsets: HashMap::new(),
             history_index: HashMap::new(),
         }
     }
@@ -814,7 +832,56 @@ impl BrowserState {
             self.settings.sidebar_width = default_sidebar_width();
         }
         self.settings.sidebar_width = self.settings.sidebar_width.clamp(208.0, 320.0);
+        self.validate_transient_memory();
         self.normalize_tab_groups();
+    }
+
+    /// Persisted workspace memory and scroll offsets must reference live tabs in
+    /// the correct workspace and stay bounded; anything stale, deleted, relocated
+    /// or excessive from an old or corrupted schema version is dropped here.
+    pub fn validate_transient_memory(&mut self) {
+        let tab_workspace: HashMap<_, _> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.id, tab.workspace))
+            .collect();
+        self.workspace_last_active.retain(|workspace, tab| {
+            tab_workspace
+                .get(tab)
+                .is_some_and(|owner| owner == workspace)
+        });
+        self.scroll_offsets.retain(|tab, (x, y, url)| {
+            tab_workspace.contains_key(tab)
+                && x.is_finite()
+                && y.is_finite()
+                && x.abs() <= 1_000_000.0
+                && y.abs() <= 1_000_000.0
+                && url.len() <= 4096
+        });
+        if self.workspace_last_active.len() > MAX_WORKSPACE_MEMORY {
+            let mut keys: Vec<_> = self.workspace_last_active.keys().copied().collect();
+            keys.sort_by_key(|id| id.0);
+            for key in keys.split_off(MAX_WORKSPACE_MEMORY) {
+                self.workspace_last_active.remove(&key);
+            }
+        }
+        if self.scroll_offsets.len() > MAX_SCROLL_OFFSETS {
+            let mut keys: Vec<_> = self.scroll_offsets.keys().copied().collect();
+            keys.sort_by_key(|id| id.0);
+            for key in keys.split_off(MAX_SCROLL_OFFSETS) {
+                self.scroll_offsets.remove(&key);
+            }
+        }
+    }
+
+    /// Removes every transient-memory entry that references a tab no longer
+    /// present; used after private tabs are stripped before writing to disk so
+    /// no private tab state ever reaches the session file.
+    pub fn purge_memory_for_missing_tabs(&mut self) {
+        let live: HashSet<_> = self.tabs.iter().map(|tab| tab.id).collect();
+        self.scroll_offsets.retain(|tab, _| live.contains(tab));
+        self.workspace_last_active
+            .retain(|_, tab| live.contains(tab));
     }
 
     pub fn search_tabs(&self, query: &str) -> Vec<&Tab> {
@@ -1499,5 +1566,113 @@ mod tests {
             !state.group(&group).unwrap().collapsed,
             "selecting member expands"
         );
+    }
+    #[test]
+    fn session_without_transient_memory_migrates_to_empty() {
+        // Schema migration: a session written before workspace memory and scroll
+        // offsets existed must decode with empty defaults instead of failing.
+        let mut state = BrowserState::default();
+        let tab = state.new_tab("https://example.test/a", false);
+        let json = serde_json::to_string(&state).expect("serialize");
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("parse");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("workspace_last_active");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("scroll_offsets");
+        let decoded: BrowserState =
+            serde_json::from_str(&serde_json::to_string(&value).expect("re-serialize"))
+                .expect("decode old schema");
+        assert!(decoded.workspace_last_active.is_empty());
+        assert!(decoded.scroll_offsets.is_empty());
+        assert!(decoded.tabs.iter().any(|item| item.id == tab));
+    }
+
+    #[test]
+    fn workspace_memory_validation_drops_stale_and_cross_workspace() {
+        let mut state = BrowserState::default();
+        let workspace_a = state.active_workspace;
+        let tab_a = state.new_tab("https://example.test/a", false);
+        state
+            .workspaces
+            .push(Workspace::new("Space 2", "#778899", "folder"));
+        let workspace_b = state.workspaces[1].id;
+        // valid entry survives
+        state.workspace_last_active.insert(workspace_a, tab_a);
+        // stale tab id dropped
+        state
+            .workspace_last_active
+            .insert(workspace_b, TabId::new());
+        // cross-workspace target dropped
+        let other = state.new_tab("https://example.test/b", false);
+        state.workspace_last_active.insert(workspace_b, other);
+        state.validate_transient_memory();
+        assert_eq!(state.workspace_last_active.get(&workspace_a), Some(&tab_a));
+        assert!(!state.workspace_last_active.contains_key(&workspace_b));
+    }
+
+    #[test]
+    fn scroll_offsets_validate_finite_and_live() {
+        let mut state = BrowserState::default();
+        let tab = state.new_tab("https://example.test/a", false);
+        state
+            .scroll_offsets
+            .insert(tab, (120.0, 480.0, "https://example.test/a".into()));
+        // missing tab dropped
+        state
+            .scroll_offsets
+            .insert(TabId::new(), (1.0, 1.0, "https://example.test".into()));
+        // non-finite dropped
+        state
+            .scroll_offsets
+            .insert(tab, (f64::NAN, 0.0, "https://example.test/a".into()));
+        state.validate_transient_memory();
+        assert!(state.scroll_offsets.is_empty());
+        // valid entry survives
+        state
+            .scroll_offsets
+            .insert(tab, (120.0, 480.0, "https://example.test/a".into()));
+        state.validate_transient_memory();
+        assert_eq!(
+            state.scroll_offsets.get(&tab),
+            Some(&(120.0, 480.0, "https://example.test/a".into()))
+        );
+    }
+
+    #[test]
+    fn purge_memory_for_missing_tabs_removes_private_references() {
+        let mut state = BrowserState::default();
+        let public = state.new_tab("https://example.test/public", false);
+        let private = state.new_tab("https://example.test/private", true);
+        let workspace = state.active_workspace;
+        state.workspace_last_active.insert(workspace, private);
+        state
+            .scroll_offsets
+            .insert(private, (0.0, 50.0, "https://example.test/private".into()));
+        state
+            .scroll_offsets
+            .insert(public, (0.0, 10.0, "https://example.test/public".into()));
+        // simulate the pre-write strip of private tabs
+        state.tabs.retain(|tab| !tab.private);
+        state.purge_memory_for_missing_tabs();
+        assert!(state.scroll_offsets.contains_key(&public));
+        assert!(!state.scroll_offsets.contains_key(&private));
+        assert!(state.workspace_last_active.is_empty());
+    }
+
+    #[test]
+    fn stopped_load_state_roundtrips() {
+        let mut state = BrowserState::default();
+        let tab = state.new_tab("https://example.test/a", false);
+        state.tab_mut(tab).expect("tab").load = Some(LoadState::Stopped);
+        let json = serde_json::to_string(&state).expect("serialize");
+        let decoded: BrowserState = serde_json::from_str(&json).expect("decode");
+        assert!(matches!(
+            decoded.tab(tab).and_then(|item| item.load.clone()),
+            Some(LoadState::Stopped)
+        ));
     }
 }

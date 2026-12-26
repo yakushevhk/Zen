@@ -180,6 +180,9 @@ impl Profile {
             state.closed.retain(|closed| !closed.tab.private);
             state.normalize();
         }
+        // Private tabs are stripped above; make sure no scroll position or
+        // workspace memory referencing them can leak into the on-disk session.
+        state.purge_memory_for_missing_tabs();
         write_atomic(&path, &serde_json::to_vec_pretty(&state)?)
     }
 
@@ -1407,5 +1410,61 @@ mod tests {
             first.root.metadata().unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+    #[test]
+    fn save_session_error_propagates_for_unwritable_target() {
+        // Disk full / unwritable must surface as Err so callers keep dirty state
+        // and never mark a clean shutdown for a session that never reached disk.
+        let root = test_root("unwritable");
+        let (profile, _lock) = Profile::open_owned_in("default", &root).unwrap();
+        let session_dir = profile.session_path().parent().unwrap().to_path_buf();
+        fs::create_dir_all(&session_dir).unwrap();
+        // Fill the directory target with a read-only filesystem analogue: make the
+        // whole tree non-writable for this user.
+        let mut perms = fs::metadata(&session_dir).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o500);
+            fs::set_permissions(&session_dir, perms).unwrap();
+            let mut state = BrowserState::default();
+            state.new_tab("https://example.test", false);
+            let result = profile.save_session(&state);
+            assert!(result.is_err(), "save into unwritable dir must fail");
+            // restore writability for cleanup
+            let mut perms = fs::metadata(&session_dir).unwrap().permissions();
+            perms.set_mode(0o700);
+            fs::set_permissions(&session_dir, perms).unwrap();
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_session_strips_private_scroll_and_workspace_memory() {
+        let root = test_root("private-strip");
+        let (profile, _lock) = Profile::open_owned_in("default", &root).unwrap();
+        let mut state = BrowserState::default();
+        let public = state.new_tab("https://public.test", false);
+        let private = state.new_tab("https://private.test/secret", true);
+        let workspace = state.active_workspace;
+        state.workspace_last_active.insert(workspace, private);
+        state
+            .scroll_offsets
+            .insert(private, (0.0, 42.0, "https://private.test/secret".into()));
+        state
+            .scroll_offsets
+            .insert(public, (0.0, 10.0, "https://public.test".into()));
+        profile.save_session(&state).unwrap();
+        let raw = fs::read_to_string(profile.session_path()).unwrap();
+        assert!(
+            !raw.contains("private.test"),
+            "private tab url or scroll leaked into session file"
+        );
+        assert!(raw.contains("public.test"));
+        let decoded: BrowserState = serde_json::from_str(&raw).expect("session decodes");
+        assert!(decoded.scroll_offsets.contains_key(&public));
+        assert!(!decoded.scroll_offsets.contains_key(&private));
+        assert!(decoded.workspace_last_active.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }
