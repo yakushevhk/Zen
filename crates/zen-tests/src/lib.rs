@@ -114,6 +114,10 @@ mod tests {
                         "text/html; charset=utf-8",
                         "<!doctype html><title>storage read</title>read".into(),
                     ),
+                    "/file-link.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>file link fixture</title><a href='file:///etc/passwd'>read local file</a>filelink".into(),
+                    ),
                     "/external-probe.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>external probe</title><script>window.probe={img:'pending',fetch:'pending',ws:'pending'};var i=new Image();i.onload=function(){window.probe.img='loaded'};i.onerror=function(){window.probe.img='error'};i.src='http://example.com/pixel.png';fetch('http://example.com/').then(function(){window.probe.fetch='ok'}).catch(function(){window.probe.fetch='error'});try{var w=new WebSocket('ws://example.com/');w.onopen=function(){window.probe.ws='open'};w.onerror=function(){window.probe.ws='error'}}catch(e){window.probe.ws='throw'}</script>probe".into(),
@@ -385,7 +389,9 @@ mod tests {
         let mut engine = engine(root.clone(), private);
         let tab = TabId::new();
         let path = if mode.starts_with("store") {
-            "set-cookie"
+            // Writes both a cookie (Set-Cookie header) and localStorage so the
+            // read pass proves neither cross the private boundary.
+            "storage-write.html"
         } else {
             "read-cookie"
         };
@@ -405,7 +411,7 @@ mod tests {
         let value = evaluate(
             &mut engine,
             tab,
-            "document.cookie.includes('isolation_server=1')",
+            "document.cookie.includes('isolation_server=1') || localStorage.getItem('zen-persist') === 'yes'",
         );
         let rendered = match value {
             JSValue::Boolean(value) => value.to_string(),
@@ -981,6 +987,148 @@ mod tests {
                 InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, point))
             ));
         }
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_protocol_boundary_denies_content_data_and_privileged_schemes() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-protogate-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        // (target, must_not_navigate): data: is a content-spoofing vector and
+        // chrome:/resource: are privileged internal schemes; all must be denied
+        // to content-initiated navigation. javascript: executes in-page without
+        // navigating, which is standard browser behavior and out of scope here.
+        for target in [
+            "data:text/html,<title>datapage</title>data-probe",
+            "chrome://version",
+            "resource://gre-resources/",
+        ] {
+            let tab = TabId::new();
+            engine
+                .create_tab(
+                    tab,
+                    &format!("{base}second.html"),
+                    PhysicalSize::new(320, 240),
+                    1.0,
+                )
+                .expect("create tab");
+            wait_for_complete(&mut engine, tab);
+            evaluate(
+                &mut engine,
+                tab,
+                &format!("try{{window.location.href={target:?}}}catch(e){{}};'ok'"),
+            );
+            let shared = engine.shared();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut navigated = false;
+            while Instant::now() < deadline {
+                engine.spin();
+                for event in shared.drain_events() {
+                    if let EngineEvent::UrlChanged { tab: t, url } = event {
+                        navigated |= t == tab && !url.starts_with("http");
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                !navigated,
+                "content-initiated navigation to {target} was not denied"
+            );
+            let title = evaluate(&mut engine, tab, "document.title");
+            assert!(
+                matches!(&title, JSValue::String(t) if t == "second fixture"),
+                "page was replaced by {target}: {title:?}"
+            );
+            engine.close_tab(tab);
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_file_protocol_is_denied_to_web_content_but_not_embedder() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-filegate-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{}file-link.html", base),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .expect("create tab");
+        wait_for_complete(&mut engine, tab);
+
+        // Content-initiated file: navigation must never read local files into a
+        // web page, matching the reference-browser filesystem boundary.
+        evaluate(
+            &mut engine,
+            tab,
+            "window.location.href = 'file:///etc/passwd'; 'triggered'",
+        );
+        let shared = engine.shared();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut file_url_reached = false;
+        let mut blocked = false;
+        while Instant::now() < deadline {
+            engine.spin();
+            for event in shared.drain_events() {
+                match event {
+                    EngineEvent::UrlChanged {
+                        tab: event_tab,
+                        url,
+                    } if event_tab == tab => {
+                        if url.starts_with("file:") {
+                            file_url_reached = true;
+                        }
+                    }
+                    EngineEvent::NavigationBlocked { url, .. } if url.starts_with("file:") => {
+                        blocked = true;
+                    }
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !file_url_reached,
+            "content-initiated file: navigation reached a local file"
+        );
+        assert!(
+            blocked,
+            "content-initiated file: navigation was not reported as blocked"
+        );
+
+        // Embedder-initiated file: loads (user typing a file URL) stay allowed.
+        engine
+            .navigate(tab, "file:///etc/hostname")
+            .expect("embedder navigate");
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut embedder_file_reached = false;
+        while Instant::now() < deadline && !embedder_file_reached {
+            engine.spin();
+            for event in shared.drain_events() {
+                if let EngineEvent::UrlChanged {
+                    tab: event_tab,
+                    url,
+                } = event
+                {
+                    embedder_file_reached |= event_tab == tab && url.starts_with("file:");
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            embedder_file_reached,
+            "embedder-initiated file: navigation was unexpectedly denied"
+        );
+        engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
