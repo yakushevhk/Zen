@@ -208,7 +208,11 @@ fn push_bounded_mouse_input(queue: &mut PendingMouseInputs, tab: TabId, event: s
 type SuspensionCheckCell = Rc<RefCell<Option<Result<String, String>>>>;
 /// In-flight suspension check: result cell, visibility epoch and URL captured when the
 /// check started. The check is only allowed to close the tab if none of them changed.
-type SuspensionCheckEntry = (SuspensionCheckCell, u64, String);
+type SuspensionCheckEntry = (SuspensionCheckCell, u64, String, std::time::Instant);
+
+/// A suspension safety check that never answers within this budget is treated as
+/// blocked: the tab is kept awake, never force-discarded.
+pub const SUSPENSION_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A suspension check may only close its tab while this returns false: the opt-in was
 /// not turned off, no visibility change (tab activation/split/unsplit) happened since
@@ -505,7 +509,6 @@ pub struct BrowserView {
     frame_cache: HashMap<TabId, Arc<RenderImage>>,
     favicon_cache: HashMap<TabId, Arc<RenderImage>>,
     navigation_history: HashMap<TabId, (Vec<String>, usize)>,
-    workspace_tab_memory: HashMap<zen_state::WorkspaceId, TabId>,
     show_palette: bool,
     show_menu: bool,
     pane_layout_menu: Option<TabId>,
@@ -547,9 +550,22 @@ pub struct BrowserView {
     suspension_checks: HashMap<TabId, SuspensionCheckEntry>,
     visibility_epoch: u64,
     suspension_blocked: HashSet<TabId>,
-    scroll_offsets: HashMap<TabId, (f64, f64)>,
+    /// Tabs currently being closed by hibernation. If any of them triggers a
+    /// beforeunload round trip, the unload is denied so the tab survives.
+    suspending_tabs: HashSet<TabId>,
+    /// Tabs the user explicitly asked to sleep. Manual sleep runs the same safety
+    /// probe, but a blocked verdict asks the user instead of silently skipping.
+    manual_sleep: HashSet<TabId>,
+    /// Tabs whose sleep was explicitly confirmed by the user after being told
+    /// page state would be lost; their beforeunload is the user's leave decision.
+    force_sleep: HashSet<TabId>,
+    /// Tab waiting on the user's explicit confirmation that sleeping discards
+    /// page state the probe could not guarantee.
+    sleep_confirmation: Option<TabId>,
+    sleep_confirmation_scroll: Option<(f64, f64)>,
     state_dirty: bool,
     state_save_scheduled: bool,
+    save_failure_count: u32,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
     compact_hover: bool,
@@ -771,8 +787,14 @@ impl BrowserView {
             }),
         );
         subscriptions.push(cx.on_release(|this, _| {
-            this.save_session();
-            this.profile.mark_clean_shutdown();
+            // A clean shutdown is only marked when the session actually reached
+            // disk; otherwise the next start offers crash recovery instead of
+            // silently losing everything since the last successful save.
+            if this.save_session().is_ok() {
+                this.profile.mark_clean_shutdown();
+            } else {
+                log::error!("final session save failed; not marking clean shutdown");
+            }
         }));
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             this.system_dark = matches!(
@@ -815,7 +837,6 @@ impl BrowserView {
             frame_cache: HashMap::new(),
             favicon_cache: HashMap::new(),
             navigation_history: HashMap::new(),
-            workspace_tab_memory: HashMap::new(),
             show_palette: false,
             show_menu: false,
             pane_layout_menu: None,
@@ -857,8 +878,13 @@ impl BrowserView {
             suspension_checks: HashMap::new(),
             visibility_epoch: 0,
             suspension_blocked: HashSet::new(),
-            scroll_offsets: HashMap::new(),
+            suspending_tabs: HashSet::new(),
+            manual_sleep: HashSet::new(),
+            force_sleep: HashSet::new(),
+            sleep_confirmation: None,
+            sleep_confirmation_scroll: None,
             state_dirty: false,
+            save_failure_count: 0,
             state_save_scheduled: false,
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
@@ -916,10 +942,11 @@ impl BrowserView {
         let _ = self.engine_wake.unbounded_send(());
     }
 
-    pub fn save_session(&self) {
-        if let Err(error) = self.profile.save_session(&self.state) {
-            log::error!("session save failed: {error:#}");
-        }
+    /// Persists the session; the caller decides what failure means. Returns the
+    /// error instead of swallowing it so dirty state is never cleared and a clean
+    /// shutdown is never marked for a session that failed to reach disk.
+    pub fn save_session(&self) -> Result<(), anyhow::Error> {
+        self.profile.save_session(&self.state)
     }
 
     fn mark_state_dirty(&mut self) {
@@ -935,11 +962,22 @@ impl BrowserView {
             return;
         }
         self.state_save_scheduled = true;
+        // Exponential backoff on repeated save failures (5s, 10s, 20s, ... capped
+        // at 5 minutes) so a full or unwritable disk neither loses the dirty
+        // session nor spins the saver.
+        let delay_secs = 5u64
+            .saturating_mul(1u64 << self.save_failure_count.min(6))
+            .min(300);
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
-            let _ = this.update(cx, |view, _| {
+            cx.background_executor()
+                .timer(Duration::from_secs(delay_secs))
+                .await;
+            let _ = this.update(cx, |view, cx| {
                 view.state_save_scheduled = false;
                 view.save_session_if_dirty();
+                if view.state_dirty {
+                    view.schedule_state_save(cx);
+                }
             });
         })
         .detach();
@@ -949,8 +987,20 @@ impl BrowserView {
         if !self.state_dirty {
             return;
         }
-        self.save_session();
-        self.state_dirty = false;
+        match self.save_session() {
+            Ok(()) => {
+                self.state_dirty = false;
+                self.save_failure_count = 0;
+            }
+            Err(error) => {
+                // Dirty state is kept so the next backoff retry still writes the
+                // full session; the failure is visible instead of silent.
+                self.save_failure_count = (self.save_failure_count + 1).min(8);
+                log::error!("session save failed: {error:#}");
+                self.status =
+                    format!("Session could not be saved ({error:#}); retrying automatically");
+            }
+        }
     }
 
     fn queue_mouse_input(&mut self, tab: TabId, event: servo::InputEvent) {
@@ -1061,14 +1111,40 @@ impl BrowserView {
                 }
             }
         }
-        if self.unload_dialog.is_none()
-            && let Some((tab, request)) = shared.take_unload_request()
-        {
-            if self.state.tab(tab).is_none() {
+        if let Some((tab, request)) = shared.take_unload_request() {
+            if self.force_sleep.remove(&tab) {
+                // The user explicitly confirmed the state loss for this manual
+                // sleep; allowing the unload is their leave decision, not an
+                // automatic one.
                 request.allow();
-            } else {
+                changed = true;
+            } else if self.suspending_tabs.remove(&tab) {
+                // A tab being hibernated answered close with beforeunload. The close
+                // is cancelled, the tab stays fully live and is excluded from future
+                // automatic suspension — page state is never silently discarded.
+                request.deny();
+                self.suspension_blocked.insert(tab);
+                if let Some(item) = self.state.tab_mut(tab)
+                    && item.lifecycle == TabLifecycle::Suspended
+                {
+                    item.lifecycle = TabLifecycle::Background;
+                }
+                self.state.scroll_offsets.remove(&tab);
+                self.status =
+                    "Tab kept awake: the page asked before unloading, so it stays loaded".into();
+                self.mark_state_dirty();
+                changed = true;
+            } else if self.state.tab(tab).is_none() {
+                request.allow();
+            } else if self.unload_dialog.is_none() {
                 self.unload_dialog = Some((tab, request));
                 changed = true;
+            } else {
+                // Another unload dialog is being presented: the request goes back
+                // to the queue instead of being dropped unanswered.
+                if let Some(engine) = &self.engine {
+                    engine.shared().requeue_unload_request(tab, request);
+                }
             }
         }
         for (tab, control) in shared.drain_controls() {
@@ -1174,6 +1250,17 @@ impl BrowserView {
                         .update(cx, |input, cx| input.set_text(url.clone(), cx));
                     self.address_query.clear();
                 }
+                // A scroll offset belongs to the exact document it was captured
+                // from: once the tab navigates anywhere else the entry is dropped
+                // instead of leaking or restoring into the wrong page.
+                if self
+                    .state
+                    .scroll_offsets
+                    .get(&tab)
+                    .is_some_and(|(_, _, stored)| *stored != url)
+                {
+                    self.state.scroll_offsets.remove(&tab);
+                }
                 if !matches!(url.as_str(), "about:blank" | "about:srcdoc") {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -1204,28 +1291,49 @@ impl BrowserView {
                 }
                 let mut restore_scroll = None;
                 let mut restore_finished = false;
+                let mut restore_stopped = false;
                 if let Some(item) = self.state.tab_mut(tab) {
-                    let complete = matches!(
-                        status,
-                        EngineLoadStatus::Complete | EngineLoadStatus::Stopped
-                    );
+                    // Stopped is not a successful reload: the restore was interrupted
+                    // before completion, so the stored scroll position must survive
+                    // for an explicit retry instead of being silently dropped.
                     item.load = Some(match status {
                         EngineLoadStatus::Started | EngineLoadStatus::HeadParsed => {
                             LoadState::Loading
                         }
-                        EngineLoadStatus::Complete | EngineLoadStatus::Stopped => {
-                            LoadState::Complete
-                        }
+                        EngineLoadStatus::Complete => LoadState::Complete,
+                        EngineLoadStatus::Stopped => LoadState::Stopped,
                     });
-                    restore_finished = complete && item.lifecycle == TabLifecycle::Restoring;
+                    restore_finished = matches!(status, EngineLoadStatus::Complete)
+                        && item.lifecycle == TabLifecycle::Restoring;
+                    restore_stopped = matches!(status, EngineLoadStatus::Stopped)
+                        && item.lifecycle == TabLifecycle::Restoring;
+                }
+                if restore_stopped {
+                    if let Some(item) = self.state.tab_mut(tab) {
+                        item.lifecycle = TabLifecycle::Loaded;
+                    }
+                    self.status =
+                        "Sleeping tab reload was interrupted; scroll position kept, reload to retry"
+                            .into();
+                    self.benchmark_event("restore_interrupted");
                 }
                 if restore_finished {
+                    let current_url = self.state.tab(tab).map(|item| item.url.clone());
                     if let Some(item) = self.state.tab_mut(tab) {
                         item.lifecycle = TabLifecycle::Loaded;
                     }
                     self.status = "Sleeping tab reloaded; page state was not preserved".into();
                     self.benchmark_event("restore_complete");
-                    restore_scroll = self.scroll_offsets.remove(&tab);
+                    // The stored URL is part of the scroll key: an offset only applies
+                    // to the exact document it was captured from, never to a later
+                    // navigation target.
+                    let offset = self.state.scroll_offsets.get(&tab).and_then(|(x, y, url)| {
+                        (Some(url.clone()) == current_url).then_some((*x, *y))
+                    });
+                    if offset.is_some() {
+                        self.state.scroll_offsets.remove(&tab);
+                    }
+                    restore_scroll = offset;
                 }
                 if let Some((x, y)) = restore_scroll
                     && let Some(engine) = &self.engine
@@ -1389,6 +1497,33 @@ impl BrowserView {
         visible
     }
 
+    /// One eligibility predicate for every embedder-side condition that makes
+    /// closing a tab destructive: live modal dialogs (alert/confirm/prompt), a
+    /// presented native control, an in-flight native file picker, a pending
+    /// permission request, a beforeunload dialog, a Glance preview or its opener.
+    /// Used both when candidacy is computed and re-evaluated immediately before
+    /// the engine tab is closed, because any of these can appear while the
+    /// in-page safety check is running.
+    fn tab_has_active_interaction(&self, id: TabId) -> bool {
+        self.embedder_controls
+            .get(&id)
+            .is_some_and(|controls| !controls.is_empty())
+            || self.presented_control.is_some_and(|(_, owner)| owner == id)
+            || self
+                .inflight_file_picker
+                .is_some_and(|(_, owner, _)| owner == id)
+            || self
+                .permission_request
+                .as_ref()
+                .is_some_and(|(tab, ..)| *tab == id)
+            || self
+                .unload_dialog
+                .as_ref()
+                .is_some_and(|(tab, _)| *tab == id)
+            || self.glance_opener == Some(id)
+            || self._glance == Some(id)
+    }
+
     fn can_suspend_tab(&self, id: TabId) -> bool {
         let visible = self.visible_tabs();
         self.state.tab(id).is_some()
@@ -1399,6 +1534,7 @@ impl BrowserView {
             && !visible.contains(&id)
             && !self.suspension_blocked.contains(&id)
             && !self.suspension_checks.contains_key(&id)
+            && !self.tab_has_active_interaction(id)
             && self.state.tab(id).is_some_and(|tab| {
                 !tab.pinned
                     && !tab.essential
@@ -1410,8 +1546,37 @@ impl BrowserView {
             })
     }
 
+    /// Manual sleep is always available regardless of the auto-hibernation
+    /// opt-in: it runs the same safety probe and either suspends cleanly or
+    /// asks the user to confirm the state loss explicitly.
+    fn manual_sleep_tab(&mut self, id: TabId) {
+        let missing_state = self.state.tab(id).is_none();
+        let missing_engine = !self
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.tab(id).is_some());
+        let visible = self.visible_tabs().contains(&id);
+        let busy = self.tab_has_active_interaction(id);
+        if missing_state || missing_engine || visible || busy {
+            log::info!(
+                "manual sleep refused for {id:?}: state={missing_state} engine={missing_engine} visible={visible} busy={busy}"
+            );
+            self.status = "This tab cannot sleep right now".into();
+            return;
+        }
+        log::info!("manual sleep requested for {id:?}");
+        self.manual_sleep.insert(id);
+        self.start_suspension_check(id);
+        if !self.suspension_checks.contains_key(&id) {
+            // The probe could not even start (no engine round trip): ask directly.
+            self.manual_sleep.remove(&id);
+            self.sleep_confirmation = Some(id);
+        }
+    }
+
     fn start_suspension_check(&mut self, id: TabId) {
-        if !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
+        let manual = self.manual_sleep.contains(&id);
+        if (!manual && !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs))
             || !self.can_suspend_tab(id)
         {
             return;
@@ -1424,6 +1589,7 @@ impl BrowserView {
         let epoch = self.visibility_epoch;
         let cell: SuspensionCheckCell = Rc::new(RefCell::new(None));
         let callback_cell = cell.clone();
+        log::info!("starting suspension probe for {id:?}");
         let started = self.engine.as_ref().is_some_and(|engine| {
             engine.evaluate(id, SUSPENSION_SAFETY_SCRIPT, move |result| {
                 let result = result
@@ -1437,7 +1603,8 @@ impl BrowserView {
         });
         if started {
             log::debug!("starting tab suspension safety check for {id:?}");
-            self.suspension_checks.insert(id, (cell, epoch, url));
+            self.suspension_checks
+                .insert(id, (cell, epoch, url, std::time::Instant::now()));
             self.wake_engine();
         } else {
             self.suspension_blocked.insert(id);
@@ -1445,8 +1612,29 @@ impl BrowserView {
     }
 
     fn complete_suspension(&mut self, id: TabId, scroll_x: f64, scroll_y: f64) {
-        if !auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
-            || !self.can_suspend_tab(id)
+        let manual = self.manual_sleep.remove(&id);
+        if !manual
+            && (!auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs)
+                || !self.can_suspend_tab(id))
+        {
+            return;
+        }
+        // Revalidate immediately before the destructive close for manual sleeps
+        // too: a modal, picker, permission prompt or Glance can appear while the
+        // probe is in flight, and the probe verdict is already stale by then. An
+        // explicit force-confirm still wins because the user just acknowledged
+        // the state loss for this exact tab.
+        if manual && !self.force_sleep.contains(&id) && self.tab_has_active_interaction(id) {
+            self.suspension_blocked.insert(id);
+            self.status = "Tab kept awake: it opened a dialog or picker while being checked".into();
+            return;
+        }
+        if manual
+            && (self.state.tab(id).is_none()
+                || !self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.tab(id).is_some()))
         {
             return;
         }
@@ -1469,14 +1657,31 @@ impl BrowserView {
         if let Some((unload_tab, _)) = &self.unload_dialog
             && *unload_tab == id
         {
-            // Explicit close is the leave decision.
+            // Unreachable through the eligibility predicate (a pending beforeunload
+            // dialog blocks suspension), kept as defense-in-depth: a hibernating
+            // close must never silently discard page state, so the unload is denied
+            // and the tab stays live instead of being auto-allowed.
             if let Some((_, request)) = self.unload_dialog.take() {
-                request.allow();
+                request.deny();
             }
+            self.suspension_blocked.insert(id);
+            return;
         }
+        // If the page registers beforeunload, Servo turns this close into an
+        // UnloadRequested round trip. The marker lets the event handler deny it
+        // and keep the tab live instead of showing a dialog for a background
+        // hibernation or auto-allowing state loss.
+        self.suspending_tabs.insert(id);
         self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
         self.animating_tabs.remove(&id);
-        self.scroll_offsets.insert(id, (scroll_x, scroll_y));
+        let suspend_url = self
+            .state
+            .tab(id)
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        self.state
+            .scroll_offsets
+            .insert(id, (scroll_x, scroll_y, suspend_url));
         if let Some(tab) = self.state.tab_mut(id) {
             tab.lifecycle = TabLifecycle::Suspended;
         }
@@ -1488,16 +1693,34 @@ impl BrowserView {
     fn process_suspension_checks(&mut self) {
         let enabled = auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs);
         if !enabled {
-            // The opt-in was turned off after checks started: every in-flight result is
-            // stale and must never close a tab.
-            self.suspension_checks.clear();
-            return;
+            // The opt-in was turned off after checks started: in-flight results for
+            // automatic hibernation are stale and must never close a tab. Manual
+            // sleep requests are independent of the opt-in, so they survive.
+            self.suspension_checks
+                .retain(|tab, _| self.manual_sleep.contains(tab));
         }
         let epoch = self.visibility_epoch;
+        // Bounded expiry: a page that never answers the safety probe (hung script
+        // thread, killed process) must not leave the entry pending forever. The tab
+        // is kept awake with a blocked reason — never force-discarded.
+        let now = std::time::Instant::now();
+        let expired: Vec<TabId> = self
+            .suspension_checks
+            .iter()
+            .filter_map(|(tab, (_, _, _, started))| {
+                (now.duration_since(*started) > SUSPENSION_CHECK_TIMEOUT).then_some(*tab)
+            })
+            .collect();
+        for tab in expired {
+            log::debug!("suspension check for {tab:?} timed out; tab kept awake");
+            self.suspension_checks.remove(&tab);
+            self.suspension_blocked.insert(tab);
+            self.status = "Tab kept awake: suspension safety check did not answer in time".into();
+        }
         let finished: Vec<(TabId, u64, String, Result<String, String>)> = self
             .suspension_checks
             .iter()
-            .filter_map(|(tab, (cell, check_epoch, url))| {
+            .filter_map(|(tab, (cell, check_epoch, url, _))| {
                 cell.borrow_mut()
                     .take()
                     .map(|result| (*tab, *check_epoch, url.clone(), result))
@@ -1521,7 +1744,11 @@ impl BrowserView {
             let report = match result {
                 Ok(report) => report,
                 Err(_) => {
-                    self.suspension_blocked.insert(tab);
+                    if self.manual_sleep.remove(&tab) {
+                        self.sleep_confirmation = Some(tab);
+                    } else {
+                        self.suspension_blocked.insert(tab);
+                    }
                     continue;
                 }
             };
@@ -1537,6 +1764,13 @@ impl BrowserView {
                 .unwrap_or(0.0);
             if verdict == "safe" {
                 self.complete_suspension(tab, scroll_x, scroll_y);
+            } else if self.manual_sleep.contains(&tab) {
+                // Manual sleep with a blocked probe: never silent — the user
+                // explicitly confirms the state loss or the tab stays awake.
+                log::debug!("manual sleep for {tab:?} needs confirmation: {verdict}");
+                self.manual_sleep.remove(&tab);
+                self.sleep_confirmation = Some(tab);
+                self.sleep_confirmation_scroll = Some((scroll_x, scroll_y));
             } else {
                 log::debug!("tab suspension blocked for {tab:?}: {verdict}");
                 self.suspension_blocked.insert(tab);
@@ -1551,8 +1785,10 @@ impl BrowserView {
         let hibernation_opted_in =
             auto_hibernation_enabled(self.state.settings.hibernate_inactive_tabs);
         if !hibernation_opted_in && !self.suspension_checks.is_empty() {
-            // Opt-in turned off mid-check: discard everything in flight.
-            self.suspension_checks.clear();
+            // Opt-in turned off mid-check: discard automatic checks in flight;
+            // manual sleep requests are independent of the opt-in and survive.
+            self.suspension_checks
+                .retain(|tab, _| self.manual_sleep.contains(tab));
         }
         self.tab_recency
             .retain(|tab| self.state.tab(*tab).is_some());
@@ -1731,12 +1967,19 @@ impl BrowserView {
         }
         self.pending_mouse_inputs.retain(|(tab, _)| *tab != id);
         self.split_selection.retain(|tab| *tab != id);
-        self.workspace_tab_memory.retain(|_, tab| *tab != id);
+        self.state.workspace_last_active.retain(|_, tab| *tab != id);
         self.animating_tabs.remove(&id);
         self.tab_recency.retain(|tab| *tab != id);
         self.suspension_checks.remove(&id);
         self.suspension_blocked.remove(&id);
-        self.scroll_offsets.remove(&id);
+        self.state.scroll_offsets.remove(&id);
+        self.suspending_tabs.remove(&id);
+        self.force_sleep.remove(&id);
+        self.manual_sleep.remove(&id);
+        if self.sleep_confirmation == Some(id) {
+            self.sleep_confirmation = None;
+            self.sleep_confirmation_scroll = None;
+        }
         if self._glance == Some(id) {
             self._glance = None;
             self.glance_url = None;
@@ -1794,7 +2037,7 @@ impl BrowserView {
         self.touch_tab_recency(id);
         self.suspension_blocked.remove(&id);
         if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
-            self.workspace_tab_memory.insert(workspace, id);
+            self.state.workspace_last_active.insert(workspace, id);
         }
         if self.state.select_tab(id) {
             self.mark_state_dirty();
@@ -2312,11 +2555,13 @@ impl BrowserView {
             return;
         }
         if let Some(active) = self.state.active_tab {
-            self.workspace_tab_memory
+            self.state
+                .workspace_last_active
                 .insert(self.state.active_workspace, active);
         }
         let remembered = self
-            .workspace_tab_memory
+            .state
+            .workspace_last_active
             .get(&id)
             .copied()
             .filter(|tab| self.state.tab(*tab).is_some_and(|tab| tab.workspace == id));
@@ -3005,6 +3250,40 @@ impl BrowserView {
                 div()
                     .invisible()
                     .group_hover("tab-row", |el| el.visible())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    // Row activation happens on mouse-down; without this the press
+                    // that clicks a row control activates the tab first and every
+                    // control acts on the wrong tab state.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Manual sleep is offered for background tabs even when
+                    // auto-hibernation is off: the same safety probe runs and
+                    // anything unsafe needs explicit user confirmation.
+                    .when(
+                        !active
+                            && !pinned
+                            && !essential
+                            && tab.lifecycle != TabLifecycle::Suspended
+                            && tab.lifecycle != TabLifecycle::Restoring,
+                        |el| {
+                            el.child(
+                                Self::button(
+                                    ("sleep-tab", uuid_key(&id.0)),
+                                    IconName::Moon,
+                                    "Sleep tab (keeps URL and scroll; unsafe state needs confirmation)",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.manual_sleep_tab(id);
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(ControlSize::Sm),
+                            )
+                        },
+                    )
                     .child(
                         Self::button(
                             ("close-tab", uuid_key(&id.0)),
@@ -5679,6 +5958,84 @@ impl BrowserView {
             .into_any_element()
     }
 
+    fn confirm_manual_sleep(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.sleep_confirmation.take() else {
+            return;
+        };
+        let (scroll_x, scroll_y) = self.sleep_confirmation_scroll.take().unwrap_or((0.0, 0.0));
+        // Explicit user decision after being told page state will be lost: this is
+        // the leave decision, so a beforeunload round trip is allowed for this tab.
+        self.force_sleep.insert(id);
+        self.manual_sleep.insert(id);
+        self.complete_suspension(id, scroll_x, scroll_y);
+        cx.notify();
+    }
+
+    fn cancel_manual_sleep(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.sleep_confirmation.take() {
+            self.suspension_blocked.insert(id);
+            self.status = "Tab kept awake; nothing was discarded".into();
+        }
+        self.sleep_confirmation_scroll = None;
+        cx.notify();
+    }
+
+    fn render_sleep_confirmation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.46))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(460.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Sleep this tab anyway?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child("This page may hold unsaved form content, active media or other state that cannot be preserved. Sleeping it now discards that state; only the URL and scroll position are kept."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("sleep-cancel", "Keep awake")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_manual_sleep(cx);
+                                    })),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("sleep-confirm", "Sleep anyway")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_manual_sleep(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_unload_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
@@ -7430,6 +7787,9 @@ impl Render for BrowserView {
             })
             .when(self.unload_dialog.is_some(), |el| {
                 el.child(self.render_unload_dialog(cx))
+            })
+            .when(self.sleep_confirmation.is_some(), |el| {
+                el.child(self.render_sleep_confirmation(cx))
             })
             .when(
                 self.state

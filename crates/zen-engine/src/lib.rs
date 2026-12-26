@@ -384,6 +384,13 @@ impl SharedEngineState {
         self.unload_requests.borrow_mut().pop_front()
     }
 
+    /// Returns a request to the front of the queue when the embedder cannot
+    /// present it yet (another unload dialog is busy); it must be answered
+    /// later rather than dropped unanswered.
+    pub fn requeue_unload_request(&self, tab: TabId, request: AllowOrDenyRequest) {
+        self.unload_requests.borrow_mut().push_front((tab, request));
+    }
+
     /// Resolves any pending beforeunload requests for a closing tab with Allow:
     /// the user's explicit close is the leave decision, and an unanswered request
     /// would otherwise block the teardown indefinitely.
