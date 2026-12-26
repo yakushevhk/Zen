@@ -1,0 +1,391 @@
+{
+  "schema": 1,
+  "machine": {
+    "platform": "Linux",
+    "release": "6.8.0-1060-aws",
+    "machine": "x86_64",
+    "cpus": 8
+  },
+  "method": "3+ externally timed process launches by default; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS sums the whole child process tree; idle CPU is a 3 second /proc CPU-time delta after a 4 second settle",
+  "fixture": "fixtures/browser-test.html over local loopback HTTP",
+  "sizes": {
+    "rust_binary_mib": 153.2,
+    "upstream_install_mib": 0.6
+  },
+  "raw": {
+    "rust": {
+      "startup": [
+        {
+          "cold": {
+            "startup_ms": 243.0,
+            "first_render_beacon_ms": 797.5,
+            "rss_mib": 461.9,
+            "pss_mib": 345.2,
+            "fd_count": 160,
+            "idle_cpu_percent": 0.66,
+            "process_count": 2,
+            "startup_load_cpu_percent": 48.4,
+            "scroll_cpu_percent": 47.54,
+            "profile": "/tmp/zen-bench-profile-rust-a0xxewpa/profile"
+          },
+          "warm": {
+            "startup_ms": 195.0,
+            "first_render_beacon_ms": 817.2,
+            "rss_mib": 452.3,
+            "pss_mib": 335.5,
+            "fd_count": 160,
+            "idle_cpu_percent": 0.33,
+            "process_count": 2,
+            "startup_load_cpu_percent": 49.43,
+            "scroll_cpu_percent": 0.66,
+            "profile": "/tmp/zen-bench-profile-rust-a0xxewpa/profile"
+          }
+        }
+      ],
+      "memory": [
+        {
+          "tabs": 1,
+          "rows": [
+            {
+              "startup_ms": 194.0,
+              "first_render_beacon_ms": 740.4,
+              "rss_mib": 455.7,
+              "pss_mib": 338.8,
+              "fd_count": 160,
+              "idle_cpu_percent": 0.33,
+              "process_count": 2,
+              "startup_load_cpu_percent": 46.12,
+              "scroll_cpu_percent": 48.53,
+              "profile": "/tmp/zen-bench-rust-5obznfr6/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 5,
+          "rows": [
+            {
+              "startup_ms": 192.0,
+              "first_render_beacon_ms": 1706.6,
+              "rss_mib": 1082.4,
+              "pss_mib": 594.8,
+              "fd_count": 412,
+              "idle_cpu_percent": 0.0,
+              "process_count": 6,
+              "startup_load_cpu_percent": 60.72,
+              "scroll_cpu_percent": 57.5,
+              "profile": "/tmp/zen-bench-rust-xggxcq8e/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 20,
+          "rows": [
+            {
+              "startup_ms": 199.9,
+              "first_render_beacon_ms": 2410.8,
+              "rss_mib": 3439.4,
+              "pss_mib": 1503.9,
+              "fd_count": 1357,
+              "idle_cpu_percent": 0.33,
+              "process_count": 21,
+              "startup_load_cpu_percent": 131.38,
+              "scroll_cpu_percent": 50.54,
+              "profile": "/tmp/zen-bench-rust-948bq5ki/profile"
+            }
+          ]
+        },
+        {
+          "tabs": 50,
+          "rows": [
+            {
+              "startup_ms": 192.5,
+              "first_render_beacon_ms": 5033.9,
+              "rss_mib": 8139.5,
+              "pss_mib": 3290.8,
+              "fd_count": 3269,
+              "idle_cpu_percent": 15.38,
+              "process_count": 51,
+              "startup_load_cpu_percent": 242.41,
+              "scroll_cpu_percent": 52.25,
+              "profile": "/tmp/zen-bench-rust-j9uwq27d/profile"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "summary": {
+    "rust": {
+      "cold_startup_ms": {
+        "median": 243.0,
+        "min": 243.0,
+        "max": 243.0,
+        "runs": [
+          243.0
+        ]
+      },
+      "warm_startup_ms": {
+        "median": 195.0,
+        "min": 195.0,
+        "max": 195.0,
+        "runs": [
+          195.0
+        ]
+      },
+      "cold_first_render_beacon_ms": {
+        "median": 797.5,
+        "min": 797.5,
+        "max": 797.5,
+        "runs": [
+          797.5
+        ]
+      },
+      "warm_first_render_beacon_ms": {
+        "median": 817.2,
+        "min": 817.2,
+        "max": 817.2,
+        "runs": [
+          817.2
+        ]
+      },
+      "memory": [
+        {
+          "tabs": 1,
+          "rss_mib": {
+            "median": 455.7,
+            "min": 455.7,
+            "max": 455.7,
+            "runs": [
+              455.7
+            ]
+          },
+          "pss_mib": {
+            "median": 338.8,
+            "min": 338.8,
+            "max": 338.8,
+            "runs": [
+              338.8
+            ]
+          },
+          "fd_count": {
+            "median": 160,
+            "min": 160,
+            "max": 160,
+            "runs": [
+              160
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 0.33,
+            "min": 0.33,
+            "max": 0.33,
+            "runs": [
+              0.33
+            ]
+          },
+          "process_count": {
+            "median": 2,
+            "min": 2,
+            "max": 2,
+            "runs": [
+              2
+            ]
+          },
+          "startup_load_cpu_percent": {
+            "median": 46.12,
+            "min": 46.12,
+            "max": 46.12,
+            "runs": [
+              46.12
+            ]
+          },
+          "scroll_cpu_percent": {
+            "median": 48.53,
+            "min": 48.53,
+            "max": 48.53,
+            "runs": [
+              48.53
+            ]
+          }
+        },
+        {
+          "tabs": 5,
+          "rss_mib": {
+            "median": 1082.4,
+            "min": 1082.4,
+            "max": 1082.4,
+            "runs": [
+              1082.4
+            ]
+          },
+          "pss_mib": {
+            "median": 594.8,
+            "min": 594.8,
+            "max": 594.8,
+            "runs": [
+              594.8
+            ]
+          },
+          "fd_count": {
+            "median": 412,
+            "min": 412,
+            "max": 412,
+            "runs": [
+              412
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+            "runs": [
+              0.0
+            ]
+          },
+          "process_count": {
+            "median": 6,
+            "min": 6,
+            "max": 6,
+            "runs": [
+              6
+            ]
+          },
+          "startup_load_cpu_percent": {
+            "median": 60.72,
+            "min": 60.72,
+            "max": 60.72,
+            "runs": [
+              60.72
+            ]
+          },
+          "scroll_cpu_percent": {
+            "median": 57.5,
+            "min": 57.5,
+            "max": 57.5,
+            "runs": [
+              57.5
+            ]
+          }
+        },
+        {
+          "tabs": 20,
+          "rss_mib": {
+            "median": 3439.4,
+            "min": 3439.4,
+            "max": 3439.4,
+            "runs": [
+              3439.4
+            ]
+          },
+          "pss_mib": {
+            "median": 1503.9,
+            "min": 1503.9,
+            "max": 1503.9,
+            "runs": [
+              1503.9
+            ]
+          },
+          "fd_count": {
+            "median": 1357,
+            "min": 1357,
+            "max": 1357,
+            "runs": [
+              1357
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 0.33,
+            "min": 0.33,
+            "max": 0.33,
+            "runs": [
+              0.33
+            ]
+          },
+          "process_count": {
+            "median": 21,
+            "min": 21,
+            "max": 21,
+            "runs": [
+              21
+            ]
+          },
+          "startup_load_cpu_percent": {
+            "median": 131.38,
+            "min": 131.38,
+            "max": 131.38,
+            "runs": [
+              131.38
+            ]
+          },
+          "scroll_cpu_percent": {
+            "median": 50.54,
+            "min": 50.54,
+            "max": 50.54,
+            "runs": [
+              50.54
+            ]
+          }
+        },
+        {
+          "tabs": 50,
+          "rss_mib": {
+            "median": 8139.5,
+            "min": 8139.5,
+            "max": 8139.5,
+            "runs": [
+              8139.5
+            ]
+          },
+          "pss_mib": {
+            "median": 3290.8,
+            "min": 3290.8,
+            "max": 3290.8,
+            "runs": [
+              3290.8
+            ]
+          },
+          "fd_count": {
+            "median": 3269,
+            "min": 3269,
+            "max": 3269,
+            "runs": [
+              3269
+            ]
+          },
+          "idle_cpu_percent": {
+            "median": 15.38,
+            "min": 15.38,
+            "max": 15.38,
+            "runs": [
+              15.38
+            ]
+          },
+          "process_count": {
+            "median": 51,
+            "min": 51,
+            "max": 51,
+            "runs": [
+              51
+            ]
+          },
+          "startup_load_cpu_percent": {
+            "median": 242.41,
+            "min": 242.41,
+            "max": 242.41,
+            "runs": [
+              242.41
+            ]
+          },
+          "scroll_cpu_percent": {
+            "median": 52.25,
+            "min": 52.25,
+            "max": 52.25,
+            "runs": [
+              52.25
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

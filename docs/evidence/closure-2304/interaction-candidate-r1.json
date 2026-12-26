@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "fixture": "fixtures/browser-test.html over loopback HTTP",
+  "method": "externally timed Ctrl+R keypress to the controlled fixture double-requestAnimationFrame beacon; includes key delivery, reload and rendering, not just input dispatch",
+  "display": ":99",
+  "rust_binary": "/home/ubuntu/repos/Zen/target/release/zen",
+  "upstream_binary": "/tmp/zen-upstream-browser/zen/zen",
+  "runs": [
+    {
+      "kind": "rust",
+      "tabs": 1,
+      "reload_input_to_render_beacon_ms": 54.5
+    },
+    {
+      "kind": "rust",
+      "tabs": 5,
+      "reload_input_to_render_beacon_ms": 66.2
+    },
+    {
+      "kind": "rust",
+      "tabs": 20,
+      "reload_input_to_render_beacon_ms": 40.1
+    },
+    {
+      "kind": "rust",
+      "tabs": 50,
+      "reload_input_to_render_beacon_ms": 54.2
+    }
+  ]
+}

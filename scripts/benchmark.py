@@ -22,8 +22,8 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures"
-RUST_BIN = ROOT / "target" / "release" / "zen"
-UPSTREAM_BIN = Path("/tmp/zen-upstream-browser/zen/zen")
+RUST_BIN = Path(os.environ.get("ZEN_RUST_BIN", ROOT / "target" / "release" / "zen"))
+UPSTREAM_BIN = Path(os.environ.get("ZEN_UPSTREAM_BIN", "/tmp/zen-upstream-browser/zen/zen"))
 
 
 def serve_fixtures():
@@ -202,11 +202,11 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
             center_x = int(values.get("X", "100")) + int(values.get("WIDTH", "800")) // 2
             center_y = int(values.get("Y", "100")) + int(values.get("HEIGHT", "600")) // 2
             subprocess.run(["xdotool", "mousemove", str(center_x), str(center_y)], stderr=subprocess.DEVNULL)
-            _, scroll_cpu_before, _ = tree_stats(proc)
+            _, scroll_cpu_before, _, _, _ = tree_stats(proc)
             scroll_start = time.perf_counter()
             subprocess.run(["xdotool", "click", "--repeat", "20", "--delay", "75", "5"], stderr=subprocess.DEVNULL)
             subprocess.run(["xdotool", "click", "--repeat", "20", "--delay", "75", "4"], stderr=subprocess.DEVNULL)
-            _, scroll_cpu_after, _ = tree_stats(proc)
+            _, scroll_cpu_after, _, _, _ = tree_stats(proc)
             scroll_elapsed = max(time.perf_counter() - scroll_start, 0.001)
             scroll_cpu_percent = 100 * (scroll_cpu_after - scroll_cpu_before) / scroll_elapsed
         except (ValueError, OSError):
@@ -327,7 +327,7 @@ def main():
         "fixture": "fixtures/browser-test.html over local loopback HTTP",
         "sizes": {
             "rust_binary_mib": round(RUST_BIN.stat().st_size / 1024 / 1024, 1) if RUST_BIN.exists() else None,
-            "upstream_install_mib": round(sum(path.stat().st_size for path in UPSTREAM_BIN.parent.rglob("*") if path.is_file()) / 1024 / 1024, 1) if UPSTREAM_BIN.exists() else None,
+            "upstream_install_mib": round(sum(path.stat().st_size for path in UPSTREAM_BIN.resolve().parent.rglob("*") if path.is_file()) / 1024 / 1024, 1) if UPSTREAM_BIN.exists() else None,
         },
         "raw": data,
         "summary": summarize(data),
