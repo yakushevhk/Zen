@@ -118,6 +118,10 @@ mod tests {
                         "text/html; charset=utf-8",
                         "<!doctype html><title>file link fixture</title><a href='file:///etc/passwd'>read local file</a>filelink".into(),
                     ),
+                    "/ws-probe.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>ws probe</title><script>var q=new URLSearchParams(location.search);var port=q.get('port');var host=q.get('host');window.wsprobe={loop:'pending',remote:'pending'};try{var a=new WebSocket('ws://127.0.0.1:'+port+'/');a.onopen=function(){window.wsprobe.loop='open'};a.onerror=function(){window.wsprobe.loop='error'}}catch(e){window.wsprobe.loop='throw'}try{var b=new WebSocket('ws://'+host+':'+port+'/');b.onopen=function(){window.wsprobe.remote='open'};b.onerror=function(){window.wsprobe.remote='error'}}catch(e){window.wsprobe.remote='throw'}</script>wsprobe".into(),
+                    ),
                     "/external-probe.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>external probe</title><script>window.probe={img:'pending',fetch:'pending',ws:'pending'};var i=new Image();i.onload=function(){window.probe.img='loaded'};i.onerror=function(){window.probe.img='error'};i.src='http://example.com/pixel.png';fetch('http://example.com/').then(function(){window.probe.fetch='ok'}).catch(function(){window.probe.fetch='error'});try{var w=new WebSocket('ws://example.com/');w.onopen=function(){window.probe.ws='open'};w.onerror=function(){window.probe.ws='error'}}catch(e){window.probe.ws='throw'}</script>probe".into(),
@@ -222,6 +226,28 @@ mod tests {
                 return result.expect("JavaScript evaluation failed");
             }
             assert!(Instant::now() < deadline, "timed out evaluating {script}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Like `evaluate` but returns None instead of panicking when evaluation
+    /// fails — needed before the document/script environment exists.
+    fn try_evaluate(engine: &mut EngineRuntime, tab: TabId, script: &str) -> Option<JSValue> {
+        let (sender, receiver) = channel();
+        if !engine.evaluate(tab, script.to_string(), move |result| {
+            let _ = sender.send(result);
+        }) {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            engine.spin();
+            if let Ok(result) = receiver.try_recv() {
+                return result.ok();
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1579,6 +1605,164 @@ mod tests {
         assert!(
             redirect_blocked,
             "redirect to a remote target was not blocked"
+        );
+
+        engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Minimal WebSocket handshake server: accepts TCP connections, records the
+    /// peer address class, completes the RFC6455 opening handshake for loopback
+    /// peers so a loopback WebSocket can genuinely open, and never leaves the
+    /// machine (bound to this host only; the non-loopback target is the
+    /// machine's own primary address).
+    fn ws_probe_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<std::net::IpAddr>>>) {
+        use std::io::{Read as _, Write as _};
+        use std::sync::{Arc, Mutex};
+        let listener = TcpListener::bind("0.0.0.0:0").expect("bind ws probe");
+        let port = listener.local_addr().expect("ws probe addr").port();
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let hits_thread = Arc::clone(&hits);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let peer = stream
+                    .peer_addr()
+                    .map(|addr| addr.ip())
+                    .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+                hits_thread.lock().expect("hits lock").push(peer);
+                thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let Ok(len) = stream.read(&mut buf) else {
+                        return;
+                    };
+                    let request = String::from_utf8_lossy(&buf[..len]).to_string();
+                    let key = request
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .starts_with("sec-websocket-key:")
+                                .then(|| line.split(':').nth(1).unwrap_or("").trim().to_string())
+                        })
+                        .unwrap_or_default();
+                    if key.is_empty() {
+                        return;
+                    }
+                    use base64::Engine as _;
+                    use sha1::Digest as _;
+                    let mut hasher = sha1::Sha1::new();
+                    hasher.update(key.as_bytes());
+                    hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                    let accept =
+                        base64::engine::general_purpose::STANDARD.encode(hasher.finalize());
+                    let response = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    // Hold the connection open so the client WebSocket stays open.
+                    thread::sleep(Duration::from_secs(8));
+                });
+            }
+        });
+        (port, hits)
+    }
+
+    /// The machine's own primary IPv4 address: non-loopback, but still this
+    /// machine, so a misbehaving network gate connects back into the local
+    /// probe server instead of touching anything external.
+    fn primary_ipv4() -> Option<std::net::Ipv4Addr> {
+        let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        // TEST-NET-1: routing table lookup only, no packet is ever sent.
+        sock.connect("192.0.2.1:80").ok()?;
+        match sock.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(v4) if !v4.is_loopback() => Some(v4),
+            _ => None,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_remote_websocket_is_denied_but_loopback_works() {
+        let Some(primary) = primary_ipv4() else {
+            eprintln!("no non-loopback primary IPv4 address; test cannot run hermetically");
+            panic!("UNVERIFIED: no non-loopback primary IPv4 on this host");
+        };
+        let (port, hits) = ws_probe_server();
+        let base = fixture_server().trim_end_matches('/').to_string();
+        let url = format!("{base}/ws-probe.html?port={port}&host={primary}");
+        let root = std::env::temp_dir().join(format!("zen-ws-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        let shared = engine.shared();
+        let mut collected = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut settled = false;
+        while Instant::now() < deadline && !settled {
+            engine.spin();
+            collected.extend(shared.drain_events());
+            if let Some(JSValue::String(value)) = try_evaluate(
+                &mut engine,
+                tab,
+                "window.wsprobe ? window.wsprobe.loop + '/' + window.wsprobe.remote : 'none'",
+            ) {
+                let mut parts = value.split('/');
+                let loop_state = parts.next().unwrap_or("pending");
+                let remote_state = parts.next().unwrap_or("pending");
+                settled = loop_state != "pending" && remote_state != "pending";
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(settled, "ws probe never settled");
+        eprintln!(
+            "ws probe evidence: loop={:?} remote={:?} hits={:?} blocked_events={:?}",
+            try_evaluate(&mut engine, tab, "window.wsprobe.loop"),
+            try_evaluate(&mut engine, tab, "window.wsprobe.remote"),
+            hits.lock().expect("hits lock"),
+            collected
+                .iter()
+                .filter(|event| matches!(event, EngineEvent::ResourceBlocked { .. }))
+                .collect::<Vec<_>>()
+        );
+
+        // Loopback WebSocket must remain functional: genuinely opened.
+        let loop_state = evaluate(&mut engine, tab, "window.wsprobe.loop");
+        assert!(
+            matches!(&loop_state, JSValue::String(s) if s == "open"),
+            "loopback WebSocket must open, got {loop_state:?}"
+        );
+        assert!(
+            hits.lock()
+                .expect("hits lock")
+                .iter()
+                .any(|peer| peer.is_loopback()),
+            "loopback handshake never reached the probe server"
+        );
+
+        // Non-loopback WebSocket must never connect: no handshake from the
+        // machine's primary address, and the remote gate must report the block.
+        assert!(
+            !hits
+                .lock()
+                .expect("hits lock")
+                .iter()
+                .any(|peer| !peer.is_loopback()),
+            "non-loopback WebSocket handshake reached the probe server: remote WS gate is open"
+        );
+        let remote_blocked = collected.iter().any(|event| {
+            matches!(event, EngineEvent::ResourceBlocked { url, .. } if url.contains(&primary.to_string()))
+        });
+        let remote_state = evaluate(&mut engine, tab, "window.wsprobe.remote");
+        assert!(
+            remote_blocked,
+            "no ResourceBlocked event for the non-loopback ws URL (events: {collected:?}); remote state {remote_state:?}"
+        );
+        assert!(
+            matches!(&remote_state, JSValue::String(s) if s == "error"),
+            "non-loopback WebSocket must fail, got {remote_state:?}"
         );
 
         engine.close_tab(tab);

@@ -8,6 +8,7 @@ for test in \
   servo_public_wpt_dom_subset \
   servo_remote_gate_blocks_navigation_and_redirect_but_not_subresources \
   servo_invalid_tls_loopback_is_rejected \
+  servo_remote_websocket_is_denied_but_loopback_works \
   servo_beforeunload_stay_and_leave_gate_navigation \
   servo_fullscreen_events_reach_embedder \
   servo_theme_reaches_existing_and_new_tabs_and_zoom_applies \
