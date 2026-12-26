@@ -49,8 +49,8 @@ sleep 2
 # Move focus out of the address input before browser-chrome shortcuts.
 xdotool mousemove $((X+640)) $((Y+450)) click 1
 sleep 0.3
-# Command palette and theme switching.
-xdotool key ctrl+shift+p
+# Command palette and pin toggle.
+xdotool key ctrl+shift+a
 sleep 1
 xdotool key Escape
 sleep 0.4

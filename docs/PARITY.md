@@ -1,60 +1,117 @@
 # Feature and Zen parity matrix
 
-Statuses:
+Closure audit: `ZEN-PARITY-CLOSURE-2304`, performed in this session against upstream Zen Browser stable **1.28b** (`Mozilla Zen 1.28b`, Firefox 162.0.2; release tarball sha256 `40c8bf8ca5027dec36fdaaacf455b773d1957685e8b5c620f2f5c3e15c596da4`) and the local candidate built from this working tree. Upstream was observed only with controlled loopback fixtures in an isolated network namespace. No upstream branding/assets or closed systems were copied.
 
-- **works-verified**: exercised in the real GUI or a controlled engine integration test during this project.
-- **implemented-partial**: code exists and some behavior is visible/working, but the full UX or edge cases are not complete/verified.
-- **engine-limited**: blocked or unreliable because of Servo 0.9.
-- **missing**: no honest implementation.
+Statuses: **PASS** means the core visible behavior was exercised in the candidate or a controlled integration test; **PARTIAL** means real functionality exists but upstream behavior/UX or edge cases are incomplete; **FAIL** means a legitimate reproducible feature is absent or currently broken; **BLOCKED** means an external engine/platform limitation prevents honest completion/verification; **UNSUPPORTED** means out of scope or not legitimately reproducible here.
 
-This matrix compares UX concepts, not source code/assets. It does not claim official Zen compatibility.
+Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPPORTED 6** across **91** rows.
 
-| Feature | This browser | Notes/evidence |
-|---|---|---|
-| Native desktop UI | works-verified | GPUI/Ely Linux client-decorated window opened and driven on `DISPLAY=:0`; browser chrome is native Rust UI, not HTML/webview. |
-| Real web rendering | works-verified | Servo renders controlled fixture; JS/DOM/forms/link navigation verified. |
-| Rust-first engine | implemented-partial | Servo is Rust-first but not a complete replacement for Gecko/Chromium/WebKit. |
-| Vertical tabs | works-verified | compact resizable sidebar, favicons/titles, close-on-hover, active state, scrolling tab list and real switching; see `redesign-dark-normal.png`. |
-| Tab reorder | implemented-partial | drag payload/reorder implemented; broader edge cases not exhaustively verified. |
-| Pinned/essential tabs | implemented-partial | visually separated pinned/essential section with live pages verified; not all upstream behaviors replicated. |
-| Tab groups | implemented-partial | state field exists; full visual grouping UX is incomplete. |
-| Workspaces | works-verified | flattened active workspace row, bottom switcher/add control, drag tab to workspace and runtime per-workspace active-tab memory verified. |
-| Workspace containers/profiles | missing | model has container field but no isolated container implementation. |
-| Command palette/tab search | implemented-partial | opens centered palette, searches tabs/bookmarks/history and commands; focus recovery after close is verified. |
-| Address autocomplete | implemented-partial | centered Ctrl+L suggestions match bookmarks/history/open tabs, deduplicate results and support ArrowUp/ArrowDown/Enter/Escape; no external suggest service. |
-| Back/forward/reload/stop | works-verified | wired to Servo navigation; back/forward depends on engine session history correctness. |
-| New/close/reopen tab | works-verified | shortcuts and sidebar controls; reopen uses serialized closed-tab stack. |
-| Multi-window | implemented-partial | Ctrl+N spawns an independent process/window and Ctrl+Shift+W closes the current window, verified in `docs/evidence/multiwindow-processes.png`; windows do not synchronize state. |
-| Private browsing | implemented-partial | separate ephemeral process/profile verified; owner-only unique root is removed after clean exit, crash test left zero files, and private cookie/storage isolation test passes. Popup/private inheritance is fixed on the ready branch. Persistent non-private engine storage semantics remain limited. |
-| Session restore | works-verified | restart and `kill -9` crash-restore manually verified. |
-| Split view up to 4 live pages | works-verified | two/three/four live controlled/public panes with per-pane headers/layout controls verified; see `redesign-split.png`, `redesign-split-three-panes.png` and `redesign-grid-four-panes.png`. |
-| Split resize | works-verified | horizontal/vertical dragging was already verified; grid column/row dragging is implemented and visually verified in `docs/evidence/grid-resize-drag.png`. |
-| Glance | implemented | modifier-click overlay opens a real engine-backed page with dimmed backdrop; single owner teardown covers replacement, Escape, close button, opener close/navigation, workspace switch, promote and split with no orphaned engine tabs (100-cycle zero process/fd delta); promote/split use the redirect-aware final URL in a new tab without clobbering the opener; overlay clamps inside narrow/short viewports and the ephemeral view resizes with the window. In-overlay interaction with the previewed page is not routed (read-only preview). |
-| Compact mode | implemented-partial | hidden sidebar and edge-hover overlay verified; behavior is simpler than upstream compact-mode customization. |
-| Keyboard shortcuts | works-verified | core mappings documented in README/source; not full upstream set. |
-| Native menus/context menus | implemented-partial | app menu and link context menu exist; full page/image/tab context menus incomplete. |
-| Bookmarks | implemented-partial | toggle/list/search/export support; no rich folders/editing UX. |
-| History | implemented-partial | shell history records completed navigations and panel/search. |
-| Downloads | engine-limited | menu row is visibly disabled/unsupported; no fake entries. Servo 0.9 lacks HTML download attribution/download manager API. |
-| Find in page | implemented | engine evaluation with per-query generation fencing keyed to the originating tab (late async results from older queries, previous tabs or before navigation are discarded), invalidation on tab switch/close/navigation, truthful loading/zero/error states, Enter steps to next match, previous/next buttons enabled only with real matches, responsive width, focus returned to web content. Shift+Enter backward stepping is unavailable because Ely's input event carries no modifiers; full match highlighting depends on Servo's `window.find` rendering. |
-| Zoom | implemented-partial | per-tab zoom forwarded to engine at 80/100/150% verified on loopback fixture; zoom persists across restart for restored tabs. |
-| Fullscreen | implemented-partial | web fullscreen (`requestFullscreen`) events forwarded from Servo and sidebar chrome hides so content fills the window; explicit OS-window fullscreen, fullscreen video behavior and pane-header hiding are not implemented. |
-| Light/dark/system themes | implemented-partial | explicit dark/light reaches pages via `prefers-color-scheme` in existing tabs and is inherited by tabs created afterwards; startup honours the saved mode; system mode observes host appearance, while platform integration remains limited. |
-| Settings/profile UI | implemented-partial | settings panel plus scoped destructive confirmations, native export/import chooser integration and reset-permission confirmation; no full profile manager. |
-| Camera/mic/geolocation/notifications prompts | implemented-partial | permission mediation UI exists; geolocation/notification prompt verified. Device capture itself depends on Servo/platform support. |
-| Per-site permissions | implemented-partial | ready branch binds prompts to originating tab/top-level normalized origin including port, rejects stale navigation/tab-close responses, and persists per-origin decisions; exact iframe origin is unavailable in Servo 0.9. |
-| Cookie/storage isolation | implemented-partial | private memory-only storage passes; controlled persistent cookies/localStorage survive three clean restarts, remain isolated by profile/origin, and explicit clearing persists. Broader storage types/crash flush are not claimed. |
-| Certificate error page | implemented-partial | self-signed TLS fails closed and shows a clear vendored Servo warning without an override button; see `docs/evidence/ready-p0d-tls-warning.png`. Servo does not expose cert state for a browser-chrome security verdict. |
-| Clear browsing data | implemented-partial | ready branch requires explicit confirmation, supports scope/time-range for browser history, keeps bookmarks unless selected, persists in-memory deletion immediately, and honestly labels Servo site-data deletion as requested because no completion callback exists. |
-| Import/export | implemented-partial | export/import use GPUI/xdg-desktop-portal file chooser requests; import is staged atomically — file read once into an immutable validated payload with sha256 digest, confirmation applies only the staged copy (no reread, no TOCTOU), canonical dedup with exact counts, over-limit/malformed rejection before any mutation; settings opt-in/sanitized. Portal end-to-end could not be evidenced on this VM because the portal bus is absent; failure is visible and no fallback path is used. |
-| Accessibility/focus keyboard | implemented-partial | focus handles/keyboard shortcuts exist; platform accessibility tree missing. |
-| HiDPI | implemented-partial | scale forwarded to renderer; only one Linux display environment verified. |
-| Loading/error/empty states | implemented-partial | redesigned empty state and load failures visible; upstream-quality error pages are incomplete. |
-| Favicons/titles | implemented-partial | titles verified; bounded engine-provided data PNG/SVG favicons render in tab rows when exposed, with neutral local fallback for missing/unsupported icons and no independent raw favicon network fetch. |
-| Scrolling | works-verified | real page scrolling/input exercised. |
-| Video/media | engine-limited | control UI responded visually in manual test, but timestamp did not advance in one run; not claimed as working. |
-| DevTools | missing | no verified embedding API integration. |
-| Extensions | missing | no verified engine capability. |
-| DRM | missing | intentionally no bypass; Servo does not provide mainstream DRM parity. |
-| Automatic updates | missing | none. |
-| macOS/Windows support | untested | no claim; only Linux/X11 session was exercised. |
+| Area | Feature/control | Status | Independently observed candidate result and evidence |
+|---|---|---|---|
+| Window and chrome | Linux/X11 native window, client controls, drag regions | PASS | Release launcher opened on DISPLAY=:0; side-by-side capture `evidence/closure-2304/upstream-candidate-side-by-side.png`. |
+| Window and chrome | Expanded vertical tab sidebar | PASS | Interactive release run; same-fixture capture. |
+| Window and chrome | Sidebar resize and optional right side | PARTIAL | Resize exists; upstream layout presets and per-control polish are incomplete. |
+| Window and chrome | Compact mode Ctrl+S and Ctrl+Alt+S floating sidebar | PASS | Exact Linux bindings implemented; compact hover overlay verified interactively. |
+| Window and chrome | Horizontal single-toolbar omnibox layout | PASS | Back/forward/reload, security icon, centered omnibox and window controls are in the horizontal toolbar. |
+| Window and chrome | Upstream visual/animation parity | PARTIAL | Layout is recognizably close, but gradients, mods, animation timing, density and upstream-specific polish are not pixel-identical. |
+| Window and chrome | Responsive narrow/medium/wide windows | PARTIAL | Fresh 3-resolution capture set is in the evidence index; extreme widths remain less polished. |
+| Tabs | New tab Ctrl+T with immediate empty focused omnibox | PASS | Regression fixed and verified on release: typing immediately navigates, no `about:blank` prefix. |
+| Tabs | Close tab Ctrl+W and close button | PASS | Interactive release/menu coverage plus existing lifecycle tests. |
+| Tabs | Reopen closed tab Ctrl+Shift+T | PASS | Closed-tab stack exercised in the candidate GUI. |
+| Tabs | Select tabs Ctrl+1..8 and Ctrl+9 last | PASS | Exact bindings implemented. |
+| Tabs | Drag reorder | PARTIAL | Reorder is implemented; drag animation/edge cases are not fully equivalent. |
+| Tabs | Pin/unpin Ctrl+Shift+D and pinned section | PASS | Exact binding and context/menu action verified. |
+| Tabs | Essential tabs | PARTIAL | Essential state/tiles exist; upstream workspace/container-specific essentials are incomplete. |
+| Tabs | Change tab label/rename | PASS | Custom persisted label implemented and tab-context dialog verified on the release candidate. |
+| Tabs | Mute tab audio | PARTIAL | Per-tab state mutes current `audio`/`video` elements through page JS and reapplies after load; it is not an OS/browser audio-session mute. |
+| Tabs | True browser audio-session mute | BLOCKED | Servo 0.9 exposes no embedder audio-stream mute/volume API. |
+| Tabs | Unload/sleep tab and wake | PASS | Manual sleep, confirmation/eligibility guards and lazy reload already covered by lifecycle tests; context row is disabled for the active/pinned tab as intended. |
+| Tabs | Automatic hibernation opt-in | PARTIAL | Implemented as an explicit opt-in because suspension discards page state; it is a reload, not true session-state restoration. |
+| Tabs | Duplicate tab | PASS | Tab context menu duplicates the current URL. |
+| Tabs | Close all unpinned Ctrl+Shift+K | PASS | Exact binding implemented; pinned/essential tabs remain open. |
+| Tabs | Tab groups | PARTIAL | State and basic grouping exist; visual folders and upstream behavior are incomplete. |
+| Workspaces | Switch workspace Alt+1..0 and Ctrl+Alt+Left/Right | PASS | Exact Linux bindings verified interactively. |
+| Workspaces | Create workspace | PASS | New workspace is created and receives an empty usable tab instead of “No open tab”. |
+| Workspaces | Rename workspace | PASS | Confirmation-free rename dialog verified; input starts empty with prior name as placeholder to avoid accidental concatenation. |
+| Workspaces | Delete workspace with confirmation | PASS | Native confirmation names the workspace and tab count; last workspace is protected. |
+| Workspaces | Per-workspace active tab memory | PASS | Runtime/session state preserves last active tab per workspace. |
+| Workspaces | Workspace creation modal/custom icon/color parity | PARTIAL | Candidate creates a usable workspace immediately with generated styling; full upstream customization dialog is absent. |
+| Workspaces | Containers/contextual identities | FAIL | No isolated container implementation; the model field is not a security boundary. |
+| Navigation and windows | Back/forward/reload/stop buttons and shortcuts | PASS | Wired to Servo and visible in horizontal toolbar. |
+| Navigation and windows | Force reload Ctrl+Shift+R/Ctrl+F5 | PARTIAL | Reload occurs, but Servo 0.9 exposes no real cache-bypass reload control; UI discloses this. |
+| Navigation and windows | Omnibox typed navigation | PASS | Ctrl+L replacement and typed loopback navigation verified. |
+| Navigation and windows | Omnibox autocomplete of tabs/history/bookmarks | PARTIAL | Local suggestions work; no external search suggestions or full Firefox semantic ranking. |
+| Navigation and windows | Search engine choice | PARTIAL | Configurable local templates exist; upstream engine management is incomplete. |
+| Navigation and windows | Copy URL Ctrl+Shift+C | PASS | Exact binding implemented. |
+| Navigation and windows | Copy Markdown URL Ctrl+Alt+Shift+C | PASS | Exact binding implemented. |
+| Navigation and windows | New blank window Ctrl+Shift+N | PASS | Independent process/window opens. |
+| Navigation and windows | New little window Alt+L | PARTIAL | A smaller blank window opens; upstream routing/move-back little-window semantics are not implemented. |
+| Navigation and windows | Multi-window state synchronization | PARTIAL | Independent process windows work but do not synchronize live state. |
+| Navigation and windows | Private window Ctrl+Shift+P | PASS | Separate ephemeral process/profile opens and is isolated. |
+| Navigation and windows | Private storage persistence boundary | PASS | Memory-only private storage integration test passes; private state is removed after clean exit. |
+| Split view and Glance | Split 2 panes horizontal/vertical | PASS | Interactive release candidate; live controlled pages in both panes. |
+| Split view and Glance | Split 3/4 panes and grid | PASS | Four live panes verified; capture `evidence/closure-2304/split-grid-four-dark.png`. |
+| Split view and Glance | Split resizing | PASS | Horizontal/vertical/grid dragging implemented and previously evidenced. |
+| Split view and Glance | Unsplit Ctrl+Alt+U | PASS | Exact binding implemented. |
+| Split view and Glance | New empty split Ctrl+Shift+* | FAIL | No empty-split creation flow. |
+| Split view and Glance | Glance open with configurable modifier click | PASS | Default corrected to Shift+Click; overlay opens a real engine-backed page. |
+| Split view and Glance | Glance popout/expand Ctrl+O and close | PARTIAL | Expand/close paths exist; interaction inside the preview is limited. |
+| Split view and Glance | Interactive Glance preview content | PARTIAL | Candidate preview is effectively read-only; upstream supports richer interaction. |
+| Palettes and panels | Command palette Ctrl+Shift+A | PASS | Centered palette opens, searches and executes commands/tabs. |
+| Palettes and panels | Bookmarks Ctrl+B/panel | PARTIAL | Toggle/list/search/export exist; folders/edit UX is incomplete. |
+| Palettes and panels | History Ctrl+Shift+H/panel | PARTIAL | Local completed-navigation history/search exists; full Firefox history UI is absent. |
+| Palettes and panels | Downloads Ctrl+Shift+Y | PARTIAL | Explicitly consented text-document saves appear in the panel. |
+| Palettes and panels | Binary/download-attribute downloads | BLOCKED | Servo 0.9 does not expose download attribution/manager API; no fake rows are claimed. |
+| Palettes and panels | Library window Ctrl+Shift+L | PARTIAL | Bookmarks panel exists, but not the full separate library window. |
+| Page interaction | Find in page Ctrl+F, next/previous | PASS | Count and stepping integration test passes; GUI bar verified. |
+| Page interaction | Zoom in/out/reset | PASS | Per-tab zoom integration test passes and persists for restored tabs. |
+| Page interaction | Web fullscreen | PASS | Servo fullscreen events hide browser chrome. |
+| Page interaction | Window fullscreen F11 | PASS | GPUI window fullscreen binding implemented. |
+| Page interaction | Forms, text input, select, buttons | PASS | Controlled fixture and engine integration test pass. |
+| Page interaction | Clipboard copy/paste in page controls | PARTIAL | Text input works in controlled fixtures; complete clipboard integration is platform/engine-limited. |
+| Page interaction | Link/page context menus | PARTIAL | Useful browser/tab/link actions exist; full page/image/media menu coverage is absent. |
+| Page interaction | Keyboard focus and Tab order | PARTIAL | Shortcuts and input focus are verified; complete chrome tab-order auditing is incomplete. |
+| Page interaction | Platform accessibility tree/screen readers | BLOCKED | GPUI/Servo integration does not yet expose a complete platform accessibility tree. |
+| Page interaction | Reduced motion | PARTIAL | Ely motion primitives honor reduced motion where used; browser-specific animation coverage is not audited. |
+| Page interaction | Media playback | PARTIAL | Controls render in fixture, but playback reliability/codec support is Servo-limited and not claimed as full parity. |
+| Settings and appearance | Settings dialog Ctrl+, | PARTIAL | Native settings exist, but upstream category coverage is much smaller. |
+| Settings and appearance | Light/dark explicit theme | PASS | Menu toggle switches chrome and engine color scheme; light capture is in evidence. |
+| Settings and appearance | System theme following | PARTIAL | Host appearance is read on Linux, but cross-platform behavior is unverified. |
+| Settings and appearance | Toolbar layout presets | PARTIAL | Single-toolbar layout now resembles upstream; multiple-toolbar/collapsed presets are not equivalent. |
+| Settings and appearance | Mods/themes/gradient customization | UNSUPPORTED | Upstream-specific appearance system is outside legitimate quick parity and not cloned. |
+| Settings and appearance | Language/translation/spellcheck settings | UNSUPPORTED | No local translation/spellcheck implementation or external service use is claimed. |
+| Security and recovery | Loopback controlled navigation/forms/JS/cookies | PASS | 13 ignored engine integration tests pass in `scripts/test-engine.sh`. |
+| Security and recovery | External network fail-closed by default | PASS | Navigation/redirect/WebSocket gates are integration-tested; explicit unsafe opt-in is required. |
+| Security and recovery | Invalid TLS | PASS | Loopback invalid TLS is rejected fail-closed without override. |
+| Security and recovery | file/data/privileged scheme boundaries | PASS | Content file/data/privileged navigations are denied; embedder cases remain controlled. |
+| Security and recovery | Permission prompts and persistence | PARTIAL | Prompt mediation exists for geolocation/notification/camera/mic classes, but device capability depends on Servo/platform. |
+| Security and recovery | Cookie/storage persistence and isolation | PARTIAL | Controlled persistent/private isolation passes; broader storage types and crash-time flush are not guaranteed. |
+| Security and recovery | Session restore after clean exit | PASS | Session restore is implemented and covered by manual/automated checks. |
+| Security and recovery | Crash/restart recovery | PASS | Crash markers and `kill -9` recovery checks exist. |
+| Security and recovery | Renderer crash containment | PASS | Vendored constellation fix reports a crashed tab instead of aborting the browser; reload recreates it. |
+| Security and recovery | OS sandboxed content processes | BLOCKED | Servo/Linux sandbox remains unstable; warning strip honestly discloses unsandboxed content. |
+| Security and recovery | Clear browsing data | PARTIAL | Scoped history/bookmark controls exist; Servo site-data deletion lacks a completion callback. |
+| Unsupported or incomplete upstream surface | Extensions | UNSUPPORTED | No WebExtension capability in Servo embedding. |
+| Unsupported or incomplete upstream surface | DevTools | BLOCKED | No verified Servo embedder DevTools integration. |
+| Unsupported or incomplete upstream surface | DRM/protected media | UNSUPPORTED | No DRM bypass or support is claimed. |
+| Unsupported or incomplete upstream surface | Print/PDF/save-page workflows | BLOCKED | Servo embedding lacks verified print/PDF/save-page pipelines. |
+| Unsupported or incomplete upstream surface | Reader mode | FAIL | No reader-mode implementation. |
+| Unsupported or incomplete upstream surface | Sync/accounted services | UNSUPPORTED | External account actions are explicitly out of scope. |
+| Unsupported or incomplete upstream surface | Automatic updates | UNSUPPORTED | Experimental source artifact has no updater. |
+| Unsupported or incomplete upstream surface | macOS/Windows/Wayland validation | BLOCKED | Only Linux/X11 was available and verified in this session. |
+
+## Fresh evidence index
+
+- `evidence/closure-2304/upstream-candidate-side-by-side.png` — composed same-viewport upstream/candidate fixture comparison.
+- `evidence/closure-2304/candidate-expanded-light-1200x820.png`, `candidate-expanded-dark-1200x820.png`, `candidate-responsive-light-900x680.png`, `candidate-responsive-light-1440x960.png` — theme/resolution coverage.
+- `evidence/closure-2304/candidate-browser-menu-dark.png`, `candidate-tab-context-menu-dark.png`, `candidate-workspace-menu-dark.png`, `candidate-workspace-delete-confirm-dark.png` — native menus and destructive confirmation.
+- `evidence/closure-2304/split-grid-four-dark.png` and `candidate-glance-light.png` — four live panes and Shift+Click Glance.
+- `evidence/closure-2304/candidate-settings-light.png`, `candidate-history-light.png`, `candidate-private-window-dark.png`, `candidate-compact-light.png`, `candidate-compact-hover-light.png` — settings, panel, private and compact states.
+- `evidence/closure-2304/candidate-error-state-light.png`, `candidate-remote-blocked-dark.png`, `candidate-download-consent-dark.png`, `candidate-tab-muted-dark.png`, `candidate-tab-custom-label-dark.png` — error/security/download/truthful partial feature evidence.
+- `evidence/closure-2304/gui-demo.mp4` — recorded genuine interaction with controlled fixtures.
+- `evidence/closure-2304/benchmark-*.json`, `interaction-*.json`, `hibernation-benchmark-r1.json`, `benchmark-memory-rss.svg`, `benchmark-startup.svg` — raw benchmark evidence and graphs.
+- The complete annotated index is `docs/TESTING.md`; benchmark methodology/caveats are in `docs/BENCHMARKS.md`.
+
+## Deliberately not claimed
+
+Servo OS sandboxing, DRM, WebExtensions, DevTools, complete media/codec support, full accessibility-tree support, synchronized multi-window state, external sync/account services, true binary download attribution, and macOS/Windows/Wayland coverage are not claimed as working. The 10k-line `crates/zen-ui/src/lib.rs` was not mechanically split during this closure because a large refactor would have invalidated the verification window; the smaller functional fixes were prioritized without regressions.

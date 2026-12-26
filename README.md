@@ -1,43 +1,57 @@
 # Zen Rust (experimental, unofficial)
 
-A native desktop browser written in Rust. Browser chrome is rendered with GPUI/Ely components; web pages are rendered by the Servo 0.9 engine through an embedding adapter. This is an independent experimental project inspired by the UX ideas of Zen Browser. It is **not** the official Zen Browser, does not use upstream Zen branding/assets, and does not claim feature or security parity with Firefox/Zen.
+A native Linux browser prototype written in Rust. Browser chrome uses GPUI/Ely; pages are rendered by Servo 0.9. The project is inspired by Zen Browser workflows, but it is **not** the official Zen Browser, uses no upstream branding/assets, and does not claim production or security parity with Zen/Firefox.
 
-## Current status
+![Upstream Zen and Zen Rust on the same controlled fixture](docs/evidence/closure-2304/upstream-candidate-side-by-side.png)
 
-The Linux/X11 build is runnable and has been manually exercised against controlled local fixtures and neutral public HTTPS pages. Real navigation, JavaScript, forms, cookies in-memory, multiple live engine tabs, horizontal/vertical/grid split view for up to four pages, drag resizing, workspaces, multi-process windows, private mode, session restore and a set of browser controls work. The current chrome uses a Zen-inspired native GPUI design with client window controls, a compact resizable vertical sidebar, dark/light themes, centered address suggestions, split-pane controls and edge-reveal compact mode; see [docs/DESIGN.md](docs/DESIGN.md). Important engine and product limitations are documented in [docs/PARITY.md](docs/PARITY.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/TESTING.md](docs/TESTING.md). Treat this as an experimental fixture-only preview, not a production browser: remote HTTP/HTTPS navigations, subresources, fetches and redirect hops are blocked by default while content is unsandboxed, but WebSocket connections are not yet intercepted (see [docs/SECURITY.md](docs/SECURITY.md)), so the network posture is not a complete sandbox.
+## Current closure status
 
-## Build (Linux)
+`ZEN-PARITY-CLOSURE-2304` compared the candidate with upstream Zen Browser stable 1.28b on controlled loopback fixtures. The complete honest control matrix is in [docs/PARITY.md](docs/PARITY.md): **44 PASS, 31 PARTIAL, 3 FAIL, 7 BLOCKED, 6 UNSUPPORTED across 91 rows** at the time this file was written.
 
-System packages used on the verified Debian/Ubuntu-like VM include a Rust 1.100 toolchain, clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite, and GStreamer development packages. Runtime text rendering uses the host fontconfig/system fonts; the verified VM uses the legally redistributable Noto core, CJK, UI and color-emoji packages (SIL Open Font License 1.1) rather than bundling font binaries. Servo's exact upstream requirements change; consult <https://book.servo.org/building.html> when bootstrapping another machine.
+Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with rename/delete confirmation, compact and floating sidebar modes, horizontal single-toolbar omnibox, command palette, local history/bookmarks/downloads panels, 2/3/4-pane split view, Shift+Click Glance, private windows, session/crash recovery, light/dark themes, zoom/find, permission mediation and explicit text-document saves.
+
+The browser remains experimental. Do not use it for credentials, payments, personal data or hostile content.
+
+## Verified environment
+
+- Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, x86_64, X11
+- `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0`
+- Servo 0.9 with the repository's documented narrow vendored patches
+- Candidate release binary size about 154 MiB; closure build sha256 `f02f90eb73d71c3d7f02ab5fc09cca2c1704fbbba4821215ec938eff7163363d`; package archive sha256 `a2be8d21dfa116d8b98bd646b4c3cd69138141fb9d5110d84386a350df8ad433`
+
+System packages used on the verified VM include clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite and GStreamer development packages. Consult <https://book.servo.org/building.html> when bootstrapping another machine.
+
+## Build and run
 
 ```sh
 cargo build -p zen-browser
 cargo run -p zen-browser -- http://127.0.0.1:8123/browser-test.html
 ```
 
-Release build:
+Controlled fixture server:
+
+```sh
+python3 -m http.server 8123 --bind 127.0.0.1 -d fixtures
+```
+
+Release build and run:
 
 ```sh
 cargo build --release -p zen-browser
-./target/release/zen https://example.com/
+./target/release/zen http://127.0.0.1:8123/browser-test.html
 ```
 
-Useful flags:
+Useful flags/environment:
 
 ```text
---private                 ephemeral private browser process/profile
---benchmark-tabs N URL    create N live tabs for controlled benchmarks
---content-process TOKEN   internal Servo child-process entry point
-```
-
-Environment controls:
-
-```text
-ZEN_BROWSER_PROFILE_ROOT=/path   profile root used by tests/benchmarks
-ZEN_DISABLE_MULTIPROCESS=1       debug-only single-process engine mode
-ZEN_ENABLE_SANDBOX=1             experimental Servo sandbox opt-in (currently unstable on Linux)
-ZEN_DISABLE_SANDBOX=1            force sandbox off
-RUST_LOG=debug                   verbose logs
+--private                    ephemeral private browser process/profile
+--blank                      open a blank window
+--little                     open a smaller blank window
+--benchmark-tabs N URL       create N live tabs for controlled benchmarks
+ZEN_BROWSER_PROFILE_ROOT     profile root used by tests/benchmarks
+ZEN_DISABLE_MULTIPROCESS=1   debug-only single-process engine mode
+ZEN_ENABLE_SANDBOX=1         experimental unstable Servo sandbox request
+ZEN_UNSAFE_ALLOW_REMOTE=1    deliberate remote-network opt-in (off by default)
 ```
 
 ## Verification
@@ -46,54 +60,42 @@ RUST_LOG=debug                   verbose logs
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-```
-
-GL/engine integration tests require a real display/GL stack and Servo can initialize global options only once per process, so each ignored integration test must be run in a separate test process:
-
-```sh
-DISPLAY=:0 cargo test -p zen-tests tests::servo_engine_loads_js_css_input_resize_and_multiple_tabs -- --ignored --exact
-DISPLAY=:0 cargo test -p zen-tests tests::servo_private_storage_is_isolated_from_persistent_profile -- --ignored --exact
-DISPLAY=:0 cargo test -p zen-tests tests::servo_public_wpt_dom_subset -- --ignored --exact
-```
-
-or simply:
-
-```sh
 scripts/test-engine.sh
 ```
 
-External benchmark harness:
+`cargo test --workspace` currently passes 89 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes all 13 ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
 
-```sh
-cargo build --release -p zen-browser
-python3 scripts/benchmark.py --runs 3 --output target/benchmark-results.json
-```
-
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for methodology and measured results.
-
-Package and smoke-test a Linux artifact:
+Package:
 
 ```sh
 scripts/package-linux.sh
 (cd target/artifacts && sha256sum -c zen-rust-linux-x86_64.tar.xz.sha256)
-mkdir /tmp/zen-install-smoke
-tar -C /tmp/zen-install-smoke -xJf target/artifacts/zen-rust-linux-x86_64.tar.xz
-/tmp/zen-install-smoke/zen-rust-linux-x86_64/zen https://example.com/
 ```
 
-The artifact is a Linux x86_64 executable built/tested on the local Debian/Ubuntu-like VM; it is not claimed to be a portable or production installer.
+The artifact is a Linux x86_64 executable built on the local VM, not a portable production installer.
+
+## Benchmarks
+
+Same-VM controlled-loopback measurements compare the initial baseline, this candidate and upstream Zen only under matched fixture conditions. Results, methodology and raw JSON are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). No performance winner is claimed from the closure data.
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Design tokens, component coverage and design-review loops](docs/DESIGN.md)
-- [Feature and Zen parity matrix](docs/PARITY.md)
+- [Feature/control parity matrix](docs/PARITY.md)
+- [Readiness summary](docs/READINESS.md)
 - [Security model and limitations](docs/SECURITY.md)
 - [Manual/automated test evidence](docs/TESTING.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Design notes](docs/DESIGN.md)
 - [Dependency license inventory](docs/DEPENDENCY-LICENSES.md)
 - [Changelog](CHANGELOG.md)
 
+## Security and known limitations
+
+Content processes are separate OS processes but are **not meaningfully sandboxed** on Linux; remote network access is therefore fail-closed by default and restricted to loopback/local fixtures unless explicitly unlocked for a test launch. Invalid TLS is rejected without an override. Text-document saving requires explicit consent, is path-restricted and never executes downloaded content.
+
+Not claimed as working: OS sandboxing, DRM, WebExtensions, Firefox DevTools, synchronized multi-window state, complete media/codec playback, full accessibility-tree integration, binary download attribution, upstream sync/account services, automatic updates, macOS, Windows or Wayland. See [docs/SECURITY.md](docs/SECURITY.md) before running anything beyond controlled fixtures.
+
 ## License
 
-Project code is MPL-2.0. Servo is MPL-2.0. The repository vendors `servo-script` for narrowly scoped embedder-control focus/blur and vector-favicon completion fixes, `servo-fonts` for a narrowly scoped Linux CJK punctuation fallback fix, and `servo-storage` for persistent normal client storage plus memory-only temporary client storage; the patches and provenance are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). GPUI, Ely components and all other dependencies retain their own licenses; see the inventory above. Upstream Zen Browser is Firefox-based MPL-2.0, but no closed upstream assets or proprietary identity are copied here.
+Project code is MPL-2.0. Servo is MPL-2.0. The repository vendors narrowly scoped Servo patches documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). GPUI, Ely components and other dependencies retain their own licenses; see [docs/DEPENDENCY-LICENSES.md](docs/DEPENDENCY-LICENSES.md).

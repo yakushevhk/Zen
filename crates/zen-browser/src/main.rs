@@ -20,6 +20,8 @@ fn main() -> Result<()> {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let private = args.iter().any(|arg| arg == "--private");
+    let blank = args.iter().any(|arg| arg == "--blank");
+    let little = args.iter().any(|arg| arg == "--little");
     let benchmark_tabs = args
         .iter()
         .position(|arg| arg == "--benchmark-tabs")
@@ -51,6 +53,12 @@ fn main() -> Result<()> {
         BrowserState::default()
     };
     let mut state = prepare_launch_state(state, initial_url, private);
+    if blank {
+        state.tabs.clear();
+        state.active_tab = None;
+        state.closed.clear();
+        state.split_groups.clear();
+    }
     let preload_tabs = benchmark_tabs > 0;
     if preload_tabs {
         let url = state
@@ -120,7 +128,7 @@ fn main() -> Result<()> {
                 }
             })
             .detach();
-            open_window(profile, state, private, preload_tabs, crashed, cx);
+            open_window(profile, state, private, preload_tabs, crashed, little, cx);
         });
     Ok(())
 }
@@ -158,9 +166,17 @@ fn open_window(
     private: bool,
     preload_tabs: bool,
     crashed: bool,
+    little: bool,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    let bounds = Bounds::centered(
+        None,
+        size(
+            px(if little { 720.0 } else { 1280.0 }),
+            px(if little { 560.0 } else { 820.0 }),
+        ),
+        cx,
+    );
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

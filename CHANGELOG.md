@@ -4,6 +4,7 @@
 
 ### Added
 
+- Zen parity closure: horizontal single-toolbar omnibox matching upstream's compact layout, exact Linux workspace/tab Zen shortcuts, private/blank/little window launch modes, configurable Shift/Ctrl/Alt Glance trigger, persisted custom tab labels, truthful partial media muting for page audio/video elements, explicit workspace delete confirmation, workspace rename flow, clamped native context menus, transient status messages and consented text-only downloads.
 - Security flag hardening: strict tri-state parsing for all security environment flags — only exactly `1` enables; `ZEN_UNSAFE_ALLOW_REMOTE=0`/empty/junk no longer enable remote access through the presence check (regression-tested) and invalid values surface in the chrome warning strip. A requested OS sandbox is never treated as attested: `sandbox_active` no longer participates in the network permission decision, remote always requires the explicit unsafe opt-in, and the warning strip discloses requested-vs-attested posture. Corrected a documentation error: the Servo 0.9 WebSocket handshake DOES pass through the resource interception hook — remote WebSocket connections are denied before connecting (hermetic regression: loopback WS opens, non-loopback WS is blocked with no handshake reaching the probe server).
 
 - Renderer-crash containment: killing a content process no longer aborts the whole browser (upstream constellation crash-page replacement recursion overflowed the constellation stack); the crash is surfaced in-tab with the exact exit status and reload rebuilds the webview in a fresh content process.
@@ -42,6 +43,9 @@
 
 ### Fixed
 
+- New tabs no longer concatenate typed URLs onto `about:blank`; blank editors stay empty and Ctrl+L replacement works in the horizontal omnibox.
+- Creating or selecting an empty workspace now creates a usable blank tab instead of leaving the browser in a “No open tab” state.
+- Toolbar drag regions no longer swallow menu/button clicks, context menus clamp inside the viewport, workspace rename input no longer appends typed text to the old name, and transient status text no longer covers the workspace footer indefinitely.
 - Manual tab sleep could never complete while automatic hibernation was off (the default): in-flight probe results were discarded every tick as opt-in-stale even for user-initiated sleeps, which are independent of the opt-in.
 - Tab-row control clicks activated the tab first: row activation runs on mouse-down while controls act on click, so by the time the Sleep or close control ran the tab had already become visible and every guard correctly refused; control presses now stop mouse-down propagation.
 - Servo surfman context destruction no longer panics.

@@ -72,9 +72,13 @@ pub struct Tab {
     pub workspace: WorkspaceId,
     pub url: String,
     pub title: String,
+    #[serde(default)]
+    pub custom_label: Option<String>,
     pub favicon: Option<Vec<u8>>,
     pub pinned: bool,
     pub essential: bool,
+    #[serde(default)]
+    pub muted: bool,
     pub group: Option<String>,
     pub private: bool,
     pub load: Option<LoadState>,
@@ -95,9 +99,11 @@ impl Tab {
                 url.clone()
             },
             url,
+            custom_label: None,
             favicon: None,
             pinned: false,
             essential: false,
+            muted: false,
             group: None,
             private,
             load: None,
@@ -107,7 +113,13 @@ impl Tab {
     }
 
     pub fn display_title(&self) -> &str {
-        if self.title.trim().is_empty() {
+        if let Some(label) = self
+            .custom_label
+            .as_deref()
+            .filter(|label| !label.trim().is_empty())
+        {
+            label
+        } else if self.title.trim().is_empty() {
             &self.url
         } else {
             &self.title
@@ -231,7 +243,7 @@ impl Default for BrowserSettings {
             theme: ThemeMode::Dark,
             compact: CompactMode::Off,
             sidebar_right: false,
-            glance_trigger: GlanceTrigger::AltClick,
+            glance_trigger: GlanceTrigger::ShiftClick,
             camera: PermissionDecision::Ask,
             microphone: PermissionDecision::Ask,
             geolocation: PermissionDecision::Ask,
@@ -452,6 +464,57 @@ impl BrowserState {
         self.active_workspace = id;
         self.active_tab = None;
         id
+    }
+
+    pub fn rename_workspace(&mut self, id: WorkspaceId, name: impl Into<String>) -> bool {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return false;
+        }
+        if let Some(workspace) = self
+            .workspaces
+            .iter_mut()
+            .find(|workspace| workspace.id == id)
+        {
+            workspace.name = name.trim().to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_workspace_close_tabs(&mut self, id: WorkspaceId) -> bool {
+        if self.workspaces.len() <= 1 || !self.workspaces.iter().any(|workspace| workspace.id == id)
+        {
+            return false;
+        }
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.workspace == id)
+            .map(|tab| tab.id)
+            .collect();
+        for tab in tabs {
+            self.close_tab(tab);
+        }
+        self.workspaces.retain(|workspace| workspace.id != id);
+        self.workspace_last_active
+            .retain(|workspace, _| *workspace != id);
+        if self.active_workspace == id {
+            if let Some(first) = self.workspaces.first() {
+                self.active_workspace = first.id;
+            }
+            if self
+                .active_tab()
+                .is_none_or(|tab| tab.workspace != self.active_workspace)
+            {
+                self.active_tab = self
+                    .workspace_tabs(self.active_workspace)
+                    .last()
+                    .map(|tab| tab.id);
+            }
+        }
+        true
     }
 
     pub fn move_tab_before(&mut self, id: TabId, target: TabId) -> bool {
@@ -1674,5 +1737,44 @@ mod tests {
             decoded.tab(tab).and_then(|item| item.load.clone()),
             Some(LoadState::Stopped)
         ));
+    }
+    #[test]
+    fn workspace_rename_trims_and_rejects_empty_names() {
+        let mut state = BrowserState::default();
+        let workspace = state.active_workspace;
+        assert!(state.rename_workspace(workspace, "  Research  "));
+        assert_eq!(state.workspaces[0].name, "Research");
+        assert!(!state.rename_workspace(workspace, "   "));
+    }
+
+    #[test]
+    fn workspace_delete_closes_contained_tabs_and_never_removes_last_workspace() {
+        let mut state = BrowserState::default();
+        let first = state.active_workspace;
+        assert!(!state.delete_workspace_close_tabs(first));
+        let second = state.add_workspace("Disposable", "#777777", "folder");
+        let tab = state.new_tab("https://disposable.test", false);
+        assert_eq!(state.tab(tab).unwrap().workspace, second);
+        assert!(state.delete_workspace_close_tabs(second));
+        assert!(state.tab(tab).is_none());
+        assert!(
+            state
+                .workspaces
+                .iter()
+                .all(|workspace| workspace.id != second)
+        );
+        assert_eq!(state.active_workspace, first);
+    }
+
+    #[test]
+    fn tab_custom_label_overrides_title_and_empty_label_falls_back() {
+        let mut state = BrowserState::default();
+        let tab = state.new_tab("https://label.test", false);
+        let item = state.tab_mut(tab).unwrap();
+        item.title = "Page title".into();
+        item.custom_label = Some("Research".into());
+        assert_eq!(state.tab(tab).unwrap().display_title(), "Research");
+        state.tab_mut(tab).unwrap().custom_label = Some(" ".into());
+        assert_eq!(state.tab(tab).unwrap().display_title(), "Page title");
     }
 }
