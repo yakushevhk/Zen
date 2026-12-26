@@ -12,6 +12,8 @@ for test in \
   servo_fullscreen_events_reach_embedder \
   servo_theme_reaches_existing_and_new_tabs_and_zoom_applies \
   servo_find_count_and_selection_stepping \
+  servo_file_protocol_is_denied_to_web_content_but_not_embedder \
+  servo_protocol_boundary_denies_content_data_and_privileged_schemes \
   servo_persistent_storage_survives_restarts_and_clears
 do
   cargo test -p zen-tests "tests::$test" -- --ignored --exact --nocapture

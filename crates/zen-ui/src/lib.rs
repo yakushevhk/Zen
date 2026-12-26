@@ -1356,6 +1356,12 @@ impl BrowserView {
                         EngineLoadStatus::Complete => LoadState::Complete,
                         EngineLoadStatus::Stopped => LoadState::Stopped,
                     });
+                    // Note: load events must NOT reset the Crashed lifecycle here:
+                    // Servo's automatic replacement crash pipeline itself loads a
+                    // crash page and would immediately erase the crashed state,
+                    // leaving nothing for the explicit reload-recovery to repair.
+                    // The Crashed lifecycle is left only through the explicit
+                    // close+recreate recovery path.
                     restore_finished = matches!(status, EngineLoadStatus::Complete)
                         && item.lifecycle == TabLifecycle::Restoring;
                     restore_stopped = matches!(status, EngineLoadStatus::Stopped)
@@ -1419,6 +1425,7 @@ impl BrowserView {
                 self.mark_state_dirty();
             }
             EngineEvent::Crashed { tab, reason } => {
+                log::warn!("tab {tab:?} crashed: {reason}");
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.load = Some(LoadState::Crashed(reason.clone()));
                     item.lifecycle = TabLifecycle::Crashed;
@@ -2166,6 +2173,61 @@ impl BrowserView {
             .unwrap_or(0) as isize;
         let next = (current + direction).rem_euclid(tabs.len() as isize) as usize;
         self.select_tab(tabs[next], cx);
+    }
+
+    /// Reloading a crashed tab must rebuild the webview at the stored URL: the
+    /// live pipeline after a crash is Servo's replacement crash page, and a
+    /// plain engine reload or re-navigation inside it is not guaranteed to
+    /// escape the crash pipeline. A fresh webview — the same mechanism sleeping
+    /// tabs already restore through — is the deterministic recovery path.
+    fn reload_active_engine_tab(&mut self) {
+        let Some(id) = self.state.active_tab else {
+            return;
+        };
+        let crashed = self.state.tab(id).is_some_and(|item| {
+            item.lifecycle == TabLifecycle::Crashed
+                || matches!(item.load, Some(LoadState::Crashed(_)))
+        });
+        if !crashed {
+            log::info!("reload: plain engine reload for live tab");
+            if let Some(engine) = &self.engine {
+                engine.reload(id);
+                self.wake_engine();
+            }
+            return;
+        }
+        log::info!("reload: rebuilding crashed tab webview");
+        let Some(url) = self.state.tab(id).map(|item| item.url.clone()) else {
+            return;
+        };
+        let (width, height) = self.content_size;
+        let zoom = self.state.tab(id).map_or(1.0, |tab| tab.zoom);
+        if let Some(engine) = &mut self.engine {
+            engine.close_tab(id);
+            match engine.create_tab(
+                id,
+                &url,
+                dpi::PhysicalSize::new(width.max(1), height.max(1)),
+                1.0,
+            ) {
+                Ok(()) => {
+                    if (zoom - 1.0).abs() > f32::EPSILON {
+                        engine.zoom(id, zoom);
+                    }
+                    if let Some(item) = self.state.tab_mut(id) {
+                        item.lifecycle = TabLifecycle::Loaded;
+                        item.load = Some(LoadState::Loading);
+                    }
+                    self.status = "Reloading crashed tab".into();
+                    self.mark_state_dirty();
+                }
+                Err(error) => {
+                    log::error!("recreating crashed engine tab failed: {error:#}");
+                    self.status = "Could not recreate the crashed tab".into();
+                }
+            }
+            self.wake_engine();
+        }
     }
 
     fn active_engine_call(&self, f: impl FnOnce(&EngineRuntime, TabId)) {
@@ -3829,9 +3891,7 @@ impl BrowserView {
                                                 engine.stop(id);
                                             });
                                         } else {
-                                            this.active_engine_call(|engine, id| {
-                                                engine.reload(id);
-                                            });
+                                            this.reload_active_engine_tab();
                                         }
                                         cx.notify();
                                     }),
@@ -5155,9 +5215,7 @@ impl BrowserView {
                     false,
                     cx,
                     |this, _, cx| {
-                        this.active_engine_call(|engine, id| {
-                            engine.reload(id);
-                        });
+                        this.reload_active_engine_tab();
                         cx.notify();
                     },
                 )
@@ -7627,9 +7685,7 @@ impl Render for BrowserView {
                 this.step_address_selection(1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| {
-                this.active_engine_call(|engine, id| {
-                    engine.reload(id);
-                });
+                this.reload_active_engine_tab();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Stop, _, cx| {

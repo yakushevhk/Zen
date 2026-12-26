@@ -47,44 +47,4 @@ A real upstream Servo 0.9 focus/blur bug closed `<select>` controls immediately.
 
 `vendor/servo-default-resources` is an exact copy of the published `servo-default-resources-0.9.0` crate with one narrow security change to `resources/badcert.html`: certificate failures render an explicit warning and do not offer a temporary certificate override in this experimental build. The crate remains MPL-2.0 and the `[patch.crates-io]` entry makes the provenance explicit.
 
-`vendor/gpui` is the locally patched GPUI copy required by Ely's exact-revision patch chain. In addition to the upstream/Ely platform patches it carries a narrow tooltip race correction: pressing a hovered control now cancels its still-pending tooltip instead of allowing the tooltip to appear after the press and remain over the control's menu. This is chrome behavior only; it does not alter web engine behavior.
-
-## Browser state and profiles
-
-`BrowserState` is serializable and independent of Servo. Profiles store `session.json`, optional exported data and an engine directory. A clean-shutdown marker distinguishes normal restart from crash recovery. `Profile::private()` uses a temporary per-process directory and deletes it on drop; a private browser process does not load the normal session.
-
-Persistent cookie/localStorage behavior is now covered by a multi-process integration regression: one write actor followed by three clean restart read actors preserves both values, separate profiles/origins remain isolated, and explicit site-data clearing survives another restart. This covers the controlled fixture path only; broader Servo storage types and crash-time flush guarantees are not claimed.
-
-## Windows and process model
-
-Servo 0.9 global options can be initialized only once per process. Consequently “new window” spawns another browser executable process. Windows are independent and do not synchronize browser state yet. This is an explicit architectural workaround, not shared multi-window state.
-
-Linux process isolation is enabled through Servo multiprocess mode. Sandbox mode exists behind `ZEN_ENABLE_SANDBOX=1` but observed child-process failures make it experimental and disabled by default.
-
-## Split view and glance
-
-A split group contains two to four real tab IDs, one layout and resize ratios. Horizontal/vertical groups have draggable dividers and persist adjusted ratios. Grid layout positions up to four live pages; cell weights drive row/column sizes and adjacent row/column divider drags adjust pairs while preserving their sum.
-
-Glance is implemented as an overlay backed by a real additional engine tab. The configured modifier click marks the next link navigation as a glance request (expiring after 1200 ms, so late navigations are not misattributed); the adapter denies the in-place navigation and opens the target in the overlay instead. A single owner teardown path covers replacement, close button, Escape, opener close or navigation, workspace switch, promote and split, so the ephemeral engine tab and its caches cannot be orphaned; URL changes inside the overlay are tracked so promote/split open the actual post-redirect page in a new tab without clobbering the opener, and the ephemeral view is resized when the window size changes.
-
-Find in page evaluates a small script in the active tab. Servo 0.9 has no `window.find`, so match stepping is implemented with a real TreeWalker/Range/Selection flow evaluated in the page: the selection object genuinely changes and the match is scrolled into view, while highlight painting depends on Servo's selection rendering. Results carry a per-query generation and the originating tab; the pump discards late responses whose generation or tab no longer matches, and tab activation/close/navigation invalidates state, with the open query re-run against the newly active tab. Because Ely input events do not carry modifiers, Shift+Enter backward stepping is unavailable; Enter steps forward and the previous/next buttons use the same mechanism.
-
-## Data management
-
-Bookmarks/history/settings/session are implemented in `zen-state`. Clear-data controls clear browser-shell data and call Servo's storage/cache clear APIs where exposed. Export is explicit and writes JSON/HTML only when requested. There is no automatic reader of other browsers' personal profiles.
-
-## Explicitly not implemented internally
-
-- no custom HTML parser, JS engine or TLS stack
-- no DRM bypass
-- no extension execution layer
-- no fake download entries
-- no hidden telemetry
-## Tab groups
-
-Tab groups are explicit workspace-scoped entities (`zen-state/src/groups.rs`): stable UUIDs, name, collapsed flag. They never close pages — `ungroup` only dissolves membership. Pinned/essential tabs are excluded because they live in the separate pinned section; moving a tab across workspaces drops membership; close/undo preserves membership while the group entity exists, and `normalize_tab_groups` drops dangling refs, cross-workspace membership, duplicate IDs and groups in unknown workspaces. Sessions written before groups existed migrate to an empty list. Selecting or splitting a collapsed member always expands its group, and rendering never hides the active or a split-visible member even in a collapsed group. Creation/rename/removal run through the native command palette (`group [new] <name>`, `group rename <name>`, `group remove`, `ungroup`), drag-and-drop onto a group header also assigns, and a palette `group new` name matching an existing workspace group reuses it. Group metadata is session state only: export files never contain groups, so private group names cannot leak through export.
-
-## Fail-closed security posture
-
-Servo's Linux sandbox is unavailable (see docs/SECURITY.md: seccomp filter installs but rendering never completes, profile lacks font paths, sandboxed-process `wait()` is unimplemented), so web content runs unsandboxed and the browser compensates with a fail-closed navigation gate rather than pretending safety. The policy lives in the engine: `SharedEngineState::navigation_permitted` allows loopback (`127.0.0.0/8`, `::1`, `localhost`) and non-network schemes always, and everything remote only when the sandbox is active or the deliberate per-launch opt-in `ZEN_UNSAFE_ALLOW_REMOTE=1` is present. It is enforced twice: in the `request_navigation` delegate hook (covers in-page link clicks, redirects and iframe navigations) and in embedder-initiated `navigate`/`create_tab` paths, which bypass the constellation hook. Denied navigations emit `NavigationBlocked` and the UI renders a native error page; no network request is ever issued. `ZEN_ENABLE_SANDBOX`+`ZEN_DISABLE_SANDBOX` together is a configuration error and engine startup is refused. A persistent chrome warning strip discloses the unsandboxed posture in both modes. There is no silent fallback in the sandbox attempt itself: Servo panics inside the content process if activation fails.
-
+`vendor/servo-constellation` is an exact copy of the published `servo-constellation-0.9.0` crate plus narrow process-supervision corrections: content-process death detection in `process_manager.rs`/`constellation.rs` now attributes the exit to its script event loop and surfaces a crash to every webview with live pipelines on that loop (upstream treated every lifeline firing as a clean exit, so a killed or crashed renderer left a frozen tab indistinguishable from a live page); content-process spawn failures in `sandboxing.rs` propagate as errors and are reported to the embedder instead of either panicking the constellation thread (`spawn().expect`) or being silently dropped because the pipeline was never registered. The crate remains MPL-2.0 and the `[patch.crates-io]` entry makes the provenance explicit.

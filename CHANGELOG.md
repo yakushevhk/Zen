@@ -4,6 +4,8 @@
 
 ### Added
 
+- Renderer-crash containment: killing a content process no longer aborts the whole browser (upstream constellation crash-page replacement recursion overflowed the constellation stack); the crash is surfaced in-tab with the exact exit status and reload rebuilds the webview in a fresh content process.
+
 - Rust workspace with independent state/profile/platform/engine/UI/test crates.
 - Native GPUI/Ely browser chrome with vertical tabs, workspaces, command palette, panels, settings, compact modes, theme switching and keyboard shortcuts.
 - Servo 0.9 embedding adapter with offscreen surfman rendering, navigation, resize, input, focus, multiple tabs, permission mediation, embedder controls and multiprocess support.
@@ -28,6 +30,8 @@
 - State-preserving tab lifecycle: one eligibility predicate for suspension excludes visible/pinned/essential/loading/crashed tabs and any tab with a live modal dialog, presented native control, in-flight file picker, pending permission request, beforeunload dialog or Glance ownership, revalidated immediately before the destructive close; suspension safety probes expire after a bounded 10s with the tab kept awake and a blocked reason instead of a forced discard; manual per-tab Sleep from the tab-row hover controls with explicit confirmation when the probe finds unsaved state, and a suspended moon indicator on sleeping tabs.
 - Resilient session recovery: session saves return real errors and keep the dirty flag with visible retry/backoff instead of clearing it, a clean shutdown is only marked when the session actually reached disk, stopped hibernation reloads are distinguished from successful ones (scroll position kept, truthful retry status), scroll offsets of sleeping tabs persist across restarts bounded and validated per exact tab+URL (never form or DOM content, private tabs never hit disk), and the last active tab per workspace is persisted, migrated and validated on load.
 - Staged atomic import: the chosen file is read exactly once into an immutable, bounded, validated payload with a sha256 digest shown in the confirmation modal; confirmation applies only the staged in-memory copy (the file is never reread, so replacing or deleting it after preview cannot change what is imported); canonical URL dedup (case-insensitive host, fragment stripped, default ports normalized) across JSON and HTML with exact added counts; HTML over-limit rejection now happens before any state mutation.
+- Process-model hardening: vendored `servo-constellation` now surfaces renderer death — a killed or crashed content process is attributed to its script event loop and reported as a crash to every affected tab (upstream silently reaped the process and left a frozen frame masquerading as a live page); content-process spawn failures (missing/unexecutable browser binary) propagate as user-visible crash errors instead of panicking the constellation thread or hanging a blank tab.
+- Filesystem/protocol boundary enforcement: web content can no longer navigate frames to `file:` URLs or load `file:` subresources (regression-proven fail-before: a loopback page could read `/etc/passwd`), and content-initiated `data:` top-level navigation is denied matching reference-browser anti-spoofing; embedder-typed `file:`/`data:` URLs and `data:` subresources stay working.
 
 ### Added
 

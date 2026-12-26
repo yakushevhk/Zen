@@ -258,6 +258,23 @@ pub fn is_loopback_or_local_scheme(url: &str) -> bool {
     }
 }
 
+/// Filesystem boundary: web content must never navigate to or load `file:`
+/// resources — only a page that is itself local (`file:`) may reference other
+/// local files. Embedder-initiated `file:` loads (the user typing a file URL)
+/// do not pass through the content navigation hook and stay allowed.
+pub fn file_url_permitted_for_page(target_scheme: &str, page_is_file: bool) -> bool {
+    target_scheme != "file" || page_is_file
+}
+
+/// Reference-browser protocol boundary: web content must not navigate a frame
+/// to `data:` URLs (a phishing and content-spoofing vector blocked by Chrome
+/// and Firefox). Embedder-initiated `data:` loads do not pass through the
+/// content navigation hook and stay allowed; `data:` subresources (images,
+/// favicons, media) are unaffected because this applies only to navigation.
+pub fn data_url_navigation_permitted(target_scheme: &str) -> bool {
+    target_scheme != "data"
+}
+
 impl SharedEngineState {
     fn navigation_permitted(&self, url: &str) -> bool {
         self.sandbox_active.get()
@@ -1102,7 +1119,26 @@ impl WebViewDelegate for ZenWebViewDelegate {
             tab: self.tab,
             url: url.to_string(),
         });
+        let page_is_file = _webview.url().is_some_and(|page| page.scheme() == "file");
         if privileged {
+            navigation_request.deny();
+        } else if !data_url_navigation_permitted(url.scheme()) {
+            log::warn!(
+                "fail-closed: denied content-initiated data: navigation (protocol boundary)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: self.tab,
+                url: "data:".to_string(),
+            });
+            navigation_request.deny();
+        } else if !file_url_permitted_for_page(url.scheme(), page_is_file) {
+            log::warn!(
+                "fail-closed: denied content-initiated file: navigation to {url} (filesystem boundary)"
+            );
+            self.shared.push(EngineEvent::NavigationBlocked {
+                tab: self.tab,
+                url: url.to_string(),
+            });
             navigation_request.deny();
         } else if !self.shared.navigation_permitted(url.as_ref()) {
             log::warn!(
@@ -1130,6 +1166,22 @@ impl WebViewDelegate for ZenWebViewDelegate {
         // reach the navigation request hook.
         let url = load.request().url.clone();
         let url_string = url.to_string();
+        let page_is_file = _webview.url().is_some_and(|page| page.scheme() == "file");
+        if !load.request().is_for_main_frame
+            && !file_url_permitted_for_page(url.scheme(), page_is_file)
+        {
+            log::warn!(
+                "fail-closed: blocked file: subresource load of {url_string} (filesystem boundary)"
+            );
+            self.shared.push(EngineEvent::ResourceBlocked {
+                tab: self.tab,
+                url: url_string,
+                main_frame: false,
+            });
+            let response = servo::WebResourceResponse::new(url.into_url());
+            load.intercept(response).cancel();
+            return;
+        }
         if !self.shared.navigation_permitted(&url_string) {
             log::warn!(
                 "fail-closed: blocked remote resource load of {url_string} (no active sandbox; set ZEN_UNSAFE_ALLOW_REMOTE=1 to override)"
@@ -1272,6 +1324,21 @@ mod tests {
         assert!(!is_loopback_or_local_scheme("https://example.com"));
         assert!(!is_loopback_or_local_scheme("http://192.168.1.1"));
         assert!(!is_loopback_or_local_scheme("https://127.0.0.1.evil.test"));
+    }
+
+    #[test]
+    fn file_url_boundary_allows_only_local_pages_to_reference_files() {
+        assert!(!file_url_permitted_for_page("file", false));
+        assert!(file_url_permitted_for_page("file", true));
+        assert!(file_url_permitted_for_page("http", false));
+        assert!(file_url_permitted_for_page("data", false));
+    }
+
+    #[test]
+    fn data_url_navigation_is_denied_to_content() {
+        assert!(!data_url_navigation_permitted("data"));
+        assert!(data_url_navigation_permitted("http"));
+        assert!(data_url_navigation_permitted("file"));
     }
 
     #[test]
