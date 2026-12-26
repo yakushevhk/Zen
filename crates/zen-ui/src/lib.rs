@@ -214,6 +214,37 @@ type SuspensionCheckEntry = (SuspensionCheckCell, u64, String, std::time::Instan
 /// blocked: the tab is kept awake, never force-discarded.
 pub const SUSPENSION_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A stored scroll offset only applies to the exact document URL it was
+/// captured from; anything else must never consume or apply it.
+fn scroll_offset_for_url(
+    stored: Option<&(f64, f64, String)>,
+    current_url: Option<&str>,
+) -> Option<(f64, f64)> {
+    stored.and_then(|(x, y, url)| (Some(url.as_str()) == current_url).then_some((*x, *y)))
+}
+
+/// Where a beforeunload request should go, decided purely so the consent
+/// scoping rules are regression-testable: explicit force consent only applies
+/// while the exact close it authorizes is still in flight; a hibernation close
+/// without consent is always denied so the tab stays live; anything else takes
+/// the normal interactive dialog path.
+#[derive(Debug, PartialEq, Eq)]
+enum UnloadOutcome {
+    AllowConfirmedClose,
+    DenyHibernationClose,
+    Interactive,
+}
+
+fn unload_request_outcome(force_consent: bool, close_in_flight: bool) -> UnloadOutcome {
+    if close_in_flight && force_consent {
+        UnloadOutcome::AllowConfirmedClose
+    } else if close_in_flight {
+        UnloadOutcome::DenyHibernationClose
+    } else {
+        UnloadOutcome::Interactive
+    }
+}
+
 /// A suspension check may only close its tab while this returns false: the opt-in was
 /// not turned off, no visibility change (tab activation/split/unsplit) happened since
 /// the check started, and the tab did not navigate.
@@ -556,6 +587,10 @@ pub struct BrowserView {
     /// Tabs the user explicitly asked to sleep. Manual sleep runs the same safety
     /// probe, but a blocked verdict asks the user instead of silently skipping.
     manual_sleep: HashSet<TabId>,
+    /// Tabs whose sleeping-tab restore was interrupted before completion: the
+    /// preserved scroll offset is consumed exactly once by the first successful
+    /// reload of the same URL, never by unrelated later loads.
+    restore_retry_pending: HashSet<TabId>,
     /// Tabs whose sleep was explicitly confirmed by the user after being told
     /// page state would be lost; their beforeunload is the user's leave decision.
     force_sleep: HashSet<TabId>,
@@ -880,6 +915,7 @@ impl BrowserView {
             suspension_blocked: HashSet::new(),
             suspending_tabs: HashSet::new(),
             manual_sleep: HashSet::new(),
+            restore_retry_pending: HashSet::new(),
             force_sleep: HashSet::new(),
             sleep_confirmation: None,
             sleep_confirmation_scroll: None,
@@ -1112,13 +1148,28 @@ impl BrowserView {
             }
         }
         if let Some((tab, request)) = shared.take_unload_request() {
-            if self.force_sleep.remove(&tab) {
+            // Consent to destroy page state is scoped to a single close attempt:
+            // it applies only while the suspension close that the user confirmed
+            // is actually in flight. A leftover entry must never auto-allow an
+            // unrelated future beforeunload on the same tab id after a restore,
+            // navigation or reactivation — it is dropped and the request takes
+            // the normal interactive path.
+            let close_in_flight = self.suspending_tabs.contains(&tab);
+            let outcome = unload_request_outcome(self.force_sleep.contains(&tab), close_in_flight);
+            if !close_in_flight {
+                self.force_sleep.remove(&tab);
+            }
+            if outcome == UnloadOutcome::AllowConfirmedClose {
+                self.force_sleep.remove(&tab);
+                self.suspending_tabs.remove(&tab);
                 // The user explicitly confirmed the state loss for this manual
                 // sleep; allowing the unload is their leave decision, not an
                 // automatic one.
                 request.allow();
                 changed = true;
-            } else if self.suspending_tabs.remove(&tab) {
+            } else if outcome == UnloadOutcome::DenyHibernationClose
+                && self.suspending_tabs.remove(&tab)
+            {
                 // A tab being hibernated answered close with beforeunload. The close
                 // is cancelled, the tab stays fully live and is excluded from future
                 // automatic suspension — page state is never silently discarded.
@@ -1210,6 +1261,8 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
+                self.force_sleep.remove(&tab);
+                self.restore_retry_pending.remove(&tab);
                 // New document commits invalidate every control queued by the previous
                 // document: dropping them releases Servo's automatic default response.
                 *self.tab_document_generation.entry(tab).or_insert(0) += 1;
@@ -1312,10 +1365,29 @@ impl BrowserView {
                     if let Some(item) = self.state.tab_mut(tab) {
                         item.lifecycle = TabLifecycle::Loaded;
                     }
+                    self.restore_retry_pending.insert(tab);
                     self.status =
                         "Sleeping tab reload was interrupted; scroll position kept, reload to retry"
                             .into();
                     self.benchmark_event("restore_interrupted");
+                }
+                // Retry after an interrupted restore: the first successful load
+                // completion that is not itself a restore consumes the preserved
+                // scroll offset exactly once, and only for the exact URL it was
+                // captured from (the UrlChanged purge already dropped mismatches).
+                if matches!(status, EngineLoadStatus::Complete)
+                    && !restore_finished
+                    && self.restore_retry_pending.remove(&tab)
+                {
+                    let current_url = self.state.tab(tab).map(|item| item.url.clone());
+                    let offset = scroll_offset_for_url(
+                        self.state.scroll_offsets.get(&tab),
+                        current_url.as_deref(),
+                    );
+                    if offset.is_some() {
+                        self.state.scroll_offsets.remove(&tab);
+                        restore_scroll = offset;
+                    }
                 }
                 if restore_finished {
                     let current_url = self.state.tab(tab).map(|item| item.url.clone());
@@ -1327,13 +1399,15 @@ impl BrowserView {
                     // The stored URL is part of the scroll key: an offset only applies
                     // to the exact document it was captured from, never to a later
                     // navigation target.
-                    let offset = self.state.scroll_offsets.get(&tab).and_then(|(x, y, url)| {
-                        (Some(url.clone()) == current_url).then_some((*x, *y))
-                    });
+                    let offset = scroll_offset_for_url(
+                        self.state.scroll_offsets.get(&tab),
+                        current_url.as_deref(),
+                    );
                     if offset.is_some() {
                         self.state.scroll_offsets.remove(&tab);
                     }
                     restore_scroll = offset;
+                    self.restore_retry_pending.remove(&tab);
                 }
                 if let Some((x, y)) = restore_scroll
                     && let Some(engine) = &self.engine
@@ -1714,6 +1788,10 @@ impl BrowserView {
         for tab in expired {
             log::debug!("suspension check for {tab:?} timed out; tab kept awake");
             self.suspension_checks.remove(&tab);
+            // The attempt is over: any consent recorded for it must not leak into
+            // a later unrelated suspension or unload of the same tab.
+            self.manual_sleep.remove(&tab);
+            self.force_sleep.remove(&tab);
             self.suspension_blocked.insert(tab);
             self.status = "Tab kept awake: suspension safety check did not answer in time".into();
         }
@@ -1739,6 +1817,8 @@ impl BrowserView {
                 // The tab was activated/shown in a split or navigated while the check
                 // was in flight; the result no longer describes current page state.
                 log::debug!("discarding stale suspension check for {tab:?}");
+                self.manual_sleep.remove(&tab);
+                self.force_sleep.remove(&tab);
                 continue;
             }
             let report = match result {
@@ -1976,6 +2056,7 @@ impl BrowserView {
         self.suspending_tabs.remove(&id);
         self.force_sleep.remove(&id);
         self.manual_sleep.remove(&id);
+        self.restore_retry_pending.remove(&id);
         if self.sleep_confirmation == Some(id) {
             self.sleep_confirmation = None;
             self.sleep_confirmation_scroll = None;
@@ -2036,6 +2117,11 @@ impl BrowserView {
         self.invalidate_find();
         self.touch_tab_recency(id);
         self.suspension_blocked.remove(&id);
+        // Reactivating the tab ends any close attempt it was subject to: consent
+        // recorded for that close must not survive into the tab's next life.
+        self.manual_sleep.remove(&id);
+        self.force_sleep.remove(&id);
+        self.suspending_tabs.remove(&id);
         if let Some(workspace) = self.state.tab(id).map(|tab| tab.workspace) {
             self.state.workspace_last_active.insert(workspace, id);
         }
@@ -7926,11 +8012,12 @@ pub fn wake_channel() -> (
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs,
+        ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs, UnloadOutcome,
         choose_hibernation_candidates, clamped_menu_x, connection_security,
         drain_coalesced_mouse_inputs, find_bar_width, find_response_applies, glance_overlay_size,
         history_is_private, inherited_private, palette_layout, push_bounded_mouse_input,
-        shifted_split_ratios, suspension_check_is_stale,
+        scroll_offset_for_url, shifted_split_ratios, suspension_check_is_stale,
+        unload_request_outcome,
     };
     use std::collections::HashSet;
 
@@ -8055,6 +8142,48 @@ mod tests {
         assert!(matches!(&drained[1].1, servo::InputEvent::MouseButton(_)));
         assert!(matches!(&drained[2].1, servo::InputEvent::MouseMove(_)));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn scroll_offset_applies_only_to_exact_url() {
+        let stored = (100.0, 240.0, "http://a.test/page".to_string());
+        assert_eq!(
+            scroll_offset_for_url(Some(&stored), Some("http://a.test/page")),
+            Some((100.0, 240.0))
+        );
+        assert_eq!(
+            scroll_offset_for_url(Some(&stored), Some("http://a.test/other")),
+            None
+        );
+        assert_eq!(scroll_offset_for_url(Some(&stored), None), None);
+        assert_eq!(
+            scroll_offset_for_url(None, Some("http://a.test/page")),
+            None
+        );
+    }
+
+    #[test]
+    fn unload_consent_is_scoped_to_one_close_attempt() {
+        // Consent only applies while its own close is in flight.
+        assert_eq!(
+            unload_request_outcome(true, true),
+            UnloadOutcome::AllowConfirmedClose
+        );
+        // A hibernation close without consent is denied so the tab stays live.
+        assert_eq!(
+            unload_request_outcome(false, true),
+            UnloadOutcome::DenyHibernationClose
+        );
+        // Stale consent after the close finished must never auto-allow an
+        // unrelated future beforeunload: the request stays interactive.
+        assert_eq!(
+            unload_request_outcome(true, false),
+            UnloadOutcome::Interactive
+        );
+        assert_eq!(
+            unload_request_outcome(false, false),
+            UnloadOutcome::Interactive
+        );
     }
 
     #[test]
