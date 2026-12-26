@@ -27,8 +27,8 @@ use gpui::{
 use image::Frame;
 use smallvec::SmallVec;
 use zen_engine::{
-    EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin, servo,
-    valid_favicon_rgba,
+    EngineConfig, EngineEvent, EngineLoadStatus, EngineRuntime, normalized_origin,
+    parse_security_env_from_process, servo, valid_favicon_rgba,
 };
 use zen_profiles::{ImportOptions, Profile};
 use zen_state::{
@@ -530,6 +530,8 @@ pub struct BrowserView {
     engine_error: Option<String>,
     content_unsandboxed: bool,
     remote_unsafe_allowed: bool,
+    sandbox_requested: bool,
+    invalid_security_flags: Vec<String>,
     address: Entity<TextInput>,
     palette_input: Entity<TextInput>,
     palette_selection: usize,
@@ -680,18 +682,27 @@ impl BrowserView {
         if std::env::var("ZEN_DISABLE_MULTIPROCESS").is_ok() {
             config.multiprocess = false;
         }
-        let enable_sandbox = std::env::var("ZEN_ENABLE_SANDBOX").is_ok();
-        let disable_sandbox = std::env::var("ZEN_DISABLE_SANDBOX").is_ok();
+        // Strict tri-state security flags: absent or any value other than
+        // exactly "1" means off; invalid values are surfaced in the warning
+        // strip instead of being silently interpreted as opt-in.
+        let security_flags = parse_security_env_from_process();
         // Contradictory flags are a configuration error: fail closed by refusing
         // engine startup rather than guessing which one the operator meant.
-        let contradictory_sandbox_flags = enable_sandbox && disable_sandbox;
-        if enable_sandbox && !disable_sandbox {
+        let contradictory_sandbox_flags = security_flags.contradictory_sandbox_flags();
+        if security_flags.sandbox_requested && !security_flags.sandbox_disabled {
             config.sandbox = true;
         }
-        if std::env::var("ZEN_UNSAFE_ALLOW_REMOTE").is_ok() {
-            config.allow_remote_unsandboxed = true;
+        config.allow_remote_unsandboxed = security_flags.allow_remote_unsandboxed;
+        for notice in &security_flags.invalid {
+            log::warn!("security flag ignored: {notice}");
         }
-        let content_unsandboxed = !config.sandbox;
+        let sandbox_requested = security_flags.sandbox_requested;
+        let invalid_security_flags = security_flags.invalid;
+        // Attested-not-requested posture: there is no mechanism to verify that
+        // the upstream Linux sandbox actually confined a content process, so
+        // even a requested sandbox never attests as active and the warning
+        // strip always reflects the unverified (unsandboxed) posture.
+        let content_unsandboxed = true;
         let remote_unsafe_allowed = config.allow_remote_unsandboxed;
 
         let dark = match state.settings.theme {
@@ -862,6 +873,8 @@ impl BrowserView {
             engine_error,
             content_unsandboxed: content_unsandboxed && engine_present,
             remote_unsafe_allowed,
+            sandbox_requested,
+            invalid_security_flags,
             address,
             palette_input,
             palette_selection: 0,
@@ -7808,10 +7821,21 @@ impl Render for BrowserView {
                             div()
                                 .text_xs()
                                 .text_color(colors.fg)
-                                .child(if self.remote_unsafe_allowed {
-                                    "Unsafe mode: web content is not sandboxed (Servo Linux sandbox unavailable); remote navigation enabled by explicit opt-in. Never enter real passwords or payment data.".to_string()
-                                } else {
-                                    "Unsafe mode: web content is not sandboxed; only loopback/local pages load. Restart with ZEN_UNSAFE_ALLOW_REMOTE=1 for deliberate remote testing.".to_string()
+                                .child({
+                                    let mut text = if self.remote_unsafe_allowed {
+                                        "Unsafe preview: content processes are not OS-sandboxed; remote network access enabled by explicit opt-in. Never enter real passwords or payment data.".to_string()
+                                    } else {
+                                        "Unsafe preview: content processes are not OS-sandboxed; only loopback/local pages load. Restart with ZEN_UNSAFE_ALLOW_REMOTE=1 for deliberate remote testing. Never enter real passwords or payment data.".to_string()
+                                    };
+                                    if self.sandbox_requested {
+                                        text.push_str(" ZEN_ENABLE_SANDBOX was requested, but no OS sandbox could be verified — the posture above is the attested one, not the requested one.");
+                                    }
+                                    if !self.invalid_security_flags.is_empty() {
+                                        text.push_str(" Ignored invalid environment: ");
+                                        text.push_str(&self.invalid_security_flags.join("; "));
+                                        text.push('.');
+                                    }
+                                    text
                                 }),
                         ),
                 )

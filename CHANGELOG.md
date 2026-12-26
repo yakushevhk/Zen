@@ -4,6 +4,8 @@
 
 ### Added
 
+- Security flag hardening: strict tri-state parsing for all security environment flags — only exactly `1` enables; `ZEN_UNSAFE_ALLOW_REMOTE=0`/empty/junk no longer enable remote access through the presence check (regression-tested) and invalid values surface in the chrome warning strip. A requested OS sandbox is never treated as attested: `sandbox_active` no longer participates in the network permission decision, remote always requires the explicit unsafe opt-in, and the warning strip discloses requested-vs-attested posture. Corrected a documentation error: the Servo 0.9 WebSocket handshake DOES pass through the resource interception hook — remote WebSocket connections are denied before connecting (hermetic regression: loopback WS opens, non-loopback WS is blocked with no handshake reaching the probe server).
+
 - Renderer-crash containment: killing a content process no longer aborts the whole browser (upstream constellation crash-page replacement recursion overflowed the constellation stack); the crash is surfaced in-tab with the exact exit status and reload rebuilds the webview in a fresh content process.
 
 - Rust workspace with independent state/profile/platform/engine/UI/test crates.

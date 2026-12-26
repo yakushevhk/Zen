@@ -234,13 +234,66 @@ pub struct SharedEngineState {
     unload_requests: RefCell<VecDeque<(TabId, AllowOrDenyRequest)>>,
     glance_pending: RefCell<Option<(TabId, Instant)>>,
     render_perf: RefCell<RenderPerfStats>,
-    sandbox_active: std::cell::Cell<bool>,
     allow_remote_unsandboxed: std::cell::Cell<bool>,
 }
 
+/// Strictly parsed security environment flags. Every flag is tri-state:
+/// absent means off, exactly `1` means on, and ANY other value — including
+/// `0`, the empty string, `true` or junk — is invalid: treated as off
+/// (fail-closed) and reported for a visible startup warning. This closes the
+/// presence-check hole where `ZEN_UNSAFE_ALLOW_REMOTE=0` or an empty value
+/// enabled remote access.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SecurityEnvFlags {
+    pub allow_remote_unsandboxed: bool,
+    pub sandbox_requested: bool,
+    pub sandbox_disabled: bool,
+    /// Human-readable descriptions of every invalid value, for the UI warning.
+    pub invalid: Vec<String>,
+}
+
+impl SecurityEnvFlags {
+    pub fn contradictory_sandbox_flags(&self) -> bool {
+        self.sandbox_requested && self.sandbox_disabled
+    }
+}
+
+pub fn parse_security_env(get: impl Fn(&str) -> Option<String>) -> SecurityEnvFlags {
+    fn tristate(
+        get: &impl Fn(&str) -> Option<String>,
+        name: &str,
+        invalid: &mut Vec<String>,
+    ) -> bool {
+        match get(name) {
+            None => false,
+            Some(value) if value == "1" => true,
+            Some(value) => {
+                invalid.push(format!(
+                    "{name}={value:?} ignored: only exactly '1' enables it; treated as unset"
+                ));
+                false
+            }
+        }
+    }
+    let mut invalid = Vec::new();
+    SecurityEnvFlags {
+        allow_remote_unsandboxed: tristate(&get, "ZEN_UNSAFE_ALLOW_REMOTE", &mut invalid),
+        sandbox_requested: tristate(&get, "ZEN_ENABLE_SANDBOX", &mut invalid),
+        sandbox_disabled: tristate(&get, "ZEN_DISABLE_SANDBOX", &mut invalid),
+        invalid,
+    }
+}
+
+pub fn parse_security_env_from_process() -> SecurityEnvFlags {
+    parse_security_env(|name| std::env::var(name).ok())
+}
+
 /// True when a URL must stay inside the fail-closed local posture: loopback or
-/// non-network schemes only. Remote http/https requires either an active sandbox or
-/// the explicit per-launch unsafe opt-in.
+/// non-network schemes only. Remote http/https/ws/wss requires the explicit
+/// per-launch unsafe opt-in. A malformed URL parses to nothing servo's network
+/// stack can dial — it can never produce network traffic — so treating it as
+/// local is not a network boundary hole; unknown non-network schemes (file:,
+/// data:, about:) are confined separately by the filesystem/protocol boundary.
 pub fn is_loopback_or_local_scheme(url: &str) -> bool {
     let Ok(parsed) = Url::parse(url) else {
         return true;
@@ -277,9 +330,12 @@ pub fn data_url_navigation_permitted(target_scheme: &str) -> bool {
 
 impl SharedEngineState {
     fn navigation_permitted(&self, url: &str) -> bool {
-        self.sandbox_active.get()
-            || self.allow_remote_unsandboxed.get()
-            || is_loopback_or_local_scheme(url)
+        // No unverified sandbox bypass: a requested OS sandbox is never treated
+        // as attested, because there is no mechanism to independently verify
+        // that seccomp/gaol actually confined the content process. Remote
+        // network access therefore always requires the explicit per-launch
+        // unsafe opt-in.
+        self.allow_remote_unsandboxed.get() || is_loopback_or_local_scheme(url)
     }
 }
 
@@ -602,7 +658,6 @@ impl EngineRuntime {
             servo,
             shared: {
                 let shared = SharedEngineState::default();
-                shared.sandbox_active.set(config.sandbox);
                 shared
                     .allow_remote_unsandboxed
                     .set(config.allow_remote_unsandboxed);
@@ -1375,6 +1430,101 @@ mod tests {
         assert_eq!(values.len(), 256);
         assert_eq!(values.first(), Some(&44));
         assert_eq!(values.last(), Some(&299));
+    }
+
+    #[test]
+    fn security_env_flag_parser_is_strict_tri_state() {
+        let env = |pairs: &[(&str, &str)]| {
+            let owned: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            parse_security_env(move |name| {
+                owned
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            })
+        };
+        // Absent means off.
+        let flags = env(&[]);
+        assert!(!flags.allow_remote_unsandboxed);
+        assert!(flags.invalid.is_empty());
+        // Exactly "1" enables.
+        assert!(env(&[("ZEN_UNSAFE_ALLOW_REMOTE", "1")]).allow_remote_unsandboxed);
+        // "0", empty, "true" and junk must NOT enable remote access — this is the
+        // regression for the presence-check hole where `ZEN_UNSAFE_ALLOW_REMOTE=0`
+        // or an empty value was treated as opt-in.
+        for bad in ["0", "", "true", "yes", "2", " 1", "1 "] {
+            let flags = env(&[("ZEN_UNSAFE_ALLOW_REMOTE", bad)]);
+            assert!(
+                !flags.allow_remote_unsandboxed,
+                "value {bad:?} must not enable remote access"
+            );
+            assert_eq!(
+                flags.invalid.len(),
+                1,
+                "invalid value {bad:?} must be reported for a visible warning"
+            );
+            assert!(flags.invalid[0].contains("ZEN_UNSAFE_ALLOW_REMOTE"));
+        }
+        // Sandbox flags follow the same tri-state rule.
+        assert!(env(&[("ZEN_ENABLE_SANDBOX", "1")]).sandbox_requested);
+        assert!(!env(&[("ZEN_ENABLE_SANDBOX", "0")]).sandbox_requested);
+        assert!(env(&[("ZEN_DISABLE_SANDBOX", "1")]).sandbox_disabled);
+        // Contradictory flags are detected only when both are exactly enabled.
+        assert!(
+            env(&[("ZEN_ENABLE_SANDBOX", "1"), ("ZEN_DISABLE_SANDBOX", "1")])
+                .contradictory_sandbox_flags()
+        );
+        assert!(
+            !env(&[("ZEN_ENABLE_SANDBOX", "1"), ("ZEN_DISABLE_SANDBOX", "0")])
+                .contradictory_sandbox_flags()
+        );
+    }
+
+    #[test]
+    fn loopback_detection_covers_ipv4_ipv6_and_localhost_edge_forms() {
+        // Loopback forms that must be treated as local.
+        for local in [
+            "http://127.0.0.1/",
+            "http://127.0.0.2:8080/x",
+            "https://127.1/",
+            "ws://127.0.0.1:8123/",
+            "wss://127.0.0.1/",
+            "http://[::1]/",
+            "http://[0:0:0:0:0:0:0:1]:9000/",
+            "http://localhost/",
+            "http://LOCALHOST:8080/",
+            // WHATWG host parsing normalizes hex/decimal IPv4 spellings of
+            // loopback before this check sees the host.
+            "http://0x7f000001/",
+            "http://2130706433/",
+        ] {
+            assert!(
+                is_loopback_or_local_scheme(local),
+                "{local} must be treated as loopback/local"
+            );
+        }
+        // Non-loopback network forms that must be treated as remote.
+        for remote in [
+            "http://example.com/",
+            "https://172.16.0.1/",
+            "ws://192.168.1.1/",
+            "wss://10.0.0.1/",
+            "http://[::2]/",
+            "http://localhost./", // trailing dot is NOT the localhost name; fail-closed
+        ] {
+            assert!(
+                !is_loopback_or_local_scheme(remote),
+                "{remote} must be treated as remote"
+            );
+        }
+        // Non-network schemes confine locally (they are further restricted by
+        // the filesystem/protocol boundary, not relaxed here).
+        for scheme in ["file:///etc/passwd", "data:text/html,x", "about:blank"] {
+            assert!(is_loopback_or_local_scheme(scheme));
+        }
     }
 
     #[test]

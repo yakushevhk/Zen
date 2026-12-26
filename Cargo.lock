@@ -13499,6 +13499,7 @@ name = "zen-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "crossbeam-channel",
  "dpi",
  "euclid",
@@ -13506,6 +13507,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "servo",
+ "sha1 0.10.7",
  "url",
  "zen-engine",
  "zen-state",
