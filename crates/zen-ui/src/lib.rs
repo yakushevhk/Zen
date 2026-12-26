@@ -8145,7 +8145,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn scroll_offset_applies_only_to_exact_url() {
         let stored = (100.0, 240.0, "http://a.test/page".to_string());
         assert_eq!(
@@ -8187,6 +8186,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn suspension_check_staleness_covers_toggle_activation_and_navigation() {
         // Fresh check: same epoch, same URL, feature enabled.
         assert!(!suspension_check_is_stale(
