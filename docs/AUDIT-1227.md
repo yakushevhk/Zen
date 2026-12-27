@@ -241,4 +241,4 @@ Raw snapshots include only synthetic loopback cookie/localStorage values. Profil
 - process lifecycle regression: 12/12 PASS on the exact release binary; machine proof is [lifecycle report](evidence/lifecycle-1228-0035/lifecycle-2220.json).
 - release build with `--locked`: PASS; binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`.
 - package creation/checksum/extracted-binary smoke: PASS locally; archive sha256 `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; extracted executable byte-identical and launched on Xvfb ([capture](evidence/context-isolation-1228/package-smoke-extracted-release.png)).
-- hosted CI: CI_RESULT_PENDING.
+- hosted CI: pending when this commit was created; the exact result is the PR #9 check run for the pushed HEAD, reported after the run rather than preclaimed here.
