@@ -16,7 +16,7 @@ scripts/package-linux.sh
 (cd target/artifacts && sha256sum -c zen-rust-linux-x86_64.tar.xz.sha256)
 ```
 
-Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 93 ordinary workspace tests passed; 14 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
+Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 98 ordinary workspace tests passed; 14 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
 
 Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
 
@@ -87,7 +87,34 @@ Key fresh evidence:
 - [Private second fixture beside original](evidence/closure-2304/empty-split-private-split-second-beside-original.png)
 - [Recorded keyboard validation](evidence/closure-2304/empty-split-keyboard-demo.mp4)
 
-The implementation intentionally creates a real blank tab. Upstream Zen additionally stages a temporary empty tab that can be replaced by picking an existing tab; that richer replacement flow is not implemented and the parity row therefore remains PARTIAL rather than PASS.
+The implementation intentionally creates a real blank tab. A bounded explicit pick-existing replacement action is now implemented within the same workspace/privacy context and preserves layout/ratio/history; upstream's exact temporary-tab staging UX remains different, so the parity row remains PARTIAL rather than PASS.
+
+## Visual-reset and bounded edge validation
+
+The exact visual/edge release binary sha256 is `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2`; the packaged archive sha256 is `c5da3494d402b254dc4556b878be86507edd837121bddd45ba8a04ad1abfa2c4`. The extracted archive launched successfully in `scripts/test-package-smoke.sh` and painted `target/package-smoke/extracted-release.png` on Xvfb. The following captures were taken from that binary on Xvfb with fresh isolated profiles and loopback-only synthetic fixtures; `scripts/check-visual-evidence.py` passed exact-size and painted-warning checks.
+
+- [Upstream/candidate same-fixture comparison](evidence/visual-reset-1227/side-by-side-normal-1200x820.png)
+- [Candidate normal dark 1200x820](evidence/visual-reset-1227/candidate-normal-dark-1200x820.png)
+- [Candidate normal light 1200x820](evidence/visual-reset-1227/candidate-normal-light-1200x820.png)
+- [Candidate normal dark 900x680](evidence/visual-reset-1227/candidate-normal-dark-900x680.png)
+- [Candidate normal dark 1440x960](evidence/visual-reset-1227/candidate-normal-dark-1440x960.png)
+- [Candidate extreme 320x240](evidence/visual-reset-1227/candidate-edge-dark-320x240.png)
+- [Candidate narrow 600x480](evidence/visual-reset-1227/candidate-edge-dark-600x480.png)
+- [320x240 compact-rail clamped browser menu](evidence/visual-reset-1227/candidate-edge-menu-dark-320x240.png)
+- [Split active-only contextual controls](evidence/visual-reset-1227/candidate-split-active-controls-dark-1200x820.png)
+- [Native home with seeded local entries](evidence/visual-reset-1227/candidate-home-dark-1200x820.png)
+- [Library seeded with 220 bookmarks/230 history entries](evidence/visual-reset-1227/candidate-library-220-dark-1200x820.png)
+- [Library deterministic filter](evidence/visual-reset-1227/candidate-library-filter-dark-1200x820.png)
+- [Dedicated settings surface](evidence/visual-reset-1227/candidate-settings-dark-1200x820.png)
+- [Focused settings search](evidence/visual-reset-1227/candidate-settings-search-dark-1200x820.png)
+- [Bounded local structured reader](evidence/visual-reset-1227/candidate-reader-dark-1200x820.png)
+- [Short controlled exact-binary visual/edge flow recording](evidence/visual-reset-1227/edge-visual-flow.mp4)
+
+The 320×240 captures are not a claim that this is a pleasant minimum-product layout; they are evidence that the rail compacts, the close control and compact browser menu remain visible, the menu is height-clamped/scrollable rather than clipped off-window, modal/content surfaces stay inside the window and the safety warning remains legible. The warning's compact summary wraps to two lines and its expander exposes full details; it is never removed.
+
+A final independent focused regression pass on the exact binary above passed: compact menu visibility/scrolling at 320×240, wrapped warning, settings open/close at 600×480, reader open/single-Escape close at 600×480, split create/unsplit without blanking the original dashboard, and normal 1200×820 rendering. Focused evidence: [validation narrow menu](evidence/visual-reset-1227/validation-narrow-menu-open-320x240.png), [validation settings](evidence/visual-reset-1227/validation-settings-open-600x480.png), [validation reader](evidence/visual-reset-1227/validation-reader-open-600x480.png), [validation dashboard after unsplit](evidence/visual-reset-1227/validation-dashboard-after-unsplit-1200x820.png).
+
+Repeated baseline/candidate benchmark JSON for the exact binary is in `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`; interpretation is in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Fresh visual evidence
 
@@ -123,7 +150,6 @@ The implementation intentionally creates a real blank tab. Upstream Zen addition
 - [Final truthful partial media mute](evidence/closure-2304/final-tab-muted-dark.png)
 - [Final download consent](evidence/closure-2304/final-download-consent-dark.png)
 - [Final download saved status](evidence/closure-2304/final-download-saved-dark.png)
-- [Upstream appearance reference](evidence/closure-2304/upstream-settings-appearance-light.png)
 - [Recorded genuine interaction video](evidence/closure-2304/gui-demo.mp4)
 - [Final exact New Empty Split keyboard smoke](evidence/closure-2304/empty-split-final-exact-keyboard-empty-split.png)
 - [Final exact New Empty Split independent navigation](evidence/closure-2304/empty-split-final-exact-split-second-beside-original.png)
@@ -143,7 +169,7 @@ Raw same-VM JSON and graphs:
 - [Memory graph](evidence/closure-2304/benchmark-memory-rss.svg)
 - [Startup graph](evidence/closure-2304/benchmark-startup.svg)
 
-Interpretation and exact caveats are in [BENCHMARKS.md](BENCHMARKS.md). These are controlled single-run rows, not statistically robust performance claims.
+Interpretation and exact caveats are in [BENCHMARKS.md](BENCHMARKS.md). The historical closure rows are controlled single-run measurements, not statistically robust performance claims; use the visual-reset 3-run section for the current repeated baseline/candidate comparison.
 
 ## Manual security spot checks
 

@@ -195,9 +195,12 @@ impl Profile {
                 .filter(|bookmark| valid_import_url(&bookmark.url))
                 .take(MAX_IMPORT_BOOKMARKS)
                 .map(|bookmark| zen_state::Bookmark {
+                    id: bookmark.id.clone(),
                     url: bookmark.url.clone(),
                     title: clean_import_text(&bookmark.title, MAX_IMPORT_TEXT),
                     folder: clean_import_text(&bookmark.folder, 100),
+                    created_unix: bookmark.created_unix,
+                    updated_unix: bookmark.updated_unix,
                 })
                 .collect(),
             history: state
@@ -263,11 +266,17 @@ impl Profile {
                 if !seen.insert(key) {
                     continue;
                 }
-                bookmarks.push(zen_state::Bookmark {
-                    url: bookmark.url,
-                    title: clean_import_text(&bookmark.title, MAX_IMPORT_TEXT),
-                    folder: clean_import_text(&bookmark.folder, 100),
-                });
+                let mut imported = zen_state::Bookmark::new(
+                    bookmark.url,
+                    clean_import_text(&bookmark.title, MAX_IMPORT_TEXT),
+                    clean_import_text(&bookmark.folder, 100),
+                );
+                if !bookmark.id.trim().is_empty() {
+                    imported.id = clean_import_text(&bookmark.id, 100);
+                }
+                imported.created_unix = bookmark.created_unix;
+                imported.updated_unix = bookmark.updated_unix;
+                bookmarks.push(imported);
             }
             let history: Vec<zen_state::HistoryEntry> = export
                 .history
@@ -328,11 +337,11 @@ impl Profile {
                 .map(|(title, _)| title.trim())
                 .filter(|title| !title.is_empty())
                 .unwrap_or(url);
-            bookmarks.push(zen_state::Bookmark {
-                url: url.into(),
-                title: clean_import_text(title, MAX_IMPORT_TEXT),
-                folder: "Imported".into(),
-            });
+            bookmarks.push(zen_state::Bookmark::new(
+                url,
+                clean_import_text(title, MAX_IMPORT_TEXT),
+                "Imported",
+            ));
         }
         if bookmarks.is_empty() {
             bail!("no valid bookmarks found in the selected file");
@@ -931,16 +940,16 @@ mod tests {
             private: false,
         };
         let mut state = BrowserState::default();
-        state.bookmarks.push(zen_state::Bookmark {
-            url: "https://valid.test".into(),
-            title: "Valid".into(),
-            folder: "Bookmarks".into(),
-        });
-        state.bookmarks.push(zen_state::Bookmark {
-            url: "javascript:alert(1)".into(),
-            title: "bad".into(),
-            folder: "Bookmarks".into(),
-        });
+        state.bookmarks.push(zen_state::Bookmark::new(
+            "https://valid.test",
+            "Valid",
+            "Bookmarks",
+        ));
+        state.bookmarks.push(zen_state::Bookmark::new(
+            "javascript:alert(1)",
+            "bad",
+            "Bookmarks",
+        ));
         state.history.push(zen_state::HistoryEntry {
             url: "https://valid.test".into(),
             title: "Valid".into(),
@@ -1077,11 +1086,11 @@ mod tests {
         fs::write(&source, html).unwrap();
         let profile = bare_test_profile(&root);
         let mut state = BrowserState::default();
-        state.bookmarks.push(zen_state::Bookmark {
-            url: "https://existing.test".into(),
-            title: "Existing".into(),
-            folder: "Keep".into(),
-        });
+        state.bookmarks.push(zen_state::Bookmark::new(
+            "https://existing.test",
+            "Existing",
+            "Keep",
+        ));
         assert!(profile.import_user_data(&source, &mut state).is_err());
         assert_eq!(state.bookmarks.len(), 1);
         assert_eq!(state.bookmarks[0].url, "https://existing.test");
@@ -1116,11 +1125,11 @@ mod tests {
         assert_eq!(staged.preview.bookmarks, 3);
 
         let mut state = BrowserState::default();
-        state.bookmarks.push(zen_state::Bookmark {
-            url: "https://dup.test/page".into(),
-            title: "Already here".into(),
-            folder: "Keep".into(),
-        });
+        state.bookmarks.push(zen_state::Bookmark::new(
+            "https://dup.test/page",
+            "Already here",
+            "Keep",
+        ));
         let added = profile.apply_import(&staged, &mut state, ImportOptions::default());
         // Existing dedup is canonical too: `/page` matches, `/page/` and unique.test are new.
         assert_eq!(added, 2);
@@ -1155,11 +1164,11 @@ mod tests {
             let source = root.join(name);
             fs::write(&source, contents).unwrap();
             let mut state = BrowserState::default();
-            state.bookmarks.push(zen_state::Bookmark {
-                url: "https://keep.test".into(),
-                title: "Keep".into(),
-                folder: "Keep".into(),
-            });
+            state.bookmarks.push(zen_state::Bookmark::new(
+                "https://keep.test",
+                "Keep",
+                "Keep",
+            ));
             assert!(profile.import_user_data(&source, &mut state).is_err());
             assert_eq!(state.bookmarks.len(), 1);
             assert_eq!(state.bookmarks[0].url, "https://keep.test");

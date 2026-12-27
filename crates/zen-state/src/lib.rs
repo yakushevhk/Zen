@@ -156,9 +156,34 @@ pub struct ClosedTab {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bookmark {
+    /// Stable within this profile once assigned. Empty values in pre-library
+    /// session files are migrated in `BrowserState::normalize`.
+    #[serde(default)]
+    pub id: String,
     pub url: String,
     pub title: String,
     pub folder: String,
+    #[serde(default)]
+    pub created_unix: i64,
+    #[serde(default)]
+    pub updated_unix: i64,
+}
+
+impl Bookmark {
+    pub fn new(
+        url: impl Into<String>,
+        title: impl Into<String>,
+        folder: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            url: url.into(),
+            title: title.into(),
+            folder: folder.into(),
+            created_unix: 0,
+            updated_unix: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -185,6 +210,12 @@ pub struct Download {
     pub state: DownloadState,
     pub received: u64,
     pub total: Option<u64>,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub created_unix: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +240,27 @@ pub enum PermissionDecision {
     Deny,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HomePage {
+    /// Native blank/new-tab surface. This is the default and never performs a network request.
+    #[default]
+    Blank,
+    /// The repository's controlled loopback fixture, intended only for local preview/testing.
+    LoopbackFixture,
+}
+
+impl HomePage {
+    pub const LOOPBACK_FIXTURE_URL: &'static str = "http://127.0.0.1:8123/browser-test.html";
+
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Blank => "about:blank",
+            Self::LoopbackFixture => Self::LOOPBACK_FIXTURE_URL,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BrowserSettings {
     pub theme: ThemeMode,
@@ -231,10 +283,17 @@ pub struct BrowserSettings {
     /// files lack this field and therefore migrate to `false`.
     #[serde(default)]
     pub hibernate_inactive_tabs: bool,
+    /// Home target limited to safe local choices; there is no implicit remote home.
+    #[serde(default)]
+    pub home_page: HomePage,
+    /// Upstream-style single-toolbar mode is the default; this opt-in restores the
+    /// separate horizontal navigation toolbar.
+    #[serde(default)]
+    pub expanded_toolbar: bool,
 }
 
 fn default_sidebar_width() -> f32 {
-    244.0
+    186.0
 }
 
 impl Default for BrowserSettings {
@@ -254,6 +313,8 @@ impl Default for BrowserSettings {
             permission_overrides: HashMap::new(),
             sidebar_width: default_sidebar_width(),
             hibernate_inactive_tabs: false,
+            home_page: HomePage::Blank,
+            expanded_toolbar: false,
         }
     }
 }
@@ -325,7 +386,7 @@ pub struct BrowserState {
 
 impl Default for BrowserState {
     fn default() -> Self {
-        let workspace = Workspace::new("Default", "#7f9f88", "folder");
+        let workspace = Workspace::new("Space", "#8b8b93", "folder");
         let active_workspace = workspace.id;
         Self {
             workspaces: vec![workspace],
@@ -483,11 +544,55 @@ impl BrowserState {
         }
     }
 
+    pub fn update_workspace(
+        &mut self,
+        id: WorkspaceId,
+        name: impl Into<String>,
+        color: impl Into<String>,
+        icon: impl Into<String>,
+    ) -> bool {
+        let name = name.into();
+        let color = color.into();
+        let icon = icon.into();
+        if name.trim().is_empty() || !valid_workspace_color(&color) || !valid_workspace_icon(&icon)
+        {
+            return false;
+        }
+        let Some(workspace) = self
+            .workspaces
+            .iter_mut()
+            .find(|workspace| workspace.id == id)
+        else {
+            return false;
+        };
+        workspace.name = name.trim().to_string();
+        workspace.color = color.to_lowercase();
+        workspace.icon = icon;
+        true
+    }
+
+    pub fn create_workspace_validated(
+        &mut self,
+        name: impl Into<String>,
+        color: impl Into<String>,
+        icon: impl Into<String>,
+    ) -> Option<WorkspaceId> {
+        let name = name.into();
+        let color = color.into();
+        let icon = icon.into();
+        if name.trim().is_empty() || !valid_workspace_color(&color) || !valid_workspace_icon(&icon)
+        {
+            return None;
+        }
+        Some(self.add_workspace(name.trim(), color.to_lowercase(), icon))
+    }
+
     pub fn delete_workspace_close_tabs(&mut self, id: WorkspaceId) -> bool {
         if self.workspaces.len() <= 1 || !self.workspaces.iter().any(|workspace| workspace.id == id)
         {
             return false;
         }
+        let deleting_active_workspace = self.active_workspace == id;
         let tabs: Vec<_> = self
             .tabs
             .iter()
@@ -500,19 +605,23 @@ impl BrowserState {
         self.workspaces.retain(|workspace| workspace.id != id);
         self.workspace_last_active
             .retain(|workspace, _| *workspace != id);
-        if self.active_workspace == id {
+        if deleting_active_workspace {
             if let Some(first) = self.workspaces.first() {
                 self.active_workspace = first.id;
             }
-            if self
-                .active_tab()
-                .is_none_or(|tab| tab.workspace != self.active_workspace)
-            {
-                self.active_tab = self
-                    .workspace_tabs(self.active_workspace)
-                    .last()
-                    .map(|tab| tab.id);
-            }
+            self.active_tab = self
+                .workspace_last_active
+                .get(&self.active_workspace)
+                .copied()
+                .filter(|id| {
+                    self.tab(*id)
+                        .is_some_and(|tab| tab.workspace == self.active_workspace)
+                })
+                .or_else(|| {
+                    self.workspace_tabs(self.active_workspace)
+                        .last()
+                        .map(|tab| tab.id)
+                });
         }
         true
     }
@@ -673,22 +782,49 @@ impl BrowserState {
                 normalize_split_ratios(group);
             }
             let insert = index + 1;
-            let active_ratio = group
-                .ratios
-                .get(index)
-                .copied()
-                .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
-                .unwrap_or(1.0 / group.tabs.len() as f32);
-            if let Some(ratio) = group.ratios.get_mut(index) {
-                *ratio = active_ratio / 2.0;
-            }
             group.tabs.insert(insert, blank);
-            group.ratios.insert(insert, active_ratio / 2.0);
-            normalize_split_ratios(group);
+            group.ratios = vec![1.0 / group.tabs.len() as f32; group.tabs.len()];
             return Some((blank, existing.id));
         }
         let group = self.split_tabs(vec![active, blank], layout)?;
         Some((blank, group))
+    }
+
+    /// Replaces one pane with an existing tab in-place, preserving layout, position
+    /// and ratio. The replacement must be a different live tab in the same workspace
+    /// and privacy context, and must not already belong to a split group. Invalid
+    /// selections are rejected before any mutation.
+    pub fn replace_split_tab(&mut self, pane: TabId, replacement: TabId) -> bool {
+        if pane == replacement
+            || self.split_for_tab(replacement).is_some()
+            || !self
+                .split_groups
+                .iter()
+                .any(|group| group.tabs.contains(&pane))
+        {
+            return false;
+        }
+        let (Some(pane_tab), Some(replacement_tab)) = (self.tab(pane), self.tab(replacement))
+        else {
+            return false;
+        };
+        if pane_tab.workspace != replacement_tab.workspace
+            || pane_tab.private != replacement_tab.private
+        {
+            return false;
+        }
+        let Some(group) = self
+            .split_groups
+            .iter_mut()
+            .find(|group| group.tabs.contains(&pane))
+        else {
+            return false;
+        };
+        let Some(index) = group.tabs.iter().position(|tab| *tab == pane) else {
+            return false;
+        };
+        group.tabs[index] = replacement;
+        true
     }
 
     pub fn set_split_layout(&mut self, tab: TabId, layout: SplitLayout) -> bool {
@@ -816,18 +952,127 @@ impl BrowserState {
             self.bookmarks.remove(index);
             return false;
         }
-        self.bookmarks.push(Bookmark {
-            url: tab.url,
-            title: tab.title,
-            folder: "Bookmarks".into(),
-        });
+        self.add_bookmark(tab.url, tab.title, "Bookmarks").is_some()
+    }
+
+    pub fn add_bookmark(
+        &mut self,
+        url: impl Into<String>,
+        title: impl Into<String>,
+        folder: impl Into<String>,
+    ) -> Option<String> {
+        let url = url.into();
+        if !valid_library_url(&url) || self.bookmark_for_url(&url).is_some() {
+            return None;
+        }
+        let mut bookmark = Bookmark::new(url, title.into(), folder.into());
+        if bookmark.title.trim().is_empty() {
+            bookmark.title = bookmark.url.clone();
+        }
+        if bookmark.folder.trim().is_empty() {
+            bookmark.folder = "Bookmarks".into();
+        }
+        let id = bookmark.id.clone();
+        self.bookmarks.push(bookmark);
+        Some(id)
+    }
+
+    pub fn bookmark_for_url(&self, url: &str) -> Option<&Bookmark> {
+        let key = canonical_history_key(url);
+        self.bookmarks
+            .iter()
+            .find(|bookmark| canonical_history_key(&bookmark.url) == key)
+    }
+
+    pub fn bookmark_mut(&mut self, id: &str) -> Option<&mut Bookmark> {
+        self.bookmarks.iter_mut().find(|bookmark| bookmark.id == id)
+    }
+
+    /// Edits a bookmark atomically. URL edits keep the stable id, reject duplicate
+    /// canonical targets and leave the existing bookmark untouched on validation failure.
+    pub fn update_bookmark(
+        &mut self,
+        id: &str,
+        title: impl Into<String>,
+        url: impl Into<String>,
+        folder: impl Into<String>,
+    ) -> bool {
+        let title = title.into();
+        let url = url.into();
+        let folder = folder.into();
+        if title.trim().is_empty() || folder.trim().is_empty() || !valid_library_url(&url) {
+            return false;
+        }
+        let key = canonical_history_key(&url);
+        if self
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.id != id && canonical_history_key(&bookmark.url) == key)
+        {
+            return false;
+        }
+        let now = unix_now();
+        let Some(bookmark) = self.bookmark_mut(id) else {
+            return false;
+        };
+        bookmark.title = title.trim().to_string();
+        bookmark.url = url;
+        bookmark.folder = folder.trim().to_string();
+        bookmark.updated_unix = now;
         true
+    }
+
+    pub fn delete_bookmark(&mut self, id: &str) -> Option<Bookmark> {
+        let index = self
+            .bookmarks
+            .iter()
+            .position(|bookmark| bookmark.id == id)?;
+        Some(self.bookmarks.remove(index))
+    }
+
+    pub fn bookmark_folders(&self) -> Vec<String> {
+        let mut folders: Vec<_> = self
+            .bookmarks
+            .iter()
+            .map(|bookmark| bookmark.folder.clone())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
+    pub fn remove_history_url(&mut self, url: &str) -> bool {
+        let key = canonical_history_key(url);
+        let before = self.history.len();
+        self.history
+            .retain(|entry| canonical_history_key(&entry.url) != key);
+        if self.history.len() != before {
+            self.rebuild_history_index();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes entries whose latest visit timestamp falls in `[start_unix, end_unix]`.
+    pub fn remove_history_range(&mut self, start_unix: i64, end_unix: i64) -> usize {
+        if end_unix < start_unix {
+            return 0;
+        }
+        let before = self.history.len();
+        self.history
+            .retain(|entry| !(start_unix..=end_unix).contains(&entry.timestamp_unix));
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.rebuild_history_index();
+        }
+        removed
     }
 
     pub fn normalize(&mut self) {
         if self.workspaces.is_empty() {
             self.workspaces
-                .push(Workspace::new("Default", "#7f9f88", "folder"));
+                .push(Workspace::new("Space", "#8b8b93", "folder"));
         }
         if !self
             .workspaces
@@ -880,9 +1125,31 @@ impl BrowserState {
         }
 
         let mut seen_bookmarks = HashSet::new();
-        self.bookmarks.retain(|bookmark| {
-            !bookmark.url.trim().is_empty()
-                && seen_bookmarks.insert(canonical_history_key(&bookmark.url))
+        let mut seen_bookmark_ids = HashSet::new();
+        let now = unix_now();
+        self.bookmarks.retain_mut(|bookmark| {
+            if bookmark.url.trim().is_empty()
+                || !seen_bookmarks.insert(canonical_history_key(&bookmark.url))
+            {
+                return false;
+            }
+            if bookmark.id.trim().is_empty() || !seen_bookmark_ids.insert(bookmark.id.clone()) {
+                bookmark.id = Uuid::new_v4().to_string();
+                seen_bookmark_ids.insert(bookmark.id.clone());
+            }
+            if bookmark.title.trim().is_empty() {
+                bookmark.title = bookmark.url.clone();
+            }
+            if bookmark.folder.trim().is_empty() {
+                bookmark.folder = "Bookmarks".into();
+            }
+            if bookmark.created_unix <= 0 {
+                bookmark.created_unix = now;
+            }
+            if bookmark.updated_unix <= 0 {
+                bookmark.updated_unix = bookmark.created_unix;
+            }
+            true
         });
 
         self.settings
@@ -940,7 +1207,7 @@ impl BrowserState {
         if !self.settings.sidebar_width.is_finite() {
             self.settings.sidebar_width = default_sidebar_width();
         }
-        self.settings.sidebar_width = self.settings.sidebar_width.clamp(208.0, 320.0);
+        self.settings.sidebar_width = self.settings.sidebar_width.clamp(168.0, 320.0);
         self.validate_transient_memory();
         self.normalize_tab_groups();
     }
@@ -1006,6 +1273,22 @@ impl BrowserState {
     }
 }
 
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or(0)
+}
+
+fn valid_library_url(url: &str) -> bool {
+    if url.len() > 4096 || url.chars().any(char::is_control) {
+        return false;
+    }
+    url::Url::parse(url)
+        .map(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .unwrap_or(false)
+}
+
 fn canonical_history_key(url: &str) -> String {
     url::Url::parse(url)
         .map(|parsed| parsed.as_str().to_owned())
@@ -1035,6 +1318,18 @@ fn normalize_split_ratios(group: &mut SplitGroup) {
             *ratio /= sum;
         }
     }
+}
+
+fn valid_workspace_color(value: &str) -> bool {
+    let hex = value.trim().strip_prefix('#').unwrap_or(value.trim());
+    hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_workspace_icon(value: &str) -> bool {
+    matches!(
+        value,
+        "folder" | "layers" | "rocket" | "book" | "code" | "home" | "star" | "briefcase"
+    )
 }
 
 fn valid_permission_override_key(key: &str) -> bool {
@@ -1227,9 +1522,9 @@ mod tests {
             .expect("split group exists");
         assert_eq!(group_ref.tabs, vec![active, first_blank, other]);
         assert_eq!(group_ref.layout, SplitLayout::Vertical);
-        assert!((group_ref.ratios[0] - 0.375).abs() < 0.001);
-        assert!((group_ref.ratios[1] - 0.375).abs() < 0.001);
-        assert!((group_ref.ratios[2] - 0.25).abs() < 0.001);
+        for ratio in &group_ref.ratios {
+            assert!((ratio - 1.0 / 3.0).abs() < 0.001);
+        }
 
         let (_second_blank, _) = state
             .new_empty_split_tab(active, SplitLayout::Horizontal)
@@ -1894,6 +2189,22 @@ mod tests {
     }
 
     #[test]
+    fn workspace_delete_restores_remembered_active_tab_in_fallback_workspace() {
+        let mut state = BrowserState::default();
+        let first = state.active_workspace;
+        let dashboard = state.new_tab("https://dashboard.test", false);
+        let blank = state.new_tab("about:blank", false);
+        assert_eq!(state.active_tab, Some(blank));
+        state.workspace_last_active.insert(first, dashboard);
+        let second = state.add_workspace("Disposable", "#777777", "folder");
+        let disposable = state.new_tab("https://disposable.test", false);
+        assert_eq!(state.active_tab, Some(disposable));
+        assert!(state.delete_workspace_close_tabs(second));
+        assert_eq!(state.active_workspace, first);
+        assert_eq!(state.active_tab, Some(dashboard));
+    }
+
+    #[test]
     fn tab_custom_label_overrides_title_and_empty_label_falls_back() {
         let mut state = BrowserState::default();
         let tab = state.new_tab("https://label.test", false);
@@ -1903,5 +2214,104 @@ mod tests {
         assert_eq!(state.tab(tab).unwrap().display_title(), "Research");
         state.tab_mut(tab).unwrap().custom_label = Some(" ".into());
         assert_eq!(state.tab(tab).unwrap().display_title(), "Page title");
+    }
+
+    #[test]
+    fn bookmark_edit_is_atomic_and_rejects_duplicate_canonical_url() {
+        let mut state = BrowserState::default();
+        let first = state
+            .add_bookmark("https://one.test/", "One", "Research")
+            .unwrap();
+        let second = state
+            .add_bookmark("https://two.test/", "Two", "Research")
+            .unwrap();
+        assert!(!state.update_bookmark(&second, "Changed", "https://one.test", "Archive"));
+        let unchanged = state
+            .bookmarks
+            .iter()
+            .find(|bookmark| bookmark.id == second)
+            .unwrap();
+        assert_eq!(unchanged.url, "https://two.test/");
+        assert_eq!(unchanged.title, "Two");
+        assert_eq!(unchanged.folder, "Research");
+        assert!(state.update_bookmark(&second, "Changed", "https://three.test/", "Archive"));
+        let changed = state
+            .bookmarks
+            .iter()
+            .find(|bookmark| bookmark.id == second)
+            .unwrap();
+        assert_eq!(changed.id, second);
+        assert_eq!(changed.title, "Changed");
+        assert_eq!(changed.url, "https://three.test/");
+        assert_eq!(changed.folder, "Archive");
+        assert!(
+            state
+                .bookmark_for_url("https://one.test")
+                .is_some_and(|b| b.id == first)
+        );
+    }
+
+    #[test]
+    fn normalize_migrates_bookmark_ids_metadata_and_duplicate_policy() {
+        let mut state = BrowserState::default();
+        state.bookmarks.push(Bookmark {
+            id: String::new(),
+            url: "https://migrated.test/".into(),
+            title: String::new(),
+            folder: String::new(),
+            created_unix: 0,
+            updated_unix: 0,
+        });
+        state.bookmarks.push(Bookmark {
+            id: String::new(),
+            url: "https://migrated.test".into(),
+            title: "Duplicate".into(),
+            folder: "Duplicates".into(),
+            created_unix: 0,
+            updated_unix: 0,
+        });
+        state.normalize();
+        assert_eq!(state.bookmarks.len(), 1);
+        let bookmark = &state.bookmarks[0];
+        assert!(!bookmark.id.is_empty());
+        assert_eq!(bookmark.title, bookmark.url);
+        assert_eq!(bookmark.folder, "Bookmarks");
+        assert!(bookmark.created_unix > 0);
+        assert_eq!(bookmark.updated_unix, bookmark.created_unix);
+    }
+
+    #[test]
+    fn scoped_history_deletion_removes_url_or_date_range_only() {
+        let mut state = BrowserState::default();
+        state.add_history("https://same.test/a", "A1", 100, false);
+        state.add_history("https://same.test/a", "A2", 200, false);
+        state.add_history("https://same.test/b", "B", 200, false);
+        state.add_history("https://other.test/", "Other", 90_000, false);
+        assert!(state.remove_history_url("https://same.test/a"));
+        assert_eq!(state.history.len(), 2);
+        assert_eq!(state.remove_history_range(0, 86_399), 1);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].url, "https://other.test/");
+    }
+
+    #[test]
+    fn split_replacement_requires_valid_unsplit_same_context_tab() {
+        let mut state = BrowserState::default();
+        let first = state.new_tab("https://first.test", false);
+        let blank = state.new_tab("about:blank", false);
+        let replacement = state.new_tab("https://replacement.test", false);
+        let other = state.new_tab("https://other.test", false);
+        assert!(
+            state
+                .split_tabs(vec![first, blank], SplitLayout::Horizontal)
+                .is_some()
+        );
+        assert!(!state.replace_split_tab(blank, first));
+        assert!(!state.replace_split_tab(blank, blank));
+        assert!(state.replace_split_tab(blank, replacement));
+        let group = state.split_for_tab(first).unwrap();
+        assert_eq!(group.tabs, vec![first, replacement]);
+        assert!(state.tab(blank).is_some());
+        assert!(state.tab(other).is_some());
     }
 }

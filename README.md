@@ -2,17 +2,16 @@
 
 A native Linux browser prototype written in Rust. Browser chrome uses GPUI/Ely; pages are rendered by Servo 0.9. The project is inspired by Zen Browser workflows, but it is **not** the official Zen Browser, uses no upstream branding/assets, and does not claim production or security parity with Zen/Firefox.
 
-![Upstream Zen and Zen Rust on the same controlled fixture](docs/evidence/closure-2304/upstream-candidate-side-by-side.png)
+![Upstream Zen and Zen Rust on the same controlled fixture](docs/evidence/visual-reset-1227/side-by-side-normal-1200x820.png)
 
-![Pinned split view on the final candidate](docs/evidence/closure-2304/final-split-pinned-custom-label-no-blank.png)
-![Glance overlay on the final candidate](docs/evidence/closure-2304/final-glance-overlay-open.png)
-![Dynamic light theme on the final candidate](docs/evidence/closure-2304/final-theme-dynamic-light.png)
+![Native home and library surface](docs/evidence/visual-reset-1227/candidate-home-dark-1200x820.png)
+![Dedicated native settings surface](docs/evidence/visual-reset-1227/candidate-settings-dark-1200x820.png)
 
 ## Current closure status
 
-`ZEN-PARITY-CLOSURE-2304` compared the candidate with upstream Zen Browser stable 1.28b on controlled loopback fixtures. The complete honest control matrix is in [docs/PARITY.md](docs/PARITY.md): **44 PASS, 32 PARTIAL, 2 FAIL, 7 BLOCKED, 6 UNSUPPORTED across 91 rows** at the time this file was written.
+`ZEN-PARITY-CLOSURE-2304` compared the candidate with upstream Zen Browser stable 1.28b on controlled loopback fixtures. The complete honest control matrix is in [docs/PARITY.md](docs/PARITY.md): **48 PASS, 29 PARTIAL, 1 FAIL, 7 BLOCKED, 6 UNSUPPORTED across 91 rows** at the time this file was written.
 
-Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with rename/delete confirmation, compact and floating sidebar modes, horizontal single-toolbar omnibox, command palette, local history/bookmarks/downloads panels, 2/3/4-pane split view with explicit empty-split creation, Shift+Click Glance, private windows, session/crash recovery, light/dark themes, zoom/find, permission mediation and explicit text-document saves.
+Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with create/edit/delete confirmation, compact and floating sidebar modes, upstream-informed integrated single-toolbar omnibox, command palette, typed local history/bookmarks/downloads library, native Home/New Tab, 2/3/4-pane split view with explicit empty-split creation and pick-existing replacement, Shift+Click Glance, private windows, session/crash recovery, light/dark themes, bounded local structured reader, zoom/find, permission mediation and explicit text-document saves.
 
 The browser remains experimental. Do not use it for credentials, payments, personal data or hostile content.
 
@@ -21,7 +20,7 @@ The browser remains experimental. Do not use it for credentials, payments, perso
 - Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, x86_64, X11
 - `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0`
 - Servo 0.9 with the repository's documented narrow vendored patches
-- Candidate release binary size about 154 MiB; exact bounded-follow-up closure binary sha256 `322412f9c1fae4a2ddaf03e541b23decf6fe7227b40330197a6e2fc65c32adf9`. The package archive checksum is generated beside the artifact and mirrored to `docs/evidence/closure-2304/package-sha256.txt`; embedding the archive hash inside packaged documentation would be self-referential
+- Candidate release binary size about 154 MiB; exact visual-reset candidate binary sha256 `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2`. The package archive checksum is generated beside the artifact and mirrored to `docs/evidence/visual-reset-1227/package-sha256.txt`; embedding the archive hash inside packaged documentation would be self-referential
 
 System packages used on the verified VM include clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite and GStreamer development packages. Consult <https://book.servo.org/building.html> when bootstrapping another machine.
 
@@ -67,7 +66,7 @@ cargo test --workspace
 scripts/test-engine.sh
 ```
 
-`cargo test --workspace` currently passes 90 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 14 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
+`cargo test --workspace` currently passes 98 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 14 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
 
 Package:
 

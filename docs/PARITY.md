@@ -4,7 +4,7 @@ Closure audit: `ZEN-PARITY-CLOSURE-2304`, performed in this session against upst
 
 Statuses: **PASS** means the core visible behavior was exercised in the candidate or a controlled integration test; **PARTIAL** means real functionality exists but upstream behavior/UX or edge cases are incomplete; **FAIL** means a legitimate reproducible feature is absent or currently broken; **BLOCKED** means an external engine/platform limitation prevents honest completion/verification; **UNSUPPORTED** means out of scope or not legitimately reproducible here.
 
-Current counts: **PASS 44**, **PARTIAL 32**, **FAIL 2**, **BLOCKED 7**, **UNSUPPORTED 6** across **91** rows.
+Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPPORTED 6** across **91** rows.
 
 | Area | Feature/control | Status | Independently observed candidate result and evidence |
 |---|---|---|---|
@@ -35,7 +35,7 @@ Current counts: **PASS 44**, **PARTIAL 32**, **FAIL 2**, **BLOCKED 7**, **UNSUPP
 | Workspaces | Rename workspace | PASS | Confirmation-free rename dialog verified; input starts empty with prior name as placeholder to avoid accidental concatenation. |
 | Workspaces | Delete workspace with confirmation | PASS | Native confirmation names the workspace and tab count; last workspace is protected. |
 | Workspaces | Per-workspace active tab memory | PASS | Runtime/session state preserves last active tab per workspace. |
-| Workspaces | Workspace creation modal/custom icon/color parity | PARTIAL | Candidate creates a usable workspace immediately with generated styling; full upstream customization dialog is absent. |
+| Workspaces | Workspace creation modal/custom icon/color parity | PASS | Real create/edit dialog supports typed name, bounded icon/color choices, live preview and cancel invariant; values persist across restart. Exact upstream unlimited asset/icon breadth remains outside scope but the visible customization workflow is real. |
 | Workspaces | Containers/contextual identities | FAIL | No isolated container implementation; the model field is not a security boundary. |
 | Navigation and windows | Back/forward/reload/stop buttons and shortcuts | PASS | Real Servo session-history traversal is used; toolbar and Alt shortcuts were interactively verified, and unique form text survived Back (`evidence/closure-2304/final-navigation-back-state-preserved.png`). |
 | Navigation and windows | Force reload Ctrl+Shift+R/Ctrl+F5 | PARTIAL | Reload occurs, but Servo 0.9 exposes no real cache-bypass reload control; UI discloses this. |
@@ -53,14 +53,14 @@ Current counts: **PASS 44**, **PARTIAL 32**, **FAIL 2**, **BLOCKED 7**, **UNSUPP
 | Split view and Glance | Split 3/4 panes and grid | PASS | Four live panes verified; capture `evidence/closure-2304/final-split-grid-four-dark.png`. |
 | Split view and Glance | Split resizing | PASS | Horizontal/vertical/grid dragging implemented and previously evidenced. |
 | Split view and Glance | Unsplit Ctrl+Alt+U | PASS | Exact binding implemented. |
-| Split view and Glance | New empty split Ctrl+Shift+* | PARTIAL | Real same-workspace/private-context blank-pane creation is implemented and was interactively exercised through the physical upstream chord Ctrl+Shift+8/`*`, browser menu, tab context menu and command palette (`evidence/closure-2304/empty-split-final-exact-keyboard-empty-split.png`, `empty-split-final-exact-split-second-beside-original.png`). GPUI/Linux removes Shift from single-character symbol keystrokes, so the internal GPUI binding is `ctrl-*` for the same physical chord; no shortcut conflict exists. Blank-pane navigation, independent history, resizing, four-pane cap, unsplit cleanup, workspace restoration and private mode were verified. Upstream's richer temporary empty-tab/pick-existing-tab replacement semantics remain absent. |
+| Split view and Glance | New empty split Ctrl+Shift+* | PARTIAL | Real same-workspace/private-context blank-pane creation is implemented and was interactively exercised through the physical upstream chord Ctrl+Shift+8/`*`, browser menu, tab context menu and command palette (`evidence/closure-2304/empty-split-final-exact-keyboard-empty-split.png`, `empty-split-final-exact-split-second-beside-original.png`). GPUI/Linux removes Shift from single-character symbol keystrokes, so the internal GPUI binding is `ctrl-*` for the same physical chord; no shortcut conflict exists. Blank-pane navigation, independent history, resizing, four-pane cap, unsplit cleanup, workspace restoration and private mode were verified. An explicit same-workspace/same-privacy pick-existing replacement action is implemented and preserves layout/ratio/history; upstream's exact temporary-tab staging UX remains absent. |
 | Split view and Glance | Glance open with configurable modifier click | PASS | Shift+Click opened a live engine-backed overlay on the exact candidate; close and popout were exercised (`evidence/closure-2304/final-glance-overlay-open.png`). |
 | Split view and Glance | Glance popout/expand Ctrl+O and close | PARTIAL | Expand/close paths work and the former stale-omnibox regression is fixed (`evidence/closure-2304/final-glance-popout-close-omnibox-correct.png`); interaction inside the preview remains limited. |
 | Split view and Glance | Interactive Glance preview content | PARTIAL | Candidate preview is effectively read-only; upstream supports richer interaction. |
 | Palettes and panels | Command palette Ctrl+Shift+A | PASS | Centered palette opens, searches and executes commands/tabs. |
-| Palettes and panels | Bookmarks Ctrl+B/panel | PARTIAL | Toggle/list/search/export exist; folders/edit UX is incomplete. |
-| Palettes and panels | History Ctrl+Shift+H/panel | PARTIAL | Local completed-navigation history/search exists; full Firefox history UI is absent. |
-| Palettes and panels | Downloads Ctrl+Shift+Y | PARTIAL | Explicitly consented text-document saves appear in the panel. |
+| Palettes and panels | Bookmarks Ctrl+B/panel | PASS | Typed library rows have stable IDs/metadata, full bounded local search, folder grouping, rename/URL/folder editing, duplicate rejection, delete, copy/open actions and deterministic import/export. |
+| Palettes and panels | History Ctrl+Shift+H/panel | PASS | Local completed-navigation history is searchable over the bounded saved set, date grouped, keyboard-openable and supports confirmed URL/range scoped deletion; private browsing does not persist it. |
+| Palettes and panels | Downloads Ctrl+Shift+Y | PASS | Supported explicit-consent text saves show filename/status/byte counts/metadata with copy-source, cancel/retry disclosures and safe open-profile-folder behavior; unsupported binary attribution remains separately BLOCKED. |
 | Palettes and panels | Binary/download-attribute downloads | BLOCKED | Servo 0.9 does not expose download attribution/manager API; no fake rows are claimed. |
 | Palettes and panels | Library window Ctrl+Shift+L | PARTIAL | Bookmarks panel exists, but not the full separate library window. |
 | Page interaction | Find in page Ctrl+F, next/previous | PASS | Count and stepping integration test passes; GUI bar verified. |
@@ -95,7 +95,7 @@ Current counts: **PASS 44**, **PARTIAL 32**, **FAIL 2**, **BLOCKED 7**, **UNSUPP
 | Unsupported or incomplete upstream surface | DevTools | BLOCKED | No verified Servo embedder DevTools integration. |
 | Unsupported or incomplete upstream surface | DRM/protected media | UNSUPPORTED | No DRM bypass or support is claimed. |
 | Unsupported or incomplete upstream surface | Print/PDF/save-page workflows | BLOCKED | Servo embedding lacks verified print/PDF/save-page pipelines. |
-| Unsupported or incomplete upstream surface | Reader mode | FAIL | No reader-mode implementation. |
+| Unsupported or incomplete upstream surface | Reader mode | PARTIAL | Safe structured text-only reader exists for already loaded controlled loopback HTML articles: it extracts article/main text without navigation, network fetch or execution beyond the in-page extraction probe and honestly rejects unsupported/short content. It is not upstream's full rendering/parser/layout reader mode. |
 | Unsupported or incomplete upstream surface | Sync/accounted services | UNSUPPORTED | External account actions are explicitly out of scope. |
 | Unsupported or incomplete upstream surface | Automatic updates | UNSUPPORTED | Experimental source artifact has no updater. |
 | Unsupported or incomplete upstream surface | macOS/Windows/Wayland validation | BLOCKED | Only Linux/X11 was available and verified in this session. |

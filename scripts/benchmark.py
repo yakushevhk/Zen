@@ -196,7 +196,28 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
     if visible_ms is None:
         stop(proc)
         raise RuntimeError(f"{kind} produced no visible window")
-    time.sleep(4)
+    # The first visible window is not a load-completion signal: with 50 tabs the
+    # remaining content processes can still be starting. Wait for a short quiet
+    # period before calling the next sample “idle”, while keeping a bounded cap so
+    # a genuinely busy browser is measured rather than hidden.
+    idle_started = time.perf_counter()
+    min_settle = 4.0
+    max_settle = min(25.0, 8.0 + tabs * 0.25)
+    _, quiet_cpu_before, _, _, _ = tree_stats(proc)
+    quiet_since = time.perf_counter()
+    while time.perf_counter() - idle_started < max_settle:
+        time.sleep(0.5)
+        _, quiet_cpu_after, _, _, _ = tree_stats(proc)
+        quiet_elapsed = 0.5
+        quiet_percent = 100 * (quiet_cpu_after - quiet_cpu_before) / quiet_elapsed
+        quiet_cpu_before = quiet_cpu_after
+        if quiet_percent < 8.0:
+            if time.perf_counter() - idle_started >= min_settle:
+                break
+        else:
+            quiet_since = time.perf_counter()
+        if time.perf_counter() - quiet_since >= 1.0 and time.perf_counter() - idle_started >= min_settle:
+            break
     rss_before, cpu_before, process_count_before, pss_before, fds_before = tree_stats(proc)
     load_elapsed = time.perf_counter() - started
     sample_start = time.perf_counter()
@@ -257,14 +278,21 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
 
 
 def aggregate(rows, key):
-    values = [row[key] for row in rows if row.get(key) is not None]
+    successful = [row for row in rows if not row.get("error")]
+    failed = [row.get("error", "unknown error") for row in rows if row.get("error")]
+    values = [row[key] for row in successful if row.get(key) is not None]
     if not values:
-        return {"median": None, "min": None, "max": None, "runs": []}
+        return {"median": None, "p95": None, "variance": None, "min": None, "max": None, "runs": [], "failed_runs": failed}
+    ordered = sorted(values)
+    p95_index = max(0, min(len(ordered) - 1, int((0.95 * len(ordered) + 0.999999)) - 1))
     return {
         "median": statistics.median(values),
+        "p95": ordered[p95_index],
+        "variance": statistics.variance(values) if len(values) > 1 else 0.0,
         "min": min(values),
         "max": max(values),
         "runs": values,
+        "failed_runs": failed,
     }
 
 
@@ -279,7 +307,7 @@ def benchmark_kind(kind, url, runs):
         startup_rows.append({"cold": cold, "warm": warm})
         shutil.rmtree(base, ignore_errors=True)
         print(f"{kind} startup pair {index + 1}/{runs}: cold={cold['startup_ms']}ms warm={warm['startup_ms']}ms")
-    for tabs in (1, 5, 20, 50):
+    for tabs in (1, 10, 50):
         rows = []
         for index in range(runs):
             try:
@@ -350,7 +378,7 @@ def main():
             "machine": os.uname().machine,
             "cpus": psutil.cpu_count(),
         },
-        "method": "3+ externally timed process launches by default; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS/PSS sum the whole child process tree, with peak RSS/PSS sampled at 50 ms intervals during the run; idle CPU is a 3 second /proc CPU-time delta after a 4 second settle",
+        "method": "3 externally timed process launches by default; p95 uses the nearest-rank of the small sample and failed runs are excluded from aggregates but reported separately; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS/PSS sum the whole child process tree, with peak RSS/PSS sampled at 50 ms intervals during the run; idle CPU is a 3 second /proc CPU-time delta after a bounded quiet-period settle (minimum 4 seconds; not raw load CPU)",
         "fixture": "fixtures/browser-test.html over local loopback HTTP",
         "sizes": {
             "rust_binary_mib": round(RUST_BIN.stat().st_size / 1024 / 1024, 1) if RUST_BIN.exists() else None,

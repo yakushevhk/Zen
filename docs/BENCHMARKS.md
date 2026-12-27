@@ -1,6 +1,31 @@
 # Benchmarks
 
-## Closure measurement: `ZEN-PARITY-CLOSURE-2304`
+## Visual-reset repeated measurement: `ZEN-VISUAL-RESET-1227` / edge gate
+
+Measured after the visual/edge implementation on the same VM and fixture server with three independent runs per row. Candidate release binary sha256 `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2`; baseline remains the preserved initial-main release binary `2462c92fdd1cb721921dd508471fe9b27a42aa69`. Raw aggregate data with per-run arrays: `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`.
+
+Method corrections in `scripts/benchmark.py`: failed runs are excluded from aggregates but separately reported; p95 is nearest-rank for these small samples; startup memory/CPU rows use a bounded quiet-period settle because a visible window is not load completion at 50 tabs. There were zero failed runs in either final file. Scroll CPU is percent of one logical core during synthetic wheel input and is highly variable; it is not a frame-time measurement. No winner is claimed.
+
+Startup table values are median/p95/variance milliseconds.
+
+| Metric | Baseline median/p95/variance | Candidate median/p95/variance |
+|---|---:|---:|
+| Cold startup | 230.3/245.7/2123.9 | 152.9/166.5/230.3 |
+| Warm startup | 157.8/208.6/923.6 | 154.6/206.3/1627.7 |
+| Cold render beacon | 421.7/495.9/2525.0 | 320.9/380.1/2681.8 |
+| Warm render beacon | 349.2/376.6/391.1 | 321.3/486.1/9347.7 |
+
+Memory table values are median MiB or median percent of one logical core; all nine runs per row succeeded.
+
+| Tabs | Baseline peak RSS | Candidate peak RSS | Baseline peak PSS | Candidate peak PSS | Baseline idle CPU | Candidate idle CPU | Baseline scroll CPU | Candidate scroll CPU |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 468.6 | 475.3 | 364.8 | 371.5 | 0.33 | 0.33 | 53.77 | 55.62 |
+| 10 | 1884.3 | 1893.1 | 914.6 | 921.4 | 0.66 | 0.66 | 49.16 | 58.70 |
+| 50 | 8149.5 | 8208.6 | 3297.5 | 3322.1 | 0.32 | 0.96 | 53.85 | 57.16 |
+
+Candidate idle CPU stayed near baseline in these rows. Memory and scroll CPU differences are small relative to run-to-run spread, so these data do not support a regression or improvement conclusion without profiling.
+
+## Historical closure measurement: `ZEN-PARITY-CLOSURE-2304`
 
 Measured on the same VM: Ubuntu 22.04.5, Linux 6.8.0-1060-aws, x86_64, 8 logical CPUs, X11/Xvfb, controlled `fixtures/browser-test.html` over loopback HTTP. Baseline was the preserved initial-main release binary (`2462c92fdd1cb721921dd508471fe9b27a42aa69`, sha256 `b1dc265165d1bb7b822d8f0f31d4582dd831d3a17fed0da0062bcf17fc695dcb`); candidate sha256 was `add4841686d2cc05c0a19144a4b8ce51fa1045c4d934613a2a0bfcbd996f6a22`; upstream was Zen Browser stable 1.28b/Firefox 162.0.2. Upstream was run in a network namespace with only loopback available.
 

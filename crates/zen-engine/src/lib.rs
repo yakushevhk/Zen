@@ -1032,7 +1032,7 @@ impl EngineRuntime {
             // already-composited page pixels. A one-frame nearly transparent
             // overlay forces a full repaint without navigation or page-state loss.
             tab.webview.evaluate_javascript(
-                "(() => { const root = document.documentElement; if (!root) return 'no-root'; const overlay = document.createElement('div'); overlay.setAttribute('data-zen-theme-repaint', ''); overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgba(0,0,0,0.001)'; root.appendChild(overlay); requestAnimationFrame(() => overlay.remove()); setTimeout(() => overlay.remove(), 100); return 'repaint'; })()",
+                "(() => { const root = document.documentElement; if (!root) return 'no-root'; window.dispatchEvent(new Event('resize')); const prior = root.style.transform; root.style.transform = 'translateZ(0)'; void root.offsetHeight; root.style.transform = prior; const overlay = document.createElement('div'); overlay.setAttribute('data-zen-theme-repaint', ''); overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgba(0,0,0,0.001)'; root.appendChild(overlay); requestAnimationFrame(() => requestAnimationFrame(() => overlay.remove())); setTimeout(() => overlay.remove(), 150); return 'repaint'; })()",
                 |_| {},
             );
             self.shared.request_paint(tab.id);

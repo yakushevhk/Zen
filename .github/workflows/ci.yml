@@ -26,22 +26,24 @@ jobs:
             libdbus-1-dev libssl-dev libsqlite3-dev libfreetype-dev libexpat1-dev \
             libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libgstreamer-plugins-bad1.0-dev libunwind-dev libcurl4-openssl-dev \
-            libasound2-dev libudev-dev libxdo-dev
+            libasound2-dev libudev-dev libxdo-dev xvfb xdotool imagemagick
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test --workspace
+      - name: Servo engine integration tests
+        run: xvfb-run -a scripts/test-engine.sh
       - name: Release build
         run: cargo build --release -p zen-browser --locked
       - name: Package Linux artifact
         run: |
-          mkdir -p artifact/zen-rust-linux-x86_64
-          cp target/release/zen artifact/zen-rust-linux-x86_64/
-          cp README.md LICENSE artifact/zen-rust-linux-x86_64/
-          tar -C artifact -cJf zen-rust-linux-x86_64.tar.xz zen-rust-linux-x86_64
-          sha256sum zen-rust-linux-x86_64.tar.xz > zen-rust-linux-x86_64.tar.xz.sha256
+          scripts/package-linux.sh
+          cp target/artifacts/zen-rust-linux-x86_64.tar.xz .
+          cp target/artifacts/zen-rust-linux-x86_64.tar.xz.sha256 .
+      - name: Extracted package smoke on Xvfb
+        run: scripts/test-package-smoke.sh zen-rust-linux-x86_64.tar.xz
       - uses: actions/upload-artifact@v4
         with:
           name: zen-rust-linux-x86_64
