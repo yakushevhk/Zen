@@ -6,6 +6,7 @@ for test in \
   servo_engine_loads_js_css_input_resize_and_multiple_tabs \
   servo_private_storage_is_isolated_from_persistent_profile \
   servo_container_field_does_not_isolate_storage_repro \
+  servo_stop_cancels_pending_delayed_navigation_repro \
   servo_public_wpt_dom_subset \
   servo_remote_gate_blocks_navigation_and_redirect_but_not_subresources \
   servo_invalid_tls_loopback_is_rejected \

@@ -16,9 +16,9 @@ scripts/package-linux.sh
 (cd target/artifacts && sha256sum -c zen-rust-linux-x86_64.tar.xz.sha256)
 ```
 
-Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 98 ordinary workspace tests passed; 16 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
+Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 99 ordinary workspace tests passed; 17 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
 
-Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage, container non-isolation and dark-canvas fallback. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
+Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, pending delayed-navigation stop cancellation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage, container non-isolation and dark-canvas fallback. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
 
 ## Interactive release-candidate coverage
 
@@ -91,7 +91,7 @@ The implementation intentionally creates a real blank tab. A bounded explicit pi
 
 ## Visual-reset and bounded edge validation
 
-The exact visual/edge release binary sha256 is `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`; the packaged archive sha256 is `c37433296e37bdaef96c41cfdf21be6e13e98a0879163e1cb1538a4f5ed895d9`. The extracted archive launched successfully in `scripts/test-package-smoke.sh` and painted `docs/evidence/visual-reset-1227/package-smoke-extracted-release.png` on Xvfb. The following captures were taken from that binary on Xvfb with fresh isolated profiles and loopback-only synthetic fixtures; `scripts/check-visual-evidence.py` passed exact-size and painted-warning checks.
+The visual/edge release binary for the preceding `OWNER-FULL-AUDIT-ZEN-1227-1751` gate had sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e` and packaged archive sha256 `c37433296e37bdaef96c41cfdf21be6e13e98a0879163e1cb1538a4f5ed895d9`. The extracted archive launched successfully in `scripts/test-package-smoke.sh` and painted `docs/evidence/visual-reset-1227/package-smoke-extracted-release.png` on Xvfb. The following captures were taken from that binary on Xvfb with fresh isolated profiles and loopback-only synthetic fixtures; `scripts/check-visual-evidence.py` passed exact-size and painted-warning checks.
 
 - [Upstream/candidate same-fixture comparison](evidence/visual-reset-1227/side-by-side-normal-1200x820.png)
 - [Candidate normal dark 1200x820](evidence/visual-reset-1227/candidate-normal-dark-1200x820.png)
@@ -116,6 +116,25 @@ The 320×240 captures are not a claim that this is a pleasant minimum-product la
 A broad independent validation pass on the immediately preceding binary exercised menus, palette, library, settings, responsive sizes, split, Glance, Back/Forward and compact mode. It exposed two real defects that were fixed before this final binary: keyboard-only Ctrl+L navigation double-typed omnibox text into a focused page input, and compact HideBoth hover duplicated navigation controls. The final exact binary then passed a focused retest: the restored controlled input remained exactly `typed state123`, normal page typing still worked (`typed state123ok`), and compact hover exposed the navigation controls only once. Evidence: [before corrupted state](evidence/visual-reset-1227/validation-back-page-state.png), [fixed state](evidence/visual-reset-1227/validation-back-page-state-fixed.png), [normal web typing after fix](evidence/visual-reset-1227/validation-web-input-normal-typing-fixed.png), [before duplicated compact hover](evidence/visual-reset-1227/validation-compact-hover-reveal.png), [fixed compact hover](evidence/visual-reset-1227/validation-compact-hover-reveal-fixed.png), [final regression recording](evidence/visual-reset-1227/edge-visual-flow.mp4).
 
 Repeated baseline/candidate benchmark JSON for the exact binary is in `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`; interpretation is in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Delayed loading, cancellation and final interaction validation (`OWNER-AUDIT-1227-2030-ZEN`)
+
+The exact final release binary sha256 is `277bd1e515a3eb6329924c07ef9e7c6bd1c9aed6af5d58120f29ccd0c185e033`; the packaged archive sha256 is `f69ec2f5e6f9d169d9e848350413cff45d311823c39a4dba732d21f72dd633a6`. The archive checksum verified, the extracted executable was byte-identical to this release binary, and `scripts/test-package-smoke.sh target/artifacts/zen-rust-linux-x86_64.tar.xz` launched it successfully on Xvfb (`audit2030-final-package-smoke-extracted-release.png`). The complete interaction rerun below used that exact binary, a fresh disposable profile, Xvfb `:101` and only the threaded loopback fixture server `scripts/fixture_server.py --port 8124`; no real sites or accounts were used.
+
+Validated on the final binary:
+
+- delayed `/delayed.html?ms=1800` visible loading spinner/stop control: pending capture about 0.71s after Enter, complete capture about 2.30s after Enter (`audit2030-final-loading-pending.png`, `audit2030-final-loading-complete.png`);
+- Ctrl+. cancellation about 0.69s after starting the delayed navigation: content stayed on the dashboard, omnibox/tab state rolled back from the typed delayed URL to the still-active dashboard, waiting past the deadline did not replace the page, and Ctrl+R did not revive the cancelled target (`audit2030-final-cancel-rollback-comparison.png`);
+- delayed controlled 503 plus Alt+Left/Alt+Right error navigation (`audit2030-final-delayed-error.png`, `audit2030-final-error-back-dashboard.png`, `audit2030-final-error-forward-error.png`);
+- download confirmation keyboard focus: visible initial Cancel focus, Tab/Shift+Tab/cycle, Space activation, Enter Save activation, Escape close and focus return proven by PageDown scrolling the underlying document (`audit2030-final-dialog-*.png`); this is GPUI dialog keyboard evidence only, not platform accessibility-tree evidence;
+- download cancellation/completion: active preparation was visible at 51%, cancellation produced `Cancelled · 0 bytes · not written` with zero files in the downloads directory; an uncancelled retry completed byte-exactly at 6,291,456 bytes with saved/reference sha256 `84afd9101752a800fa956d094476042c0600736856f3baf18f58ea82cd80c3fa` (`audit2030-final-download-flow-comparison.png`);
+- fresh-profile library bookmarks/history/downloads empty states (`audit2030-final-library-*.png`);
+- split creation, divider resize, unsplit and original dashboard preservation (`audit2030-final-split-*.png`);
+- Glance open/Escape close and typed navigation Back/Forward (`audit2030-final-glance-*.png`, `audit2030-final-navigation-*.png`).
+
+Before evidence for the original defects remains under `audit2030-before-*`; final exact-binary proof uses `audit2030-final-*` so the pre-rollback binary evidence is not confused with the final build. Redundant intermediate pre-final captures were not retained as proof. Recordings: [full final interaction pass](evidence/visual-reset-1227/audit2030-final-interactions.mp4) and [3x copy](evidence/visual-reset-1227/audit2030-final-interactions-3x.mp4).
+
+Honest cancellation caveat: the 6 MiB loopback text download can complete roughly 0.31s after activation, so cancellation is real and was demonstrated, but practical manual cancellation on fast loopback remains marginal. No artificial product delay was added to make it look better.
 
 ## Fresh visual evidence
 

@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ely_core::buttons::{ButtonVariant, IconButton};
 use ely_core::forms::{Checkbox, Choice, Input, InputEvent, Select, TextInput};
 use ely_core::motion::Spinner;
+use ely_core::overlays::Dialog;
 use ely_core::primitives::{DragGhost, FocusScope, Icon, IconName};
 use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
 use futures::StreamExt;
@@ -495,16 +496,55 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
-fn download_text_script() -> &'static str {
+const DOWNLOAD_CHUNK_CHARS: usize = 64 * 1024;
+
+fn download_text_prepare_script() -> &'static str {
     r#"(() => {
         try {
             const text = document.body ? (document.body.textContent || '') : '';
             if (!text.length) return 'ERROR:empty-text-document';
-            return btoa(unescape(encodeURIComponent(text)));
+            window.__zenDownloadText = text;
+            return 'LEN:' + String(text.length);
         } catch (error) {
             return 'ERROR:' + String(error);
         }
     })()"#
+}
+
+fn download_text_chunk_script(start: usize, end: usize) -> String {
+    format!(
+        r#"(() => {{
+            try {{
+                const text = window.__zenDownloadText;
+                if (typeof text !== 'string') return 'ERROR:text-no-longer-available';
+                let end = Math.min({end}, text.length);
+                if (end < text.length && end > {start}) {{
+                    const code = text.charCodeAt(end - 1);
+                    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+                }}
+                if (end <= {start}) return 'ERROR:invalid-chunk-boundary';
+                const encoded = btoa(unescape(encodeURIComponent(text.slice({start}, end))));
+                return 'E' + String(end) + ':' + encoded;
+            }} catch (error) {{
+                return 'ERROR:' + String(error);
+            }}
+        }})()"#
+    )
+}
+
+fn download_text_cleanup_script() -> &'static str {
+    "window.__zenDownloadText = undefined; true"
+}
+
+fn parse_download_chunk_response(value: &str) -> Result<(usize, &str), String> {
+    let (end_text, encoded) = value
+        .split_once(':')
+        .ok_or_else(|| "download chunk returned no boundary".to_string())?;
+    let end = end_text
+        .strip_prefix('E')
+        .and_then(|end| end.parse::<usize>().ok())
+        .ok_or_else(|| "download chunk returned an invalid boundary".to_string())?;
+    Ok((end, encoded))
 }
 
 fn probe_content_type_script() -> &'static str {
@@ -826,6 +866,9 @@ type DownloadTransferCell = Rc<RefCell<Option<(u64, Result<String, String>)>>>;
 struct ActiveDownload {
     request: DownloadRequest,
     cell: DownloadTransferCell,
+    text_length: Option<usize>,
+    next_char: usize,
+    bytes: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -867,6 +910,7 @@ pub struct BrowserView {
     favicon_cache: HashMap<TabId, Arc<RenderImage>>,
     navigation_history: HashMap<TabId, (Vec<String>, usize)>,
     pending_history_traversal: HashMap<TabId, String>,
+    pending_navigation_rollback: HashMap<TabId, String>,
     show_palette: bool,
     show_menu: bool,
     tab_menu: Option<TabMenuState>,
@@ -1322,6 +1366,7 @@ impl BrowserView {
             favicon_cache: HashMap::new(),
             navigation_history: HashMap::new(),
             pending_history_traversal: HashMap::new(),
+            pending_navigation_rollback: HashMap::new(),
             show_palette: false,
             show_menu: false,
             tab_menu: None,
@@ -1817,6 +1862,7 @@ impl BrowserView {
                     .pending_history_traversal
                     .remove(&tab)
                     .is_some_and(|expected| expected == url);
+                self.pending_navigation_rollback.remove(&tab);
                 record_navigation_history(&mut self.navigation_history, tab, &url, traversal);
                 self.force_sleep.remove(&tab);
                 self.restore_retry_pending.remove(&tab);
@@ -1928,6 +1974,23 @@ impl BrowserView {
                         && item.lifecycle == TabLifecycle::Restoring;
                     restore_stopped = matches!(status, EngineLoadStatus::Stopped)
                         && item.lifecycle == TabLifecycle::Restoring;
+                }
+                if matches!(status, EngineLoadStatus::Stopped)
+                    && let Some(previous_url) = self.pending_navigation_rollback.remove(&tab)
+                {
+                    if let Some(item) = self.state.tab_mut(tab) {
+                        item.url = previous_url.clone();
+                    }
+                    if self.state.active_tab == Some(tab) {
+                        let editor_text = if previous_url == "about:blank" {
+                            ""
+                        } else {
+                            previous_url.as_str()
+                        };
+                        self.address
+                            .update(cx, |input, cx| input.set_text(editor_text, cx));
+                        self.address_query.clear();
+                    }
                 }
                 if restore_stopped {
                     if let Some(item) = self.state.tab_mut(tab) {
@@ -2306,6 +2369,7 @@ impl BrowserView {
         self.frame_cache.remove(&id);
         self.navigation_history.remove(&id);
         self.pending_history_traversal.remove(&id);
+        self.pending_navigation_rollback.remove(&id);
         self.pane_sizes.remove(&id);
         self.pane_visibility.remove(&id);
         self.embedder_controls.remove(&id);
@@ -2577,24 +2641,39 @@ impl BrowserView {
         self.reader_document = None;
         let url = normalize_url_or_search(input, &self.state.settings.search_engine);
         if let Some(active) = self.state.active_tab {
+            let previous_url = self.state.tab(active).map(|tab| tab.url.clone());
+            let mut issued = false;
             if self
                 .engine
                 .as_ref()
                 .is_some_and(|engine| engine.tab(active).is_some())
             {
-                if let Some(engine) = &self.engine
-                    && let Err(error) = engine.navigate(active, &url)
-                {
-                    self.status = format!("Navigation failed: {error:#}");
+                if let Some(engine) = &self.engine {
+                    match engine.navigate(active, &url) {
+                        Ok(()) => {
+                            self.wake_engine();
+                            issued = true;
+                        }
+                        Err(error) => {
+                            self.status = format!("Navigation failed: {error:#}");
+                        }
+                    }
                 }
-                self.wake_engine();
             } else {
                 self.create_engine_tab(active, &url);
+                issued = true;
             }
-            if let Some(tab) = self.state.tab_mut(active) {
-                tab.url = url.clone();
-                tab.load = Some(LoadState::Loading);
-                self.mark_state_dirty();
+            if issued {
+                if let Some(previous_url) = previous_url.filter(|previous| *previous != url) {
+                    self.pending_navigation_rollback
+                        .entry(active)
+                        .or_insert(previous_url);
+                }
+                if let Some(tab) = self.state.tab_mut(active) {
+                    tab.url = url.clone();
+                    tab.load = Some(LoadState::Loading);
+                    self.mark_state_dirty();
+                }
             }
         }
         cx.notify();
@@ -2984,6 +3063,28 @@ impl BrowserView {
         true
     }
 
+    fn queue_download_evaluation(
+        &self,
+        tab: TabId,
+        generation: u64,
+        script: String,
+        cell: DownloadTransferCell,
+    ) -> bool {
+        let wake = self.engine_wake.clone();
+        self.engine.as_ref().is_some_and(|engine| {
+            engine.evaluate(tab, script, move |result| {
+                let result = result
+                    .map_err(|error| format!("{error:?}"))
+                    .and_then(|value| match value {
+                        servo::JSValue::String(text) => Ok(text),
+                        other => Err(format!("unexpected download extraction result {other:?}")),
+                    });
+                *cell.borrow_mut() = Some((generation, result));
+                let _ = wake.unbounded_send(());
+            })
+        })
+    }
+
     fn begin_confirmed_download(&mut self, cx: &mut Context<Self>) {
         let Some(request) = self.download_confirmation.take() else {
             return;
@@ -2996,22 +3097,20 @@ impl BrowserView {
         }
         let generation = request.generation;
         let cell: DownloadTransferCell = Rc::new(RefCell::new(None));
-        let callback_cell = cell.clone();
-        let wake = self.engine_wake.clone();
-        let issued = self.engine.as_ref().is_some_and(|engine| {
-            engine.evaluate(request.tab, download_text_script(), move |result| {
-                let result = result
-                    .map_err(|error| format!("{error:?}"))
-                    .and_then(|value| match value {
-                        servo::JSValue::String(text) => Ok(text),
-                        other => Err(format!("unexpected download extraction result {other:?}")),
-                    });
-                *callback_cell.borrow_mut() = Some((generation, result));
-                let _ = wake.unbounded_send(());
-            })
-        });
+        let issued = self.queue_download_evaluation(
+            request.tab,
+            generation,
+            download_text_prepare_script().to_string(),
+            cell.clone(),
+        );
         if issued {
-            self.active_download = Some(ActiveDownload { request, cell });
+            self.active_download = Some(ActiveDownload {
+                request,
+                cell,
+                text_length: None,
+                next_char: 0,
+                bytes: Vec::new(),
+            });
             self.status = "Preparing consented text download inside the browser profile".into();
             self.wake_engine();
         } else {
@@ -3025,6 +3124,9 @@ impl BrowserView {
             return;
         };
         let request = active.request;
+        if let Some(engine) = self.engine.as_ref() {
+            engine.evaluate(request.tab, download_text_cleanup_script(), |_| {});
+        }
         self.state.downloads.push(zen_state::Download {
             id: uuid::Uuid::new_v4().to_string(),
             url: request.url,
@@ -3084,17 +3186,11 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn process_active_download(&mut self) -> bool {
-        let Some(active) = &self.active_download else {
-            return false;
-        };
-        let Some((generation, result)) = active.cell.borrow_mut().take() else {
-            return false;
-        };
-        let Some(active) = self.active_download.take() else {
-            return false;
-        };
-        let request = active.request;
+    fn finish_download_record(
+        &mut self,
+        request: DownloadRequest,
+        outcome: Result<Vec<u8>, String>,
+    ) -> bool {
         let mut record = zen_state::Download {
             id: uuid::Uuid::new_v4().to_string(),
             url: request.url.clone(),
@@ -3109,15 +3205,7 @@ impl BrowserView {
                 .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
                 .unwrap_or(0),
         };
-        let outcome = (|| -> Result<(PathBuf, u64), String> {
-            if generation != request.generation {
-                return Err("download response generation mismatch".into());
-            }
-            let encoded = result?;
-            if let Some(error) = encoded.strip_prefix("ERROR:") {
-                return Err(format!("page text extraction failed: {error}"));
-            }
-            let bytes = base64_decode(&encoded)?;
+        let outcome = outcome.and_then(|bytes| {
             if bytes.is_empty() {
                 return Err("empty download".into());
             }
@@ -3139,7 +3227,7 @@ impl BrowserView {
             std::fs::rename(&temporary, &path)
                 .map_err(|error| format!("committing download: {error}"))?;
             Ok((path, bytes.len() as u64))
-        })();
+        });
         match outcome {
             Ok((path, received)) => {
                 record.path = path.display().to_string();
@@ -3164,6 +3252,117 @@ impl BrowserView {
         }
         self.mark_state_dirty();
         true
+    }
+
+    fn process_active_download(&mut self) -> bool {
+        let Some(active) = &self.active_download else {
+            return false;
+        };
+        let Some((generation, result)) = active.cell.borrow_mut().take() else {
+            return false;
+        };
+        let Some(mut active) = self.active_download.take() else {
+            return false;
+        };
+        let request = active.request.clone();
+        if generation != request.generation {
+            return self.finish_download_record(
+                request,
+                Err("download response generation mismatch".into()),
+            );
+        }
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => return self.finish_download_record(request, Err(error)),
+        };
+        if let Some(error) = value.strip_prefix("ERROR:") {
+            return self.finish_download_record(
+                request,
+                Err(format!("page text extraction failed: {error}")),
+            );
+        }
+
+        let Some(text_length) = active.text_length else {
+            let Some(length_text) = value.strip_prefix("LEN:") else {
+                return self.finish_download_record(
+                    request,
+                    Err("download preparation returned no text length".into()),
+                );
+            };
+            let Ok(text_length) = length_text.parse::<usize>() else {
+                return self.finish_download_record(
+                    request,
+                    Err("download preparation returned an invalid text length".into()),
+                );
+            };
+            active.text_length = Some(text_length);
+            let end = text_length.min(DOWNLOAD_CHUNK_CHARS);
+            let script = download_text_chunk_script(0, end);
+            if self.queue_download_evaluation(
+                request.tab,
+                request.generation,
+                script,
+                active.cell.clone(),
+            ) {
+                self.status = "Preparing consented text download inside the browser profile".into();
+                self.active_download = Some(active);
+                self.wake_engine();
+                return true;
+            }
+            return self.finish_download_record(
+                request,
+                Err("the source document is no longer available".into()),
+            );
+        };
+
+        let (chunk_end, encoded) = match parse_download_chunk_response(&value) {
+            Ok(chunk) => chunk,
+            Err(error) => return self.finish_download_record(request, Err(error)),
+        };
+        if chunk_end <= active.next_char || chunk_end > text_length {
+            return self.finish_download_record(
+                request,
+                Err("download chunk boundary did not advance".into()),
+            );
+        }
+        let chunk = match base64_decode(encoded) {
+            Ok(chunk) => chunk,
+            Err(error) => return self.finish_download_record(request, Err(error)),
+        };
+        active.bytes.extend_from_slice(&chunk);
+        if active.bytes.len() > 10 * 1024 * 1024 {
+            return self.finish_download_record(
+                request,
+                Err("text download exceeds the 10 MiB safety limit".into()),
+            );
+        }
+        active.next_char = chunk_end;
+        if active.next_char < text_length {
+            let end = (active.next_char + DOWNLOAD_CHUNK_CHARS).min(text_length);
+            let script = download_text_chunk_script(active.next_char, end);
+            if self.queue_download_evaluation(
+                request.tab,
+                request.generation,
+                script,
+                active.cell.clone(),
+            ) {
+                self.status = format!(
+                    "Preparing consented text download inside the browser profile ({}%)",
+                    active.next_char.saturating_mul(100) / text_length.max(1)
+                );
+                self.active_download = Some(active);
+                self.wake_engine();
+                return true;
+            }
+            return self.finish_download_record(
+                request,
+                Err("the source document is no longer available".into()),
+            );
+        }
+        if let Some(engine) = self.engine.as_ref() {
+            engine.evaluate(request.tab, download_text_cleanup_script(), |_| {});
+        }
+        self.finish_download_record(request, Ok(std::mem::take(&mut active.bytes)))
     }
 
     fn address_matches(&self, query: &str) -> Vec<(String, String)> {
@@ -8860,67 +9059,53 @@ impl BrowserView {
         let Some(request) = self.download_confirmation.clone() else {
             return div().into_any_element();
         };
-        div()
-            .absolute()
-            .size_full()
-            .occlude()
-            .bg(gpui::black().opacity(0.46))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(470.0))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.overlay)
-                    .shadow_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Save text document?"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(colors.fg_muted)
-                            .child(format!("{}\n{}", request.url, request.content_type)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("File name: {}", request.file_name)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.warning)
-                            .child("Saving is explicit and stays inside the browser profile's downloads directory. The file is never executed. Servo 0.9 does not expose which link requested a download, so this browser can save text documents only; binary download attribution remains unsupported."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                ely_core::buttons::Button::new("download-cancel", "Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.download_confirmation = None;
-                                        this.status = "Download cancelled; nothing was written".into();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                ely_core::buttons::Button::new("download-save", "Save document")
-                                    .variant(ButtonVariant::Primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.begin_confirmed_download(cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        let confirmed = Rc::new(Cell::new(false));
+        let close_entity = cx.entity().downgrade();
+        let close_confirmed = confirmed.clone();
+        let mut dialog = Dialog::new("download-confirmation", "Save text document?", move |_, app| {
+            if close_confirmed.get() {
+                return;
+            }
+            if let Some(entity) = close_entity.upgrade() {
+                entity.update(app, |this, cx| {
+                    if this.download_confirmation.take().is_some() {
+                        this.status = "Download cancelled; nothing was written".into();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .width(px(470.0))
+        .detail(format!("{}\n{}", request.url, request.content_type))
+        .child(
+            div()
+                .text_sm()
+                .child(format!("File name: {}", request.file_name)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(colors.warning)
+                .child("Saving is explicit and stays inside the browser profile's downloads directory. The file is never executed. Servo 0.9 does not expose which link requested a download, so this browser can save text documents only; binary download attribution remains unsupported."),
+        )
+        .action(|close| {
+            ely_core::buttons::Button::new("download-cancel", "Cancel")
+                .on_click(move |_, window, cx| close(window, cx))
+        });
+        let save_entity = cx.entity().downgrade();
+        dialog = dialog.action(move |close| {
+            let save_confirmed = confirmed.clone();
+            ely_core::buttons::Button::new("download-save", "Save document")
+                .variant(ButtonVariant::Primary)
+                .on_click(move |_, window, app| {
+                    save_confirmed.set(true);
+                    if let Some(entity) = save_entity.upgrade() {
+                        entity.update(app, |this, cx| this.begin_confirmed_download(cx));
+                    }
+                    close(window, app);
+                })
+        });
+        dialog.into_any_element()
     }
 
     fn render_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -12520,9 +12705,9 @@ mod tests {
         download_content_type_is_browser_renderable, download_content_type_is_saveable_text,
         download_file_name, drain_coalesced_mouse_inputs, find_bar_width, find_response_applies,
         glance_overlay_size, history_is_private, inherited_private, palette_layout,
-        push_bounded_mouse_input, record_navigation_history, scroll_offset_for_url,
-        shifted_split_ratios, suspension_check_is_stale, unique_download_path,
-        unload_request_outcome,
+        parse_download_chunk_response, push_bounded_mouse_input, record_navigation_history,
+        scroll_offset_for_url, shifted_split_ratios, suspension_check_is_stale,
+        unique_download_path, unload_request_outcome,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -12822,6 +13007,17 @@ mod tests {
             None,
             "https://a.test"
         ));
+    }
+
+    #[test]
+    fn download_chunk_response_requires_a_valid_advancing_boundary() {
+        assert_eq!(
+            parse_download_chunk_response("E128:AAAA").expect("valid chunk"),
+            (128, "AAAA")
+        );
+        assert!(parse_download_chunk_response("AAAA").is_err());
+        assert!(parse_download_chunk_response("X128:AAAA").is_err());
+        assert!(parse_download_chunk_response("Eabc:AAAA").is_err());
     }
 
     #[test]

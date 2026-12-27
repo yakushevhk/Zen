@@ -33,6 +33,17 @@ mod tests {
                     .split('?')
                     .next()
                     .unwrap_or("/");
+                if path == "/slow.html" {
+                    thread::sleep(Duration::from_millis(1200));
+                    let body = "<!doctype html><title>slow fixture</title>slow fixture loaded";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
                 let (content_type, body) = match path {
                     "/resources/testharness.js" => (
                         "text/javascript",
@@ -421,6 +432,53 @@ mod tests {
         assert!(matches!(local, JSValue::Boolean(true)));
         engine.close_tab(reader);
         engine.close_tab(writer);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_stop_cancels_pending_delayed_navigation_repro() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-stop-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), false);
+        let tab = TabId::new();
+        engine
+            .create_tab(
+                tab,
+                &format!("{base}second.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .expect("create initial tab");
+        wait_for_complete(&mut engine, tab);
+
+        engine
+            .navigate(tab, &format!("{base}slow.html"))
+            .expect("start delayed navigation");
+        for _ in 0..20 {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(engine.stop(tab));
+
+        // Stay on the already active document past the point where the delayed
+        // response would otherwise arrive and replace it.
+        let deadline = Instant::now() + Duration::from_millis(1800);
+        while Instant::now() < deadline {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let text = evaluate(
+            &mut engine,
+            tab,
+            "document.body ? document.body.textContent : ''",
+        );
+        assert!(
+            matches!(text, JSValue::String(ref value) if value.contains("second") && !value.contains("slow fixture loaded")),
+            "stop did not preserve the active document: {text:?}"
+        );
+        engine.close_tab(tab);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }

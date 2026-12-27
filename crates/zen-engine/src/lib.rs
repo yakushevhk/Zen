@@ -896,12 +896,13 @@ impl EngineRuntime {
         true
     }
 
-    /// Servo 0.9 exposes no direct embedder stop message; invoking window.stop()
-    /// is the standards-based mechanism reflected in LoadStatus::Stopped.
+    /// Stop the pending top-level load and ask the current document to stop
+    /// subresource loading. Servo keeps these as separate mechanisms.
     pub fn stop(&self, id: TabId) -> bool {
         let Some(tab) = self.tabs.get(&id) else {
             return false;
         };
+        tab.webview.stop_load();
         tab.webview.evaluate_javascript("window.stop()", |_| {});
         true
     }
