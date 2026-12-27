@@ -1,0 +1,11 @@
+Controlled pre-fix repro against the exact 8a6316c release binary
+(binary sha256 277bd1e515a3eb6329924c07ef9e7c6bd1c9aed6af5d58120f29ccd0c185e033),
+10 loopback fixture tabs on Xvfb:
+
+before parent 611407 children 10 [611495, 611537, 611607, 611630, 611656, 611722, 611766, 611801, 611859, 611905] parent_poll None
+after parent_poll -15 alive_children 9 [(611495, zen --content-process, ppid 1), (611537, zen --content-process, ppid 1), (611607, zen --content-process, ppid 1), (611630, zen --content-process, ppid 1), (611656, zen --content-process, ppid 1), (611722, zen --content-process, ppid 1), (611766, zen --content-process, ppid 1), (611801, zen --content-process, ppid 1), (611859, zen --content-process, ppid 1)]
+
+Interpretation: the parent died immediately with SIGTERM because no handler existed;
+Rust destructors and Servo shutdown never ran. Nine renderer children remained alive
+after reparenting to PID 1 (the tenth was no longer present during the two-second observation window). These exact stale PIDs were then killed individually
+by the test harness; no process-group broad kill was used for that cleanup.

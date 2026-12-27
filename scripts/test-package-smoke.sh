@@ -9,7 +9,12 @@ app_pid=""
 server_pid=""
 cleanup() {
   if [[ -n "$app_pid" ]]; then
-    kill -- "-$app_pid" 2>/dev/null || kill "$app_pid" 2>/dev/null || true
+    kill "$app_pid" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+      kill -0 "$app_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "$app_pid" 2>/dev/null || true
   fi
   [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null || true
   [[ -n "$xvfb_pid" ]] && kill "$xvfb_pid" 2>/dev/null || true

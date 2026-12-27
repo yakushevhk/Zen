@@ -255,6 +255,11 @@ pub fn spawn_multiprocess(_content: UnprivilegedContent) -> Result<Process, Erro
 fn setup_common<C: CommandMethods>(command: &mut C, token: String) {
     C::arg(command, "--content-process");
     C::arg(command, token);
+    C::env(
+        command,
+        "ZEN_BROWSER_CONTENT_PARENT_PID",
+        process::id().to_string(),
+    );
 
     if let Ok(value) = env::var("RUST_BACKTRACE") {
         C::env(command, "RUST_BACKTRACE", value);

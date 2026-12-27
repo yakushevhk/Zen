@@ -36,7 +36,7 @@ All nine runs per row succeeded. Detailed median/p95/variance tables and raw arr
 
 Process-lifecycle result: the architectural probe earlier in this audit (before the final user-stylesheet refinement) showed baseline and candidate trees both reporting 51 processes at 50 live controlled tabs; the exact final repeated benchmark independently confirms 51/51 processes and 3252/3250 FDs. At the 30-second matched sample, baseline was `8135.4/3301.4` MiB RSS/PSS and candidate `8132.3/3288.0` MiB; main threads were 1259 in both, and child medians were within 0.31MiB RSS / 0.04MiB PSS. Thread-name shape is also the same (`zen`, `llvmpipe-*`, `zen:disk$0`, `WRWorker*` counts). This does not support retained extra surfaces or extra process lifecycle in the candidate.
 
-Hidden tabs are still live content processes in the default benchmark mode. The UI hides/throttles invisible webviews and resizes them to 1×1 and caches visibility notifications at `crates/zen-ui/src/lib.rs:4497-4508`, but it does not discard them silently; opt-in hibernation remains separate because it reloads pages and cannot honestly preserve unsaved state. External SIGTERM can leave content children running in both baseline and candidate, so benchmark scripts clean the whole process group. That lifecycle limitation is shared and is not a candidate regression.
+Hidden tabs are still live content processes in the default benchmark mode. The UI hides/throttles invisible webviews and resizes them to 1×1 and caches visibility notifications at `crates/zen-ui/src/lib.rs:4497-4508`, but it does not discard them silently; opt-in hibernation remains separate because it reloads pages and cannot honestly preserve unsaved state. Before the `OWNER-AUDIT-1227-2220-ZEN` correction, external SIGTERM could leave content children running in both baseline and candidate, so historical benchmark scripts cleaned the controlled process group. That was a shared lifecycle limitation, not a candidate memory regression; the new 2220 section records the corrected exact-binary signal matrix.
 
 ## Visual and user-journey re-review
 
@@ -77,3 +77,48 @@ This bounded follow-up started from pushed HEAD `a1a2b3942a3be5655e946dd32c4f954
 | P1 | Final-binary library empty states, split/Glance/navigation needed a fresh rerun rather than relying on earlier binaries. | Prior evidence was on older exact binaries. | No new defect found in these journeys. | Fresh exact-binary captures `audit2030-final-library-*`, `audit2030-final-split-*`, `audit2030-final-glance-*` and `audit2030-final-navigation-*` all passed; recordings are `audit2030-final-interactions.mp4` and `audit2030-final-interactions-3x.mp4`. |
 
 The exact final binary used for the complete interaction rerun is sha256 `277bd1e515a3eb6329924c07ef9e7c6bd1c9aed6af5d58120f29ccd0c185e033`. Containers/contextual identities remain **FAIL** for the unchanged genuine engine-boundary reason above: public/private are the only real Servo storage buckets and arbitrary per-container isolation was not faked or compromised. Accessibility remains **BLOCKED/PARTIAL** exactly as before; the verified result is keyboard focus behavior inside this GPUI dialog, not a screen-reader or platform accessibility-tree claim.
+
+## Process lifetime, signal cleanup and workspace-isolation disclosure (`OWNER-AUDIT-1227-2220-ZEN`)
+
+Starting pushed HEAD was `8a6316c4c1b120504e1c60aee941edd0a9a1d759`; branch, remote and clean tree were checked before editing. The exact pre-fix defect was reproduced before implementation: with 10 loopback tabs the parent died immediately on external SIGTERM while 9 renderer children remained alive after reparenting to PID 1 ([raw repro](evidence/lifecycle-1227/lifecycle-2220-before-repro.txt)). All final validation here used the exact release binary sha256 `95dd0e99ebf02e218a729a295abec84812bf31d8e34280527fce47f179d42b24` and controlled loopback fixtures only.
+
+### Implementation boundary
+
+- `crates/zen-browser/src/main.rs:155-222` installs Linux SIGTERM/SIGINT/SIGHUP handlers before the GPUI window. The application callback performs only an async-signal-safe one-byte pipe write; a bridge thread forwards it to a foreground task. `crates/zen-browser/src/main.rs:228-249` then requests normal `cx.quit()` shutdown and starts an eight-second forced-exit backstop. Normal GPUI shutdown still owns session saving and Servo destruction; the backstop exists only if engine shutdown hangs.
+- `vendor/servo-constellation/sandboxing.rs:256-262` passes the spawning parent's PID only to internal content-process launches. `crates/zen-browser/src/main.rs:254-270` uses that exact PID in a 100 ms orphan watchdog. A reparented content process self-exits; the browser never enumerates system processes and never sends a broad process-group kill as product behavior.
+- `scripts/test-package-smoke.sh:10-21` now terminates the exact packaged parent process during harness cleanup instead of signaling its whole process group.
+- There is no container selector in the workspace UI. To remove any implication that cosmetic workspace identity is storage isolation, `crates/zen-ui/src/lib.rs:8926` now explicitly says workspace identity is organizational only and does not isolate cookies or storage; exact-binary capture: [workspace non-isolation disclosure](evidence/lifecycle-1227/lifecycle-2220-workspace-nonisolation.png). Containers/contextual identities remain FAIL in [PARITY.md](PARITY.md).
+
+### Exact-binary controlled matrix
+
+The reproducible harness is `scripts/test-process-lifecycle.py`. It starts a separate one-tab browser using the same executable as an unrelated sentinel. Every test browser gets its own process group, all owned content children are verified in that group, and an additional sentinel process is intentionally joined to the same group. A same-group sentinel surviving therefore rules out hidden process-group cleanup, while the separate browser sentinel rules out global executable-name cleanup. The matrix is the full Cartesian product of 1/10/50 live loopback tabs and SIGTERM/SIGINT/SIGHUP/SIGKILL. Complete machine data: [lifecycle-2220.json](evidence/lifecycle-1227/lifecycle-2220.json); summary: [lifecycle-2220-summary.txt](evidence/lifecycle-1227/lifecycle-2220-summary.txt); representative pre-signal exact-binary capture: [10 loopback tabs](evidence/lifecycle-1227/lifecycle-2220-term-10-before.png).
+
+| Case | Parent result | Owned content before / alive at parent exit / remaining | Persisted-state check |
+|---|---:|---:|---|
+| SIGTERM 1 tab | 0 after 0.114s | 1 / 0 / 0 | 1 tab saved; clean marker removed |
+| SIGINT 1 tab | 0 after 0.065s | 1 / 0 / 0 | 1 tab saved; clean marker removed |
+| SIGHUP 1 tab | 0 after 0.064s | 1 / 0 / 0 | 1 tab saved; clean marker removed |
+| SIGKILL 1 tab | -9 after 0.032s | 1 / 1 / 0 | seeded bookmark preserved; unclean marker expected |
+| SIGTERM 10 tabs | 0 after 0.114s | 10 / 0 / 0 | 10 tabs saved; clean marker removed |
+| SIGINT 10 tabs | 0 after 0.166s | 10 / 0 / 0 | 10 tabs saved; clean marker removed |
+| SIGHUP 10 tabs | 0 after 0.114s | 10 / 0 / 0 | 10 tabs saved; clean marker removed |
+| SIGKILL 10 tabs | -9 after 0.036s | 10 / 9 / 0 | seeded bookmark preserved; unclean marker expected |
+| SIGTERM 50 tabs | 0 after 0.266s | 50 / 0 / 0 | 50 tabs saved; clean marker removed |
+| SIGINT 50 tabs | 0 after 0.216s | 50 / 0 / 0 | 50 tabs saved; clean marker removed |
+| SIGHUP 50 tabs | 0 after 0.215s | 50 / 0 / 0 | 50 tabs saved; clean marker removed |
+| SIGKILL 50 tabs | -9 after 0.069s | 50 / 48 / 0 | seeded bookmark preserved; unclean marker expected |
+
+Every row passed with `same_process_group_proven=true`, the same-group sentinel alive, and both the unrelated browser parent and its content process alive. No row hit the eight-second forced fallback (`forced_timeout_logged=false`). For graceful signals, all owned renderer processes were already gone when the parent exited, which is consistent with normal constellation shutdown rather than post-exit orphan cleanup. For SIGKILL, renderers alive at parent death were gone within the four-second verification bound through the orphan backstop.
+
+SIGKILL remains an explicit boundary: it cannot be caught, the parent cannot flush current in-memory state, and renderer orphan exit cannot run orderly engine shutdown. The matrix verifies only that pre-existing persisted seed data remains present/uncorrupted and that renderer lifetime is bounded; it does not claim SIGKILL preserves newly modified unsaved state. Graceful signal rows are the rows that prove session persistence.
+
+### Gate validation
+
+- fmt/clippy with warnings denied: PASS.
+- 99 ordinary workspace tests: PASS.
+- 17 selected Servo integration tests: PASS.
+- Python helper syntax compilation: PASS.
+- visual evidence mechanical check: PASS.
+- release build: PASS; binary sha256 `95dd0e99ebf02e218a729a295abec84812bf31d8e34280527fce47f179d42b24`.
+- package creation/checksum: PASS; archive sha256 `88425176a03f4e01f6a6185a4bfed7f085c9a80d88d6ef116e91f9256182f6e6`.
+- extracted packaged executable byte comparison and Xvfb launch: PASS ([package smoke capture](evidence/lifecycle-1227/lifecycle-2220-package-smoke-extracted-release.png)).

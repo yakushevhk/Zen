@@ -8923,7 +8923,7 @@ impl BrowserView {
                         div()
                             .text_xs()
                             .text_color(colors.fg_muted)
-                            .child("Cancel always leaves the workspace list unchanged. The name is required; icon and color preview the persisted workspace identity."),
+                            .child("Cancel always leaves the workspace list unchanged. The name is required; icon and color preview the persisted workspace identity. Workspace identity is organizational only and does not isolate cookies or storage."),
                     )
                     .child(
                         div()

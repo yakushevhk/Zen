@@ -17,8 +17,10 @@ env_logger = "0.11"
 futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+libc.workspace = true
 log.workspace = true
 servo.workspace = true
+signal-hook-registry.workspace = true
 zen-engine = { path = "../zen-engine" }
 zen-profiles = { path = "../zen-profiles" }
 zen-state = { path = "../zen-state" }

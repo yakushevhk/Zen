@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use anyhow::{Context as _, Result};
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, WindowBackgroundAppearance,
     WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
@@ -13,12 +16,14 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(index) = args.iter().position(|arg| arg == "--content-process") {
         if let Some(token) = args.get(index + 1) {
+            spawn_orphaned_content_watchdog();
             servo::run_content_process(token.clone());
         }
         return Ok(());
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let signal_quit = install_signal_quit_bridge();
     let private = args.iter().any(|arg| arg == "--private");
     let blank = args.iter().any(|arg| arg == "--blank");
     let little = args.iter().any(|arg| arg == "--little");
@@ -90,6 +95,9 @@ fn main() -> Result<()> {
                 KeyBinding::new("ctrl-n", NewWindow, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            if let Some(receiver) = signal_quit {
+                spawn_signal_quit_task(receiver, cx);
+            }
             cx.on_action(move |_: &NewWindow, _| match std::env::current_exe() {
                 Ok(exe) => {
                     let mut command = std::process::Command::new(exe);
@@ -132,6 +140,137 @@ fn main() -> Result<()> {
         });
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+fn force_exit_process(code: i32) -> ! {
+    unsafe { libc::_exit(code) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn force_exit_process(code: i32) -> ! {
+    std::process::exit(code)
+}
+
+#[cfg(target_os = "linux")]
+fn install_signal_quit_bridge() -> Option<UnboundedReceiver<i32>> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::io::RawFd;
+
+    let mut fds: [RawFd; 2] = [-1; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        log::error!("signal quit pipe failed: {}", Error::last_os_error());
+        return None;
+    }
+    let read_fd = fds[0];
+    let write_fd = fds[1];
+    unsafe {
+        libc::fcntl(read_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(write_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        let flags = libc::fcntl(write_fd, libc::F_GETFL);
+        libc::fcntl(write_fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+
+    let mut registered = 0usize;
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // The handler only performs the async-signal-safe write(2) operation.
+        let registration = unsafe {
+            signal_hook_registry::register(signal, move || {
+                let byte = [signal as u8];
+                libc::write(write_fd, byte.as_ptr().cast(), byte.len());
+            })
+        };
+        match registration {
+            Ok(_) => registered += 1,
+            Err(error) => log::error!("signal {signal} registration failed: {error}"),
+        }
+    }
+    if registered == 0 {
+        unsafe {
+            libc::close(read_fd);
+            libc::close(write_fd);
+        }
+        return None;
+    }
+
+    let (sender, receiver) = unbounded();
+    if let Err(error) = std::thread::Builder::new()
+        .name("zen-signal-quit-bridge".into())
+        .spawn(move || {
+            loop {
+                let mut byte = 0u8;
+                let count = unsafe { libc::read(read_fd, (&mut byte as *mut u8).cast(), 1) };
+                if count == 1 {
+                    if sender.unbounded_send(byte as i32).is_err() {
+                        break;
+                    }
+                } else if count == 0 {
+                    break;
+                } else {
+                    let error = Error::last_os_error();
+                    if error.kind() != ErrorKind::Interrupted {
+                        break;
+                    }
+                }
+            }
+        })
+    {
+        log::error!("signal quit bridge thread failed: {error}");
+        return None;
+    }
+    Some(receiver)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_signal_quit_bridge() -> Option<UnboundedReceiver<i32>> {
+    None
+}
+
+fn spawn_signal_quit_task(mut receiver: UnboundedReceiver<i32>, cx: &mut App) {
+    use futures::StreamExt as _;
+
+    cx.spawn(async move |cx| {
+        if let Some(signal) = receiver.next().await {
+            log::info!("received signal {signal}; starting graceful browser shutdown");
+            if let Err(error) = std::thread::Builder::new()
+                .name("zen-signal-quit-timeout".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(8));
+                    log::error!(
+                        "graceful shutdown after signal {signal} exceeded 8s; forcing process exit"
+                    );
+                    force_exit_process(128 + signal);
+                })
+            {
+                log::error!("signal quit timeout thread failed: {error}");
+            }
+            cx.update(|cx| cx.quit());
+        }
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_orphaned_content_watchdog() {
+    let parent = std::env::var("ZEN_BROWSER_CONTENT_PARENT_PID")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|pid| *pid > 0)
+        .unwrap_or_else(|| unsafe { libc::getppid() });
+    let _ = std::thread::Builder::new()
+        .name("zen-content-orphan-watchdog".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                if unsafe { libc::getppid() } != parent {
+                    unsafe { libc::_exit(0) };
+                }
+            }
+        });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_orphaned_content_watchdog() {}
 
 fn prepare_launch_state(
     mut state: BrowserState,

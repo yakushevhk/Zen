@@ -33,6 +33,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test --workspace
+      - name: Python helper syntax
+        run: python3 -m py_compile scripts/test-process-lifecycle.py scripts/fixture_server.py
       - name: Servo engine integration tests
         run: xvfb-run -a scripts/test-engine.sh
       - name: Release build

@@ -27,11 +27,13 @@ glow = "0.17.0"
 gpui = { version = "=0.3.0", features = ["stacker"] }
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 image = { version = "0.25.10", default-features = false }
+libc = "0.2"
 log = "0.4"
 rustls = { version = "0.23.46", features = ["aws-lc-rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 servo = { version = "=0.9.0", features = ["default_web_features", "media-gstreamer"] }
+signal-hook-registry = "1.4.9"
 smallvec = "1.16.6"
 surfman = "0.14.0"
 url = "2.5.9"

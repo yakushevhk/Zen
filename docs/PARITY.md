@@ -4,7 +4,7 @@ Closure audit: `ZEN-PARITY-CLOSURE-2304`, performed in this session against upst
 
 Statuses: **PASS** means the core visible behavior was exercised in the candidate or a controlled integration test; **PARTIAL** means real functionality exists but upstream behavior/UX or edge cases are incomplete; **FAIL** means a legitimate reproducible feature is absent or currently broken; **BLOCKED** means an external engine/platform limitation prevents honest completion/verification; **UNSUPPORTED** means out of scope or not legitimately reproducible here.
 
-Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPPORTED 6** across **91** rows.
+Current counts: **PASS 49**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPPORTED 6** across **92** rows.
 
 | Area | Feature/control | Status | Independently observed candidate result and evidence |
 |---|---|---|---|
@@ -36,7 +36,7 @@ Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPP
 | Workspaces | Delete workspace with confirmation | PASS | Native confirmation names the workspace and tab count; last workspace is protected. |
 | Workspaces | Per-workspace active tab memory | PASS | Runtime/session state preserves last active tab per workspace. |
 | Workspaces | Workspace creation modal/custom icon/color parity | PASS | Real create/edit dialog supports typed name, bounded icon/color choices, live preview and cancel invariant; values persist across restart. Exact upstream unlimited asset/icon breadth remains outside scope but the visible customization workflow is real. |
-| Workspaces | Containers/contextual identities | FAIL | Repro `servo_container_field_does_not_isolate_storage_repro` proves same-origin tabs share the engine public cookie/localStorage bucket. Servo 0.9 exposes only binary public/private resource/storage buckets and no arbitrary per-webview user-context partition, so the model field remains cosmetic and no fake UI/isolation claim was added. |
+| Workspaces | Containers/contextual identities | FAIL | Repro `servo_container_field_does_not_isolate_storage_repro` proves same-origin tabs share the engine public cookie/localStorage bucket. Servo 0.9 exposes only binary public/private resource/storage buckets and no arbitrary per-webview user-context partition, so the model field remains cosmetic and no fake UI/isolation claim was added; workspace creation now explicitly states that icon/color identity does not isolate cookies or storage (`evidence/lifecycle-1227/lifecycle-2220-workspace-nonisolation.png`). |
 | Navigation and windows | Back/forward/reload/stop buttons and shortcuts | PASS | Real Servo session-history traversal is used; toolbar and Alt shortcuts were interactively verified, unique form text survived Back, and delayed-fixture stop cancellation now preserves the active document plus chrome URL state (`evidence/visual-reset-1227/audit2030-final-cancel-rollback-comparison.png`). |
 | Navigation and windows | Force reload Ctrl+Shift+R/Ctrl+F5 | PARTIAL | Reload occurs, but Servo 0.9 exposes no real cache-bypass reload control; UI discloses this. |
 | Navigation and windows | Omnibox typed navigation | PASS | Ctrl+L replacement and typed loopback navigation verified. |
@@ -88,6 +88,7 @@ Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPP
 | Security and recovery | Cookie/storage persistence and isolation | PARTIAL | Controlled persistent/private isolation passes; broader storage types and crash-time flush are not guaranteed. |
 | Security and recovery | Session restore after clean exit | PASS | Session restore is implemented and covered by manual/automated checks. |
 | Security and recovery | Crash/restart recovery | PASS | Crash markers and `kill -9` recovery checks exist. |
+| Security and recovery | External signal shutdown and owned renderer cleanup | PASS | SIGTERM/SIGINT/SIGHUP enter bounded graceful shutdown; SIGKILL parent death is bounded by renderer orphan detection. The controlled 1/10/50-loopback-tab matrix recorded zero remaining owned content processes, intact graceful sessions, preserved pre-existing data where applicable, and live same-process-group plus unrelated browser sentinels (`evidence/lifecycle-1227/lifecycle-2220.json`). SIGKILL unsaved-state loss remains an unavoidable documented boundary. |
 | Security and recovery | Renderer crash containment | PASS | Vendored constellation fix reports a crashed tab instead of aborting the browser; reload recreates it. |
 | Security and recovery | OS sandboxed content processes | BLOCKED | Servo/Linux sandbox remains unstable; warning strip honestly discloses unsandboxed content. |
 | Security and recovery | Clear browsing data | PARTIAL | Scoped history/bookmark controls exist; Servo site-data deletion lacks a completion callback. |
