@@ -1811,4 +1811,56 @@ mod tests {
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_history_traversal_preserves_page_state_and_forward() {
+        let url = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-history-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        let tab = TabId::new();
+        engine
+            .create_tab(tab, &url, PhysicalSize::new(800, 600), 1.0)
+            .expect("create engine tab");
+        wait_for_complete(&mut engine, tab);
+        evaluate(
+            &mut engine,
+            tab,
+            "document.getElementById('early').value='state-keep-123'",
+        );
+
+        engine
+            .navigate(tab, &format!("{url}second.html"))
+            .expect("navigate to second fixture");
+        wait_for_complete(&mut engine, tab);
+        let second_location = evaluate(&mut engine, tab, "location.pathname");
+        assert!(matches!(&second_location, JSValue::String(value) if value == "/second.html"));
+
+        assert!(
+            engine.go_back(tab),
+            "back traversal request was not accepted"
+        );
+        spin_until(
+            &mut engine,
+            |engine| matches!(evaluate(engine, tab, "location.pathname"), JSValue::String(value) if value == "/"),
+        );
+        let preserved = evaluate(&mut engine, tab, "document.getElementById('early').value");
+        assert!(
+            matches!(&preserved, JSValue::String(value) if value == "state-keep-123"),
+            "back traversal did not preserve page state: {preserved:?}"
+        );
+
+        assert!(
+            engine.go_forward(tab),
+            "forward traversal request was not accepted"
+        );
+        spin_until(
+            &mut engine,
+            |engine| matches!(evaluate(engine, tab, "location.pathname"), JSValue::String(value) if value == "/second.html"),
+        );
+
+        engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

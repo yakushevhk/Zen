@@ -37,7 +37,7 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 | Workspaces | Per-workspace active tab memory | PASS | Runtime/session state preserves last active tab per workspace. |
 | Workspaces | Workspace creation modal/custom icon/color parity | PARTIAL | Candidate creates a usable workspace immediately with generated styling; full upstream customization dialog is absent. |
 | Workspaces | Containers/contextual identities | FAIL | No isolated container implementation; the model field is not a security boundary. |
-| Navigation and windows | Back/forward/reload/stop buttons and shortcuts | PASS | Wired to Servo and visible in horizontal toolbar. |
+| Navigation and windows | Back/forward/reload/stop buttons and shortcuts | PASS | Real Servo session-history traversal is used; toolbar and Alt shortcuts were interactively verified, and unique form text survived Back (`evidence/closure-2304/final-navigation-back-state-preserved.png`). |
 | Navigation and windows | Force reload Ctrl+Shift+R/Ctrl+F5 | PARTIAL | Reload occurs, but Servo 0.9 exposes no real cache-bypass reload control; UI discloses this. |
 | Navigation and windows | Omnibox typed navigation | PASS | Ctrl+L replacement and typed loopback navigation verified. |
 | Navigation and windows | Omnibox autocomplete of tabs/history/bookmarks | PARTIAL | Local suggestions work; no external search suggestions or full Firefox semantic ranking. |
@@ -49,13 +49,13 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 | Navigation and windows | Multi-window state synchronization | PARTIAL | Independent process windows work but do not synchronize live state. |
 | Navigation and windows | Private window Ctrl+Shift+P | PASS | Separate ephemeral process/profile opens and is isolated. |
 | Navigation and windows | Private storage persistence boundary | PASS | Memory-only private storage integration test passes; private state is removed after clean exit. |
-| Split view and Glance | Split 2 panes horizontal/vertical | PASS | Interactive release candidate; live controlled pages in both panes. |
-| Split view and Glance | Split 3/4 panes and grid | PASS | Four live panes verified; capture `evidence/closure-2304/split-grid-four-dark.png`. |
+| Split view and Glance | Split 2 panes horizontal/vertical | PASS | Interactive exact-candidate validation; the pinned/custom-label default split path rendered two live panes without blanking (`evidence/closure-2304/final-split-pinned-custom-label-no-blank.png`). |
+| Split view and Glance | Split 3/4 panes and grid | PASS | Four live panes verified; capture `evidence/closure-2304/final-split-grid-four-dark.png`. |
 | Split view and Glance | Split resizing | PASS | Horizontal/vertical/grid dragging implemented and previously evidenced. |
 | Split view and Glance | Unsplit Ctrl+Alt+U | PASS | Exact binding implemented. |
 | Split view and Glance | New empty split Ctrl+Shift+* | FAIL | No empty-split creation flow. |
-| Split view and Glance | Glance open with configurable modifier click | PASS | Default corrected to Shift+Click; overlay opens a real engine-backed page. |
-| Split view and Glance | Glance popout/expand Ctrl+O and close | PARTIAL | Expand/close paths exist; interaction inside the preview is limited. |
+| Split view and Glance | Glance open with configurable modifier click | PASS | Shift+Click opened a live engine-backed overlay on the exact candidate; close and popout were exercised (`evidence/closure-2304/final-glance-overlay-open.png`). |
+| Split view and Glance | Glance popout/expand Ctrl+O and close | PARTIAL | Expand/close paths work and the former stale-omnibox regression is fixed (`evidence/closure-2304/final-glance-popout-close-omnibox-correct.png`); interaction inside the preview remains limited. |
 | Split view and Glance | Interactive Glance preview content | PARTIAL | Candidate preview is effectively read-only; upstream supports richer interaction. |
 | Palettes and panels | Command palette Ctrl+Shift+A | PASS | Centered palette opens, searches and executes commands/tabs. |
 | Palettes and panels | Bookmarks Ctrl+B/panel | PARTIAL | Toggle/list/search/export exist; folders/edit UX is incomplete. |
@@ -67,7 +67,7 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 | Page interaction | Zoom in/out/reset | PASS | Per-tab zoom integration test passes and persists for restored tabs. |
 | Page interaction | Web fullscreen | PASS | Servo fullscreen events hide browser chrome. |
 | Page interaction | Window fullscreen F11 | PASS | GPUI window fullscreen binding implemented. |
-| Page interaction | Forms, text input, select, buttons | PASS | Controlled fixture and engine integration test pass. |
+| Page interaction | Forms, text input, select, buttons | PASS | Controlled fixture and engine integration test pass; final interactive evidence shows the native select popup attached beneath the control and immediate prompt focus. |
 | Page interaction | Clipboard copy/paste in page controls | PARTIAL | Text input works in controlled fixtures; complete clipboard integration is platform/engine-limited. |
 | Page interaction | Link/page context menus | PARTIAL | Useful browser/tab/link actions exist; full page/image/media menu coverage is absent. |
 | Page interaction | Keyboard focus and Tab order | PARTIAL | Shortcuts and input focus are verified; complete chrome tab-order auditing is incomplete. |
@@ -75,12 +75,12 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 | Page interaction | Reduced motion | PARTIAL | Ely motion primitives honor reduced motion where used; browser-specific animation coverage is not audited. |
 | Page interaction | Media playback | PARTIAL | Controls render in fixture, but playback reliability/codec support is Servo-limited and not claimed as full parity. |
 | Settings and appearance | Settings dialog Ctrl+, | PARTIAL | Native settings exist, but upstream category coverage is much smaller. |
-| Settings and appearance | Light/dark explicit theme | PASS | Menu toggle switches chrome and engine color scheme; light capture is in evidence. |
+| Settings and appearance | Light/dark explicit theme | PASS | Settings switch repaints chrome and already-rendered pages dark→light and light→dark without reload (`evidence/closure-2304/final-theme-dynamic-light.png`, `final-theme-dynamic-dark.png`). |
 | Settings and appearance | System theme following | PARTIAL | Host appearance is read on Linux, but cross-platform behavior is unverified. |
 | Settings and appearance | Toolbar layout presets | PARTIAL | Single-toolbar layout now resembles upstream; multiple-toolbar/collapsed presets are not equivalent. |
 | Settings and appearance | Mods/themes/gradient customization | UNSUPPORTED | Upstream-specific appearance system is outside legitimate quick parity and not cloned. |
 | Settings and appearance | Language/translation/spellcheck settings | UNSUPPORTED | No local translation/spellcheck implementation or external service use is claimed. |
-| Security and recovery | Loopback controlled navigation/forms/JS/cookies | PASS | 13 ignored engine integration tests pass in `scripts/test-engine.sh`. |
+| Security and recovery | Loopback controlled navigation/forms/JS/cookies | PASS | 14 selected ignored engine integration tests pass in `scripts/test-engine.sh`; loopback neterror contrast is explicit in the vendored error page. |
 | Security and recovery | External network fail-closed by default | PASS | Navigation/redirect/WebSocket gates are integration-tested; explicit unsafe opt-in is required. |
 | Security and recovery | Invalid TLS | PASS | Loopback invalid TLS is rejected fail-closed without override. |
 | Security and recovery | file/data/privileged scheme boundaries | PASS | Content file/data/privileged navigations are denied; embedder cases remain controlled. |
@@ -102,14 +102,15 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 
 ## Fresh evidence index
 
-- `evidence/closure-2304/upstream-candidate-side-by-side.png` — composed same-viewport upstream/candidate fixture comparison.
-- `evidence/closure-2304/candidate-expanded-light-1200x820.png`, `candidate-expanded-dark-1200x820.png`, `candidate-responsive-light-900x680.png`, `candidate-responsive-light-1440x960.png` — theme/resolution coverage.
-- `evidence/closure-2304/candidate-browser-menu-dark.png`, `candidate-tab-context-menu-dark.png`, `candidate-workspace-menu-dark.png`, `candidate-workspace-delete-confirm-dark.png` — native menus and destructive confirmation.
-- `evidence/closure-2304/split-grid-four-dark.png` and `candidate-glance-light.png` — four live panes and Shift+Click Glance.
-- `evidence/closure-2304/candidate-settings-light.png`, `candidate-history-light.png`, `candidate-private-window-dark.png`, `candidate-compact-light.png`, `candidate-compact-hover-light.png` — settings, panel, private and compact states.
-- `evidence/closure-2304/candidate-error-state-light.png`, `candidate-remote-blocked-dark.png`, `candidate-download-consent-dark.png`, `candidate-tab-muted-dark.png`, `candidate-tab-custom-label-dark.png` — error/security/download/truthful partial feature evidence.
-- `evidence/closure-2304/gui-demo.mp4` — recorded genuine interaction with controlled fixtures.
-- `evidence/closure-2304/benchmark-*.json`, `interaction-*.json`, `hibernation-benchmark-r1.json`, `benchmark-memory-rss.svg`, `benchmark-startup.svg` — raw benchmark evidence and graphs.
+- `evidence/closure-2304/upstream-candidate-side-by-side.png` — composed same-viewport upstream/final-candidate fixture comparison.
+- `evidence/closure-2304/final-responsive-dark-900x680.png`, `final-responsive-dark-1280x820.png`, `final-responsive-dark-1440x960.png`, `final-responsive-light-1280x820.png` — exact-candidate theme/resolution coverage.
+- `evidence/closure-2304/final-browser-menu-dark.png`, `final-tab-context-menu-dark.png`, `final-workspace-menu-dark.png`, `final-workspace-delete-confirm-dark.png` — native menus and destructive confirmation.
+- `evidence/closure-2304/final-split-grid-four-dark.png`, `final-split-pinned-custom-label-no-blank.png` and `final-glance-overlay-open.png` — four live panes, pinned split and Shift+Click Glance.
+- `evidence/closure-2304/final-settings-dark.png`, `final-history-panel-dark.png`, `final-private-window-dark.png`, `final-compact-hidden-dark.png`, `final-compact-hover-dark.png` — settings, panel, private and compact states.
+- `evidence/closure-2304/final-neterror-dark-readable.png`, `final-remote-fail-closed.png`, `final-download-consent-dark.png`, `final-tab-muted-dark.png`, `final-crash-recovery-prompt-dark.png`, `final-session-restored-dark.png` — error/security/download/truthful partial/recovery evidence.
+- `evidence/closure-2304/gui-demo.mp4` — recorded genuine interaction with controlled fixtures on the exact final candidate.
+- `evidence/closure-2304/final-navigation-back-state-preserved.png`, `final-glance-overlay-open.png`, `final-glance-popout-close-omnibox-correct.png`, `final-split-pinned-custom-label-no-blank.png`, `final-select-popup-attached.png`, `final-prompt-immediate-focus.png`, `final-theme-dynamic-light.png`, `final-theme-dynamic-dark.png`, `final-neterror-dark-readable.png`, `final-remote-fail-closed.png` — post-fix exact-candidate validation evidence.
+- `evidence/closure-2304/benchmark-*.json`, `interaction-*.json`, `hibernation-benchmark-final.json`, `benchmark-memory-rss.svg`, `benchmark-startup.svg` — raw benchmark evidence and graphs.
 - The complete annotated index is `docs/TESTING.md`; benchmark methodology/caveats are in `docs/BENCHMARKS.md`.
 
 ## Deliberately not claimed

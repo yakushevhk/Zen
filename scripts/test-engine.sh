@@ -12,6 +12,7 @@ for test in \
   servo_beforeunload_stay_and_leave_gate_navigation \
   servo_fullscreen_events_reach_embedder \
   servo_theme_reaches_existing_and_new_tabs_and_zoom_applies \
+  servo_history_traversal_preserves_page_state_and_forward \
   servo_find_count_and_selection_stepping \
   servo_file_protocol_is_denied_to_web_content_but_not_embedder \
   servo_protocol_boundary_denies_content_data_and_privileged_schemes \

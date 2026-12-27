@@ -589,6 +589,33 @@ fn history_is_private(state: &BrowserState, tab: TabId, window_private: bool) ->
     window_private || state.tab(tab).is_none_or(|tab| tab.private)
 }
 
+/// Tracks user-visible traversal independently from Servo's optional history
+/// delegate callback. Reloads do not duplicate entries; adjacent URL matches
+/// are treated as traversal only when the chrome initiated that traversal,
+/// while any other commit truncates forward entries as session history does.
+fn record_navigation_history(
+    history: &mut HashMap<TabId, (Vec<String>, usize)>,
+    tab: TabId,
+    url: &str,
+    traversal: bool,
+) {
+    let (entries, current) = history.entry(tab).or_insert_with(|| (Vec::new(), 0));
+    if entries.get(*current).is_some_and(|entry| entry == url) {
+        return;
+    }
+    if traversal && *current > 0 && entries.get(*current - 1).is_some_and(|entry| entry == url) {
+        *current -= 1;
+        return;
+    }
+    if traversal && entries.get(*current + 1).is_some_and(|entry| entry == url) {
+        *current += 1;
+        return;
+    }
+    entries.truncate(*current + 1);
+    entries.push(url.to_string());
+    *current = entries.len() - 1;
+}
+
 fn shifted_split_ratios(
     start: &[f32],
     index: usize,
@@ -735,6 +762,7 @@ pub struct BrowserView {
     frame_cache: HashMap<TabId, Arc<RenderImage>>,
     favicon_cache: HashMap<TabId, Arc<RenderImage>>,
     navigation_history: HashMap<TabId, (Vec<String>, usize)>,
+    pending_history_traversal: HashMap<TabId, String>,
     show_palette: bool,
     show_menu: bool,
     tab_menu: Option<TabMenuState>,
@@ -795,6 +823,10 @@ pub struct BrowserView {
     /// preserved scroll offset is consumed exactly once by the first successful
     /// reload of the same URL, never by unrelated later loads.
     restore_retry_pending: HashSet<TabId>,
+    keyboard_shift_pressed: bool,
+    keyboard_control_pressed: bool,
+    keyboard_alt_pressed: bool,
+    prompt_focus_pending: Option<u64>,
     /// Tabs whose sleep was explicitly confirmed by the user after being told
     /// page state would be lost; their beforeunload is the user's leave decision.
     force_sleep: HashSet<TabId>,
@@ -1116,6 +1148,7 @@ impl BrowserView {
             frame_cache: HashMap::new(),
             favicon_cache: HashMap::new(),
             navigation_history: HashMap::new(),
+            pending_history_traversal: HashMap::new(),
             show_palette: false,
             show_menu: false,
             tab_menu: None,
@@ -1169,6 +1202,10 @@ impl BrowserView {
             suspending_tabs: HashSet::new(),
             manual_sleep: HashSet::new(),
             restore_retry_pending: HashSet::new(),
+            keyboard_shift_pressed: false,
+            keyboard_control_pressed: false,
+            keyboard_alt_pressed: false,
+            prompt_focus_pending: None,
             force_sleep: HashSet::new(),
             sleep_confirmation: None,
             sleep_confirmation_scroll: None,
@@ -1522,6 +1559,11 @@ impl BrowserView {
     fn handle_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
             EngineEvent::UrlChanged { tab, url } => {
+                let traversal = self
+                    .pending_history_traversal
+                    .remove(&tab)
+                    .is_some_and(|expected| expected == url);
+                record_navigation_history(&mut self.navigation_history, tab, &url, traversal);
                 self.force_sleep.remove(&tab);
                 self.restore_retry_pending.remove(&tab);
                 // New document commits invalidate every control queued by the previous
@@ -1713,7 +1755,7 @@ impl BrowserView {
                 self.mark_state_dirty();
             }
             EngineEvent::Closed { tab } => {
-                self.close_tab(tab);
+                self.close_tab(tab, cx);
             }
             EngineEvent::NewViewCreated { parent, tab } => {
                 let private = inherited_private(&self.state, parent, self.private);
@@ -1784,7 +1826,12 @@ impl BrowserView {
                 entries,
                 current,
             } => {
-                self.navigation_history.insert(tab, (entries, current));
+                // Servo's delegate callback is useful as an initial seed, but it
+                // is not reliable enough to be the source of truth after the
+                // browser's own traversal fallback starts issuing explicit loads.
+                self.navigation_history
+                    .entry(tab)
+                    .or_insert((entries, current));
             }
             EngineEvent::AnimatingChanged { tab, animating } => {
                 if animating {
@@ -1809,6 +1856,7 @@ impl BrowserView {
                 cx.notify();
             }
             EngineEvent::NavigationBlocked { tab, url } => {
+                self.pending_history_traversal.remove(&tab);
                 // Fail-closed posture: the engine denied this navigation because content
                 // is unsandboxed and no deliberate opt-in was given. Surface a native
                 // error page; the page never started loading, so nothing remote ran.
@@ -2003,6 +2051,7 @@ impl BrowserView {
         }
         self.frame_cache.remove(&id);
         self.navigation_history.remove(&id);
+        self.pending_history_traversal.remove(&id);
         self.pane_sizes.remove(&id);
         self.embedder_controls.remove(&id);
         if self.presented_control.is_some_and(|(_, owner)| owner == id) {
@@ -2329,6 +2378,7 @@ impl BrowserView {
         self.frame_cache.remove(&id);
         self.favicon_cache.remove(&id);
         self.navigation_history.remove(&id);
+        self.pending_history_traversal.remove(&id);
         self.pane_sizes.remove(&id);
         self.embedder_controls.remove(&id);
         if self.presented_control.is_some_and(|(_, owner)| owner == id) {
@@ -2372,7 +2422,8 @@ impl BrowserView {
         }
     }
 
-    fn close_tab(&mut self, id: TabId) {
+    fn close_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        self.visibility_epoch += 1;
         self.invalidate_find();
         if self._glance == Some(id) || self.glance_opener == Some(id) {
             self.close_glance();
@@ -2381,6 +2432,7 @@ impl BrowserView {
             engine.close_tab(id);
             self.wake_engine();
         }
+        let closing_active = self.state.active_tab == Some(id);
         self.cleanup_view_state(id);
         self.state.close_tab(id);
         self.mark_state_dirty();
@@ -2391,6 +2443,24 @@ impl BrowserView {
                 .map(|tab| tab.url.clone())
                 .unwrap_or_else(|| "about:blank".into());
             self.create_engine_tab(active, &url);
+            if closing_active {
+                let editor_text = if url == "about:blank" { "" } else { &url };
+                self.address
+                    .update(cx, |input, cx| input.set_text(editor_text, cx));
+                if let Some(engine) = &self.engine {
+                    for tab in self
+                        .state
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.workspace == self.state.active_workspace)
+                    {
+                        engine.set_focused(tab.id, tab.id == active);
+                    }
+                }
+                self.requery_find_for_active_tab();
+            }
+        } else if closing_active {
+            self.address.update(cx, |input, cx| input.set_text("", cx));
         }
     }
 
@@ -2533,6 +2603,56 @@ impl BrowserView {
         if let (Some(engine), Some(active)) = (&self.engine, self.state.active_tab) {
             f(engine, active);
             self.wake_engine();
+        }
+    }
+
+    /// User-visible traversal is bounded by the browser-owned session stack, but
+    /// the actual operation is Servo session-history traversal so page state is
+    /// preserved. Servo 0.9's embedder-side `can_go_back` mirror can be stale in
+    /// multiprocess use, so the engine sends the traversal to the constellation,
+    /// which owns authoritative history; `UrlChanged` commits reconcile the index.
+    fn navigate_active_history(&mut self, back: bool) {
+        let Some(active) = self.state.active_tab else {
+            return;
+        };
+        let Some((entries, current)) = self.navigation_history.get(&active) else {
+            self.status = if back {
+                "No previous page".into()
+            } else {
+                "No next page".into()
+            };
+            return;
+        };
+        let target_index = if back {
+            current.checked_sub(1)
+        } else {
+            Some(*current + 1).filter(|index| *index < entries.len())
+        };
+        let Some(url) = target_index.and_then(|index| entries.get(index)).cloned() else {
+            self.status = if back {
+                "No previous page".into()
+            } else {
+                "No next page".into()
+            };
+            return;
+        };
+        if let Some(engine) = &self.engine {
+            self.pending_history_traversal.insert(active, url.clone());
+            if if back {
+                engine.go_back(active)
+            } else {
+                engine.go_forward(active)
+            } {
+                self.status = if back {
+                    format!("Going back to {url}")
+                } else {
+                    format!("Going forward to {url}")
+                };
+                self.wake_engine();
+            } else {
+                self.pending_history_traversal.remove(&active);
+                self.status = "History tab is no longer available".into();
+            }
         }
     }
 
@@ -2893,7 +3013,7 @@ impl BrowserView {
             .collect();
         let count = close.len();
         for id in close {
-            self.close_tab(id);
+            self.close_tab(id, cx);
         }
         self.status = if count == 0 {
             "No unpinned tabs to close".into()
@@ -3564,7 +3684,25 @@ impl BrowserView {
         (x, y, width, height)
     }
 
-    fn forward_key(&self, key: &gpui::Keystroke, down: bool) {
+    fn track_modifier_key(&mut self, key: &gpui::Keystroke, down: bool) {
+        match key.key.as_str() {
+            "shift" => self.keyboard_shift_pressed = down,
+            "control" => self.keyboard_control_pressed = down,
+            "alt" => self.keyboard_alt_pressed = down,
+            _ => {
+                self.keyboard_shift_pressed = key.modifiers.shift;
+                self.keyboard_control_pressed = key.modifiers.control;
+                self.keyboard_alt_pressed = key.modifiers.alt;
+            }
+        }
+    }
+
+    fn modifier_key(key: &gpui::Keystroke) -> bool {
+        matches!(key.key.as_str(), "shift" | "control" | "alt")
+    }
+
+    fn forward_key(&mut self, key: &gpui::Keystroke, down: bool) {
+        self.track_modifier_key(key, down);
         let Some(active) = self.state.active_tab else {
             return;
         };
@@ -3643,6 +3781,20 @@ impl BrowserView {
             0.0
         };
         if let Some(engine) = &self.engine {
+            // Visibility must be restored before resizing: Servo can drop or ignore
+            // a resize sent while a webview is still hidden, and caching that size
+            // here would otherwise leave a newly split tab permanently blank.
+            for tab in &self.state.tabs {
+                let visible = panes.iter().any(|pane| pane.tab == tab.id);
+                engine.set_visible(tab.id, visible);
+                if !visible {
+                    let hidden_key = (1, 1, scale_key);
+                    if self.pane_sizes.get(&tab.id) != Some(&hidden_key) {
+                        self.pane_sizes.insert(tab.id, hidden_key);
+                        engine.resize(tab.id, dpi::PhysicalSize::new(1, 1));
+                    }
+                }
+            }
             for pane in panes {
                 let size = (
                     (pane.width * scale).round().max(1.0) as u32,
@@ -3655,17 +3807,6 @@ impl BrowserView {
                     self.pane_sizes.insert(pane.tab, key);
                     engine.resize(pane.tab, dpi::PhysicalSize::new(size.0, size.1));
                     engine.set_scale(pane.tab, scale);
-                }
-            }
-            for tab in &self.state.tabs {
-                let visible = panes.iter().any(|pane| pane.tab == tab.id);
-                engine.set_visible(tab.id, visible);
-                if !visible {
-                    let hidden_key = (1, 1, scale_key);
-                    if self.pane_sizes.get(&tab.id) != Some(&hidden_key) {
-                        self.pane_sizes.insert(tab.id, hidden_key);
-                        engine.resize(tab.id, dpi::PhysicalSize::new(1, 1));
-                    }
                 }
             }
             self.wake_engine();
@@ -4204,7 +4345,7 @@ impl BrowserView {
                             "Close tab",
                             false,
                             cx.listener(move |this, _, _, cx| {
-                                this.close_tab(id);
+                                this.close_tab(id, cx);
                                 cx.notify();
                             }),
                         )
@@ -4367,9 +4508,7 @@ impl BrowserView {
                     "Back",
                     !can_back,
                     cx.listener(|this, _, _, cx| {
-                        this.active_engine_call(|engine, id| {
-                            engine.go_back(id);
-                        });
+                        this.navigate_active_history(true);
                         cx.notify();
                     }),
                 )
@@ -4382,9 +4521,7 @@ impl BrowserView {
                     "Forward",
                     !can_forward,
                     cx.listener(|this, _, _, cx| {
-                        this.active_engine_call(|engine, id| {
-                            engine.go_forward(id);
-                        });
+                        this.navigate_active_history(false);
                         cx.notify();
                     }),
                 )
@@ -4679,7 +4816,7 @@ impl BrowserView {
                                     "Close tab",
                                     false,
                                     cx.listener(move |this, _, _, cx| {
-                                        this.close_tab(id);
+                                        this.close_tab(id, cx);
                                         cx.notify();
                                     }),
                                 )
@@ -5182,7 +5319,7 @@ impl BrowserView {
                     "Close pane tab",
                     false,
                     cx.listener(move |this, _, _, cx| {
-                        this.close_tab(tab_id);
+                        this.close_tab(tab_id, cx);
                         cx.notify();
                     }),
                 )
@@ -5582,9 +5719,15 @@ impl BrowserView {
                     window.focus(&this.web_focus.clone(), cx);
                     if let Some((target, point)) = this.web_target(event.position) {
                         let glance_click = match this.state.settings.glance_trigger {
-                            zen_state::GlanceTrigger::AltClick => event.modifiers.alt,
-                            zen_state::GlanceTrigger::CtrlClick => event.modifiers.control,
-                            zen_state::GlanceTrigger::ShiftClick => event.modifiers.shift,
+                            zen_state::GlanceTrigger::AltClick => {
+                                event.modifiers.alt || this.keyboard_alt_pressed
+                            }
+                            zen_state::GlanceTrigger::CtrlClick => {
+                                event.modifiers.control || this.keyboard_control_pressed
+                            }
+                            zen_state::GlanceTrigger::ShiftClick => {
+                                event.modifiers.shift || this.keyboard_shift_pressed
+                            }
                         };
                         if let Some(engine) = &this.engine {
                             if glance_click {
@@ -5711,10 +5854,18 @@ impl BrowserView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
-                this.forward_key(&event.keystroke, true);
+                if Self::modifier_key(&event.keystroke) {
+                    this.track_modifier_key(&event.keystroke, true);
+                } else {
+                    this.forward_key(&event.keystroke, true);
+                }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                this.forward_key(&event.keystroke, false);
+                if Self::modifier_key(&event.keystroke) {
+                    this.track_modifier_key(&event.keystroke, false);
+                } else {
+                    this.forward_key(&event.keystroke, false);
+                }
             }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<SplitDividerDrag>, _, cx| {
@@ -6303,7 +6454,7 @@ impl BrowserView {
                             .map(|item| item.id)
                             .collect();
                         for duplicate in duplicates {
-                            this.close_tab(duplicate);
+                            this.close_tab(duplicate, cx);
                         }
                         cx.notify();
                     },
@@ -6318,7 +6469,7 @@ impl BrowserView {
                     false,
                     cx,
                     move |this, _, cx| {
-                        this.close_tab(tab_id);
+                        this.close_tab(tab_id, cx);
                         cx.notify();
                     },
                 )
@@ -6661,6 +6812,11 @@ impl BrowserView {
 
     fn render_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
+        let can_back = self
+            .state
+            .active_tab
+            .and_then(|active| self.navigation_history.get(&active))
+            .is_some_and(|(_, current)| *current > 0);
         div()
             .absolute()
             .left(px(8.0))
@@ -6680,12 +6836,10 @@ impl BrowserView {
                     "menu-back",
                     IconName::ArrowLeft,
                     "Back",
-                    false,
+                    !can_back,
                     cx,
                     |this, _, cx| {
-                        this.active_engine_call(|engine, id| {
-                            engine.go_back(id);
-                        });
+                        this.navigate_active_history(true);
                         cx.notify();
                     },
                 )
@@ -7310,6 +7464,7 @@ impl BrowserView {
             self.frame_cache.clear();
             self.favicon_cache.clear();
             self.navigation_history.clear();
+            self.pending_history_traversal.clear();
             self.pane_sizes.clear();
             self.embedder_controls.clear();
             self.pending_mouse_inputs.clear();
@@ -7938,6 +8093,7 @@ impl BrowserView {
                             .update(cx, |input, cx| input.set_text(value, cx));
                     }
                     self.last_prompt_seeded = Some(id);
+                    self.prompt_focus_pending = Some(id);
                 }
                 let _ = generation;
             }
@@ -7994,9 +8150,18 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn render_controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         self.update_presented_control(cx);
+        if let Some((id, _)) = self.presented_control
+            && self.prompt_focus_pending == Some(id)
+        {
+            self.prompt_focus_pending = None;
+            let focus = self.prompt_input.read(cx).focus().clone();
+            window.defer(cx, move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
         let active = self.state.active_tab;
         let control = active
             .and_then(|active| self.embedder_controls.get(&active)?.first())
@@ -8362,18 +8527,28 @@ impl BrowserView {
             | None => div().into_any_element(),
         };
         let menu_position = match control {
-            Some(servo::EmbedderControl::ContextMenu(menu)) => {
-                let rect = menu.position();
-                let (origin_x, origin_y) = self.content_origin();
-                let pane =
-                    active.and_then(|active| self.panes.iter().find(|pane| pane.tab == active));
-                Some((
-                    origin_x + pane.map_or(0.0, |pane| pane.x) + rect.min.x as f32,
-                    origin_y + pane.map_or(0.0, |pane| pane.y) + rect.min.y as f32,
-                ))
-            }
+            Some(servo::EmbedderControl::ContextMenu(menu)) => Some((menu.position(), false)),
+            Some(servo::EmbedderControl::SelectElement(select)) => Some((select.position(), true)),
             _ => None,
-        };
+        }
+        .map(|(rect, below_control)| {
+            let (origin_x, origin_y) = self.content_origin();
+            let pane = active.and_then(|active| self.panes.iter().find(|pane| pane.tab == active));
+            let split_active = active
+                .and_then(|active| self.state.split_for_tab(active))
+                .is_some();
+            let scale = window.scale_factor().max(0.01);
+            let header_height = if split_active { 36.0 } else { 0.0 };
+            let control_y = if below_control {
+                rect.max.y as f32 + 4.0
+            } else {
+                rect.min.y as f32
+            };
+            (
+                origin_x + pane.map_or(0.0, |pane| pane.x) + rect.min.x as f32 / scale,
+                origin_y + pane.map_or(0.0, |pane| pane.y) + header_height + control_y / scale,
+            )
+        });
         let framed = div()
             .rounded_lg()
             .border_1()
@@ -9245,12 +9420,26 @@ impl Render for BrowserView {
             .font_family(font_family)
             .key_context("ZenBrowser")
             .track_focus(&self.web_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                if Self::modifier_key(&event.keystroke) {
+                    this.forward_key(&event.keystroke, true);
+                } else {
+                    this.track_modifier_key(&event.keystroke, true);
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if Self::modifier_key(&event.keystroke) {
+                    this.forward_key(&event.keystroke, false);
+                } else {
+                    this.track_modifier_key(&event.keystroke, false);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 this.new_tab_and_focus_address(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 if let Some(active) = this.state.active_tab {
-                    this.close_tab(active);
+                    this.close_tab(active, cx);
                 }
                 cx.notify();
             }))
@@ -9292,15 +9481,11 @@ impl Render for BrowserView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
-                this.active_engine_call(|engine, id| {
-                    engine.go_back(id);
-                });
+                this.navigate_active_history(true);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| {
-                this.active_engine_call(|engine, id| {
-                    engine.go_forward(id);
-                });
+                this.navigate_active_history(false);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
@@ -9679,7 +9864,7 @@ impl Render for BrowserView {
                     .active_tab
                     .and_then(|active| self.embedder_controls.get(&active))
                     .is_some_and(|controls| !controls.is_empty()),
-                |el| el.child(self.render_controls(cx)),
+                |el| el.child(self.render_controls(window, cx)),
             )
             .when(self._glance.is_some(), |el| {
                 el.child(self.render_glance(window, cx))
@@ -9863,10 +10048,11 @@ mod tests {
         download_content_type_is_browser_renderable, download_content_type_is_saveable_text,
         download_file_name, drain_coalesced_mouse_inputs, find_bar_width, find_response_applies,
         glance_overlay_size, history_is_private, inherited_private, palette_layout,
-        push_bounded_mouse_input, scroll_offset_for_url, shifted_split_ratios,
-        suspension_check_is_stale, unique_download_path, unload_request_outcome,
+        push_bounded_mouse_input, record_navigation_history, scroll_offset_for_url,
+        shifted_split_ratios, suspension_check_is_stale, unique_download_path,
+        unload_request_outcome,
     };
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use zen_engine::servo;
     use zen_state::BrowserState;
@@ -9917,6 +10103,35 @@ mod tests {
         assert_ne!(next, root.join("download.txt"));
         assert!(next.starts_with(&root));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn browser_owned_history_distinguishes_traversal_reload_and_new_commits() {
+        let tab = zen_state::TabId::new();
+        let mut history = HashMap::new();
+        record_navigation_history(&mut history, tab, "http://local/one", false);
+        record_navigation_history(&mut history, tab, "http://local/two", false);
+        record_navigation_history(&mut history, tab, "http://local/two", false);
+        assert_eq!(
+            history.get(&tab),
+            Some(&(
+                vec!["http://local/one".into(), "http://local/two".into()],
+                1
+            ))
+        );
+        record_navigation_history(&mut history, tab, "http://local/one", true);
+        assert_eq!(history.get(&tab).map(|(_, current)| *current), Some(0));
+        record_navigation_history(&mut history, tab, "http://local/two", true);
+        assert_eq!(history.get(&tab).map(|(_, current)| *current), Some(1));
+        record_navigation_history(&mut history, tab, "http://local/one", true);
+        record_navigation_history(&mut history, tab, "http://local/three", false);
+        assert_eq!(
+            history.get(&tab),
+            Some(&(
+                vec!["http://local/one".into(), "http://local/three".into()],
+                1
+            ))
+        );
     }
 
     #[test]

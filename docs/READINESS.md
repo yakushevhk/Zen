@@ -27,7 +27,7 @@ cargo test --workspace
 scripts/test-engine.sh
 cargo build --release -p zen-browser
 scripts/package-linux.sh
-python3 scripts/benchmark.py --runs 1 --kinds rust --output docs/evidence/closure-2304/benchmark-candidate-r1.json
+python3 scripts/benchmark.py --runs 1 --kinds rust --output docs/evidence/closure-2304/benchmark-candidate-final.json
 ```
 
 Benchmarks were run inside `unshare -Urn` with loopback enabled so external network access stayed fail-closed. The full evidence index and fresh screenshots/video references are in `docs/TESTING.md`; the complete PASS/PARTIAL/FAIL/BLOCKED/UNSUPPORTED control matrix is in `docs/PARITY.md`.

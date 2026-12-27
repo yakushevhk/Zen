@@ -9,22 +9,22 @@
     {
       "kind": "rust",
       "tabs": 1,
-      "reload_input_to_render_beacon_ms": 54.5
+      "reload_input_to_render_beacon_ms": 46.4
     },
     {
       "kind": "rust",
       "tabs": 5,
-      "reload_input_to_render_beacon_ms": 66.2
+      "reload_input_to_render_beacon_ms": 70.3
     },
     {
       "kind": "rust",
       "tabs": 20,
-      "reload_input_to_render_beacon_ms": 40.1
+      "reload_input_to_render_beacon_ms": 65.2
     },
     {
       "kind": "rust",
       "tabs": 50,
-      "reload_input_to_render_beacon_ms": 54.2
+      "reload_input_to_render_beacon_ms": 48.9
     }
   ]
 }
