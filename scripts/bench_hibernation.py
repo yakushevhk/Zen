@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -54,6 +55,22 @@ def snapshot(proc):
         "threads": threads,
         "cpu_seconds": cpus,
     }
+
+
+def start_peak_sampler(proc, interval=0.1):
+    stop_event = threading.Event()
+    peak = {"rss_kib": 0, "pss_kib": 0}
+
+    def sample():
+        while not stop_event.is_set():
+            current = snapshot(proc)
+            peak["rss_kib"] = max(peak["rss_kib"], current["rss_kib"])
+            peak["pss_kib"] = max(peak["pss_kib"], current["pss_kib"])
+            stop_event.wait(interval)
+
+    thread = threading.Thread(target=sample, daemon=True)
+    thread.start()
+    return stop_event, peak, thread
 
 
 def wait_for_child_count(proc, expected, timeout):
@@ -154,6 +171,7 @@ def run_case(binary, size, mode, run_index, display, keep):
             start_new_session=True,
         )
     started = time.monotonic()
+    peak_stop, peak, peak_thread = start_peak_sampler(proc)
     try:
         expected = size if mode == "live-control" else min(size, 9)
         if mode == "hibernated" and expected < size:
@@ -209,9 +227,13 @@ def run_case(binary, size, mode, run_index, display, keep):
             "idle_cpu_percent_one_core_units": round(cpu_percent, 2),
             "restore_latency_ms": restore_ms,
             **{key: after[key] for key in ("processes", "content_processes", "rss_kib", "pss_kib", "fds", "threads")},
+            "peak_rss_kib": peak["rss_kib"],
+            "peak_pss_kib": peak["pss_kib"],
         }
         return result
     finally:
+        peak_stop.set()
+        peak_thread.join(timeout=1)
         stop_process(proc)
 
 
@@ -235,6 +257,8 @@ def aggregate(runs):
             "idle_cpu_percent_one_core_units",
             "rss_kib",
             "pss_kib",
+            "peak_rss_kib",
+            "peak_pss_kib",
             "processes",
             "content_processes",
             "fds",

@@ -4,9 +4,9 @@
 
 Measured on the same VM: Ubuntu 22.04.5, Linux 6.8.0-1060-aws, x86_64, 8 logical CPUs, X11/Xvfb, controlled `fixtures/browser-test.html` over loopback HTTP. Baseline was the preserved initial-main release binary (`2462c92fdd1cb721921dd508471fe9b27a42aa69`, sha256 `b1dc265165d1bb7b822d8f0f31d4582dd831d3a17fed0da0062bcf17fc695dcb`); candidate sha256 was `add4841686d2cc05c0a19144a4b8ce51fa1045c4d934613a2a0bfcbd996f6a22`; upstream was Zen Browser stable 1.28b/Firefox 162.0.2. Upstream was run in a network namespace with only loopback available.
 
-**Important limitation:** each row is one run, not a statistically robust benchmark. Differences near measurement noise must not be generalized. The upstream browser uses a different process/cache/tab-pooling model, so process counts and memory are not implementation-normalized. These rows answer only what was externally observed for this fixture on this VM. The checked-in harness was corrected after the run so an upstream symlinked install reports the resolved installation size; the actual upstream install tree was about 416 MiB.
+**Important limitation:** each row is one run, not a statistically robust benchmark. Differences near measurement noise must not be generalized. The upstream browser uses a different process/cache/tab-pooling model, so process counts and memory are not implementation-normalized. These rows answer only what was externally observed for this fixture on this VM. RSS/PSS are process-tree sums. “Settled” is the maximum of two post-load samples; “peak” is the maximum seen by a 50 ms sampler during the benchmark run, so it is a sampled peak rather than a theoretically perfect instantaneous high-water mark.
 
-Raw data: `evidence/closure-2304/benchmark-baseline-r1.json`, `benchmark-candidate-final.json`, `benchmark-upstream-r1.json`, `interaction-baseline-r1.json`, `interaction-candidate-final.json`, `interaction-upstream-r1.json`, and `hibernation-benchmark-final.json`.
+Raw data: `evidence/closure-2304/benchmark-baseline-final.json`, `benchmark-candidate-final.json`, `benchmark-upstream-final.json`, `interaction-baseline-r1.json`, `interaction-candidate-final.json`, `interaction-upstream-r1.json`, and `hibernation-benchmark-final.json`.
 
 ### Startup and first render beacon
 
@@ -14,38 +14,38 @@ Raw data: `evidence/closure-2304/benchmark-baseline-r1.json`, `benchmark-candida
 
 | Browser | Cold startup ms | Warm startup ms | Cold render beacon ms | Warm render beacon ms |
 |---|---:|---:|---:|---:|
-| Baseline Rust | 243.0 | 195.0 | 797.5 | 817.2 |
-| Candidate Rust | 137.3 | 133.9 | 348.8 | 247.1 |
-| Upstream Zen 1.28b | 1088.2 | 805.7 | 1643.0 | 1539.3 |
+| Baseline Rust | 370.0 | 206.1 | 1254.3 | 869.8 |
+| Candidate Rust | 207.2 | 216.1 | 727.1 | 897.3 |
+| Upstream Zen 1.28b | 1132.0 | 761.4 | 1649.6 | 1438.3 |
 
 ![Startup graph](evidence/closure-2304/benchmark-startup.svg)
 
 ### Live-tab memory, CPU and process count
 
-RSS/PSS sum the whole child process tree. CPU values are percent of one logical core. Scroll CPU is measured during synthetic real-wheel scrolling, not a latency measurement.
+CPU values are percent of one logical core. Scroll CPU is measured during synthetic real-wheel scrolling, not a latency measurement.
 
-| Browser | Tabs | RSS MiB | PSS MiB | Processes | Idle CPU % | Startup/load CPU % | Scroll CPU % |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Baseline | 1 | 455.7 | 338.8 | 2 | 0.33 | 46.12 | 48.53 |
-| Candidate | 1 | 445.0 | 267.2 | 2 | 0.66 | 14.74 | 37.98 |
-| Upstream | 1 | 1561.5 | 623.4 | 13 | 32.83 | 112.15 | 41.04 |
-| Baseline | 5 | 1082.4 | 594.8 | 6 | 0.00 | 60.72 | 57.50 |
-| Candidate | 5 | 1064.4 | 530.4 | 6 | 0.66 | 28.29 | 40.50 |
-| Upstream | 5 | 2481.6 | 936.6 | 20 | 38.49 | 170.80 | 41.74 |
-| Baseline | 20 | 3439.4 | 1503.9 | 21 | 0.33 | 131.38 | 50.54 |
-| Candidate | 20 | 3436.7 | 1459.0 | 21 | 0.33 | 109.98 | 55.44 |
-| Upstream | 20 | 3683.4 | 1946.3 | 22 | 294.08 | 172.23 | 40.02 |
-| Baseline | 50 | 8139.5 | 3290.8 | 51 | 15.38 | 242.41 | 52.25 |
-| Candidate | 50 | 8164.7 | 3267.8 | 51 | 1.28 | 237.55 | 41.70 |
-| Upstream | 50 | 2162.2 | 1370.8 | 11 | 146.55 | 159.17 | 188.67 |
+| Browser | Tabs | Peak RSS MiB | Peak PSS MiB | Settled RSS MiB | Settled PSS MiB | Processes | Idle CPU % | Startup/load CPU % | Scroll CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 1 | 495.1 | 382.0 | 452.7 | 339.6 | 2 | 0.33 | 44.97 | 59.83 |
+| Baseline | 5 | 1106.5 | 619.8 | 1087.3 | 600.5 | 6 | 0.66 | 61.72 | 46.56 |
+| Baseline | 20 | 3470.0 | 1537.0 | 3434.8 | 1501.7 | 21 | 0.33 | 133.46 | 45.50 |
+| Baseline | 50 | 8186.8 | 3333.8 | 8153.4 | 3300.9 | 51 | 5.71 | 249.98 | 52.89 |
+| Candidate | 1 | 490.5 | 377.9 | 450.4 | 337.8 | 2 | 0.33 | 48.52 | 50.84 |
+| Candidate | 5 | 1112.8 | 624.7 | 1086.7 | 598.7 | 6 | 0.00 | 67.41 | 47.50 |
+| Candidate | 20 | 3492.7 | 1542.6 | 3462.5 | 1512.4 | 21 | 0.33 | 132.49 | 46.68 |
+| Candidate | 50 | 8218.4 | 3335.5 | 8197.5 | 3315.0 | 51 | 0.96 | 270.97 | 55.10 |
+| Upstream | 1 | 1559.3 | 672.6 | 1556.7 | 666.8 | 13 | 31.65 | 103.53 | 31.95 |
+| Upstream | 5 | 2500.4 | 997.6 | 2480.8 | 976.6 | 20 | 37.27 | 156.41 | 34.03 |
+| Upstream | 20 | 3694.9 | 1986.1 | 3686.7 | 1977.8 | 22 | 229.26 | 170.85 | 39.18 |
+| Upstream | 50 | 4213.2 | 2863.9 | 2406.2 | 1659.7 | 11 | 140.25 | 152.07 | 206.37 |
 
 ![Memory graph](evidence/closure-2304/benchmark-memory-rss.svg)
 
-Observations limited to this fixture/run: candidate and baseline are effectively unchanged; the small startup difference is within single-run noise. The Rust candidate used less memory than upstream at 1/5/20 mostly-idle controlled tabs, while upstream's 50-tab row had fewer resident processes because of Firefox process pooling/unloading behavior. Upstream consumed more CPU during load/idle settling in these rows. No universal performance winner is claimed.
+Observations limited to this fixture/run: candidate and baseline memory/process shape remain close; the startup differences are single-run observations and must not be generalized. The Rust candidate used less memory than upstream at 1/5/20 mostly-idle controlled tabs, while upstream's 50-tab settled row had fewer resident processes because of Firefox process pooling/unloading behavior. Upstream consumed more CPU during load/idle settling in these rows. No universal performance winner is claimed.
 
 ### Reload interaction latency
 
-`scripts/bench_interaction.py` measures externally timed Ctrl+R keypress to the controlled page's next double-`requestAnimationFrame` beacon. It includes key delivery, reload and rendering; it is not merely input dispatch and not a web-vitals metric.
+`scripts/bench_interaction.py` measures externally timed Ctrl+R keypress to the controlled page's next double-`requestAnimationFrame` beacon. It includes key delivery, reload and rendering; it is not merely input dispatch and not a web-vitals metric. These rows were not affected by the peak-memory sampler change.
 
 | Browser | 1 tab ms | 5 tabs ms | 20 tabs ms | 50 tabs ms |
 |---|---:|---:|---:|---:|
@@ -57,17 +57,17 @@ The upstream 50-tab value is a real measurement but likely reflects contention/p
 
 ### Hibernation and wake
 
-`scripts/bench_hibernation.py` used the candidate release binary on Xvfb 1280x900, one run per row, explicit opt-in hibernation with at most eight non-visible live background tabs. Restore latency is click-to-`LoadStatus::Complete` on the loopback fixture, not click-to-first-paint.
+`scripts/bench_hibernation.py` used the exact candidate release binary on Xvfb 1280x900, one run per row, explicit opt-in hibernation with at most eight non-visible live background tabs. Restore latency is click-to-`LoadStatus::Complete` on the loopback fixture, not click-to-first-paint. Settled memory is the post-settle snapshot; peak memory is sampled at 100 ms during startup, measurement and wake.
 
-| Size/mode | Settle seconds | RSS MiB | PSS MiB | Processes | Idle CPU % | Restore latency ms |
-|---|---:|---:|---:|---:|---:|---:|
-| 1 hibernation opt-in | 3.556 | 454.9 | 278.2 | 2 | 0.33 | — |
-| 5 hibernation opt-in | 3.561 | 1104.7 | 556.7 | 6 | 0.00 | — |
-| 20 hibernation opt-in | 4.938 | 1824.5 | 884.2 | 10 | 0.33 | 72 |
-| 50 hibernation opt-in | 7.878 | 2014.3 | 1074.9 | 10 | 0.33 | 87 |
-| 50 genuinely live control | 4.106 | 8357.8 | 3306.2 | 51 | 0.00 | — |
+| Size/mode | Settle seconds | Settled RSS MiB | Settled PSS MiB | Peak RSS MiB | Peak PSS MiB | Processes | Idle CPU % | Restore latency ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 hibernation opt-in | 3.052 | 454.8 | 340.3 | 454.8 | 340.3 | 2 | 0.00 | — |
+| 5 hibernation opt-in | 3.054 | 1094.3 | 593.0 | 1094.3 | 593.0 | 6 | 0.33 | — |
+| 20 hibernation opt-in | 4.443 | 1792.4 | 889.1 | 2320.9 | 1041.5 | 10 | 0.00 | 71 |
+| 50 hibernation opt-in | 9.449 | 2027.8 | 1126.2 | 5632.5 | 2344.0 | 10 | 0.33 | 59 |
+| 50 genuinely live control | 4.136 | 8366.5 | 3337.4 | 8366.5 | 3337.4 | 51 | 0.32 | — |
 
-At 50 controlled fixture tabs, opt-in hibernation reduced measured RSS by about 75.9% and PSS by about 67.5% versus the genuinely live control. This is not free memory or full session-state suspension: initial creation still peaks while tabs are opened, suspended pages are reloaded, and unsaved page state cannot be honestly preserved by this mechanism.
+At 50 controlled fixture tabs, opt-in hibernation reduced settled measured RSS by about 75.8% and PSS by about 66.3% versus the genuinely live control. Sampled peak reduction was smaller (32.7% RSS, 29.8% PSS) because all tabs must initially be created before inactive tabs can suspend. This is not free memory or full session-state suspension: suspended pages are reloaded, and unsaved page state cannot be honestly preserved by this mechanism.
 
 ## Reproduce
 

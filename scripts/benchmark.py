@@ -82,6 +82,24 @@ def tree_stats(proc):
     return rss, cpu, len(members), pss, fds
 
 
+def start_peak_sampler(proc, interval=0.05):
+    stop_event = threading.Event()
+    peak = {"rss": 0, "pss": 0, "fds": 0, "processes": 0}
+
+    def sample():
+        while not stop_event.is_set():
+            rss, _cpu, processes, pss, fds = tree_stats(proc)
+            peak["rss"] = max(peak["rss"], rss)
+            peak["pss"] = max(peak["pss"], pss)
+            peak["fds"] = max(peak["fds"], fds)
+            peak["processes"] = max(peak["processes"], processes)
+            stop_event.wait(interval)
+
+    thread = threading.Thread(target=sample, daemon=True)
+    thread.start()
+    return stop_event, peak, thread
+
+
 def window_visible(proc):
     for member in tree(proc):
         result = subprocess.run(
@@ -165,6 +183,7 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
         server_ref.paint_event.clear()
         server_ref.paint_at = None
     proc = psutil.Process(launch(kind, profile, url, tabs).pid)
+    peak_stop, peak, peak_thread = start_peak_sampler(proc)
     visible_ms = None
     deadline = time.perf_counter() + 25
     while time.perf_counter() < deadline:
@@ -211,6 +230,8 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
             scroll_cpu_percent = 100 * (scroll_cpu_after - scroll_cpu_before) / scroll_elapsed
         except (ValueError, OSError):
             pass
+    peak_stop.set()
+    peak_thread.join(timeout=1)
     stop(proc)
     paint_ms = None
     if server_ref is not None and server_ref.paint_event.is_set() and server_ref.paint_at is not None:
@@ -220,7 +241,10 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
         "first_render_beacon_ms": round(paint_ms, 1) if paint_ms is not None else None,
         "rss_mib": round(max(rss_before, rss_after) / 1024 / 1024, 1),
         "pss_mib": round(max(pss_before, pss_after) / 1024 / 1024, 1),
+        "peak_rss_mib": round(peak["rss"] / 1024 / 1024, 1),
+        "peak_pss_mib": round(peak["pss"] / 1024 / 1024, 1),
         "fd_count": max(fds_before, fds_after),
+        "peak_fd_count": peak["fds"],
         "idle_cpu_percent": round(cpu_percent, 2),
         "process_count": max(process_count_before, process_count_after),
         "startup_load_cpu_percent": round(100 * cpu_before / max(load_elapsed, 0.001), 2),
@@ -284,7 +308,10 @@ def summarize(data):
                     "tabs": group["tabs"],
                     "rss_mib": aggregate(group["rows"], "rss_mib"),
                     "pss_mib": aggregate(group["rows"], "pss_mib"),
+                    "peak_rss_mib": aggregate(group["rows"], "peak_rss_mib"),
+                    "peak_pss_mib": aggregate(group["rows"], "peak_pss_mib"),
                     "fd_count": aggregate(group["rows"], "fd_count"),
+                    "peak_fd_count": aggregate(group["rows"], "peak_fd_count"),
                     "idle_cpu_percent": aggregate(group["rows"], "idle_cpu_percent"),
                     "process_count": aggregate(group["rows"], "process_count"),
                     "startup_load_cpu_percent": aggregate(group["rows"], "startup_load_cpu_percent"),
@@ -323,7 +350,7 @@ def main():
             "machine": os.uname().machine,
             "cpus": psutil.cpu_count(),
         },
-        "method": "3+ externally timed process launches by default; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS sums the whole child process tree; idle CPU is a 3 second /proc CPU-time delta after a 4 second settle",
+        "method": "3+ externally timed process launches by default; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS/PSS sum the whole child process tree, with peak RSS/PSS sampled at 50 ms intervals during the run; idle CPU is a 3 second /proc CPU-time delta after a 4 second settle",
         "fixture": "fixtures/browser-test.html over local loopback HTTP",
         "sizes": {
             "rust_binary_mib": round(RUST_BIN.stat().st_size / 1024 / 1024, 1) if RUST_BIN.exists() else None,

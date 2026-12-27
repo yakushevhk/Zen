@@ -95,9 +95,9 @@ Fresh final evidence files are named `final-*.png` in `docs/evidence/closure-230
 
 Raw same-VM JSON and graphs:
 
-- `evidence/closure-2304/benchmark-baseline-r1.json`
+- `evidence/closure-2304/benchmark-baseline-final.json`
 - `evidence/closure-2304/benchmark-candidate-final.json`
-- `evidence/closure-2304/benchmark-upstream-r1.json`
+- `evidence/closure-2304/benchmark-upstream-final.json`
 - `evidence/closure-2304/interaction-baseline-r1.json`
 - `evidence/closure-2304/interaction-candidate-final.json`
 - `evidence/closure-2304/interaction-upstream-r1.json`
