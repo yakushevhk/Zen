@@ -1,0 +1,3 @@
+error: XDG_RUNTIME_DIR not set in the environment.
+error: XDG_RUNTIME_DIR not set in the environment.
+[2026-12-27T21:07:11Z INFO  zen] received signal 15; starting graceful browser shutdown

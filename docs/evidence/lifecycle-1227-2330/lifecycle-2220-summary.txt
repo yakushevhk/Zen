@@ -1,0 +1,13 @@
+overall=PASS
+sigterm-1 passed=True parent_rc=0 children_before=1 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/1 preexisting_preserved=None
+sigint-1 passed=True parent_rc=0 children_before=1 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/1 preexisting_preserved=None
+sighup-1 passed=True parent_rc=0 children_before=1 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/1 preexisting_preserved=None
+sigkill-1 passed=True parent_rc=-9 children_before=1 children_at_parent_exit=1 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/1 preexisting_preserved=True
+sigterm-10 passed=True parent_rc=0 children_before=10 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/10 preexisting_preserved=None
+sigint-10 passed=True parent_rc=0 children_before=10 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/10 preexisting_preserved=None
+sighup-10 passed=True parent_rc=0 children_before=10 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/10 preexisting_preserved=None
+sigkill-10 passed=True parent_rc=-9 children_before=10 children_at_parent_exit=9 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/1 preexisting_preserved=True
+sigterm-50 passed=True parent_rc=0 children_before=50 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/50 preexisting_preserved=None
+sigint-50 passed=True parent_rc=0 children_before=50 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/50 preexisting_preserved=None
+sighup-50 passed=True parent_rc=0 children_before=50 children_at_parent_exit=0 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/50 preexisting_preserved=None
+sigkill-50 passed=True parent_rc=-9 children_before=50 children_at_parent_exit=41 children_remaining=0 group_sentinel_alive=True same_group=True unrelated_alive=True/True session=ok/1 preexisting_preserved=True

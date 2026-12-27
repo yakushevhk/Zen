@@ -1,0 +1,39 @@
+127.0.0.1 - - [27/Dec/2026 20:40:47] "GET /visual-dashboard.html?seed=canonical HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:40:47] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:40:47] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:40:50] "GET /visual-dashboard.html?seed=canonical HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:40:50] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:40:50] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:40:56] "GET /visual-dashboard.html?window=rr-ab-a HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:40:56] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:40:56] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:05] "GET /visual-dashboard.html?window=rr-ab-b HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:05] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:05] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:17] "GET /visual-dashboard.html?seed=canonical HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:17] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:17] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:24] "GET /visual-dashboard.html?window=rr-ba-a HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:24] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:24] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:33] "GET /visual-dashboard.html?window=rr-ba-b HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:33] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:33] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:45] "GET /visual-dashboard.html?seed=canonical HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:45] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:45] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:50] "GET /visual-dashboard.html?window=rp-regular HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:50] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:50] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:41:59] "GET /visual-dashboard.html?window=rp-private HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:41:59] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:41:59] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:42:10] "GET /visual-dashboard.html?seed=canonical HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:42:10] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:42:10] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:42:15] "GET /visual-dashboard.html?window=crash-a HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:42:15] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:42:15] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [27/Dec/2026 20:42:23] "GET /visual-dashboard.html?window=crash-b HTTP/1.1" 200 -
+127.0.0.1 - - [27/Dec/2026 20:42:23] code 404, message File not found
+127.0.0.1 - - [27/Dec/2026 20:42:23] "GET /favicon.ico HTTP/1.1" 404 -

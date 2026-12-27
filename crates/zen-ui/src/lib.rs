@@ -449,25 +449,62 @@ fn download_file_name(url: &str) -> String {
     }
 }
 
-fn unique_download_path(root: &std::path::Path, file_name: &str) -> PathBuf {
-    let path = root.join(file_name);
-    if !path.exists() {
-        return path;
+fn download_candidate(root: &std::path::Path, file_name: &str, index: usize) -> PathBuf {
+    if index == 0 {
+        return root.join(file_name);
     }
     let (stem, extension) = file_name
         .rsplit_once('.')
         .map_or((file_name, ""), |(stem, extension)| (stem, extension));
-    for index in 1..1000 {
-        let candidate = if extension.is_empty() {
-            root.join(format!("{stem} ({index})"))
-        } else {
-            root.join(format!("{stem} ({index}).{extension}"))
-        };
-        if !candidate.exists() {
-            return candidate;
-        }
+    if extension.is_empty() {
+        root.join(format!("{stem} ({index})"))
+    } else {
+        root.join(format!("{stem} ({index}).{extension}"))
     }
-    root.join(format!("download-{}.txt", uuid::Uuid::new_v4()))
+}
+
+fn write_unique_download_atomic(
+    root: &std::path::Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let temporary = root.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| format!("creating temporary download: {error}"))?;
+        use std::io::Write as _;
+        file.write_all(bytes)
+            .map_err(|error| format!("writing temporary download: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("syncing temporary download: {error}"))?;
+        drop(file);
+        for index in 0..1000 {
+            let candidate = download_candidate(root, file_name, index);
+            match std::fs::hard_link(&temporary, &candidate) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&temporary);
+                    if let Ok(directory) = std::fs::File::open(root) {
+                        let _ = directory.sync_all();
+                    }
+                    return Ok(candidate);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("committing download: {error}")),
+            }
+        }
+        Err("too many downloads use the same file name".into())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
@@ -1076,7 +1113,7 @@ impl BrowserView {
         let mut config = EngineConfig {
             config_dir: profile
                 .prepare_engine_dir()
-                .unwrap_or_else(|_| profile.root.join("engine")),
+                .unwrap_or_else(|_| profile.engine_config_dir()),
             temporary_storage: private,
             ..EngineConfig::default()
         };
@@ -3220,12 +3257,7 @@ impl BrowserView {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
             }
-            let path = unique_download_path(&root, &request.file_name);
-            let temporary = path.with_extension("part");
-            std::fs::write(&temporary, &bytes)
-                .map_err(|error| format!("writing download: {error}"))?;
-            std::fs::rename(&temporary, &path)
-                .map_err(|error| format!("committing download: {error}"))?;
+            let path = write_unique_download_atomic(&root, &request.file_name, &bytes)?;
             Ok((path, bytes.len() as u64))
         });
         match outcome {
@@ -4446,7 +4478,13 @@ impl BrowserView {
     fn warning_strip_height(&self) -> f32 {
         if self.warning_expanded {
             if self.viewport_width < 520.0 {
-                150.0
+                if self.profile.state_read_only {
+                    178.0
+                } else {
+                    150.0
+                }
+            } else if self.profile.state_read_only {
+                104.0
             } else {
                 84.0
             }
@@ -4459,10 +4497,15 @@ impl BrowserView {
 
     fn security_warning_text(&self, expanded: bool) -> String {
         if !expanded {
-            return if self.remote_unsafe_allowed {
-                "Unsafe preview: unsandboxed content; remote explicitly enabled. Details".into()
+            let base = if self.remote_unsafe_allowed {
+                "Unsafe preview: unsandboxed content; remote explicitly enabled."
             } else {
-                "Unsafe preview: unsandboxed content; local-only. Details".into()
+                "Unsafe preview: unsandboxed content; local-only."
+            };
+            return if self.profile.state_read_only {
+                format!("{base} Read-only: no saves.")
+            } else {
+                format!("{base} Details")
             };
         }
         let mut text = if self.remote_unsafe_allowed {
@@ -4472,6 +4515,9 @@ impl BrowserView {
         };
         if self.sandbox_requested {
             text.push_str(" ZEN_ENABLE_SANDBOX was requested, but no OS sandbox could be verified — the posture above is the attested one, not the requested one.");
+        }
+        if self.profile.state_read_only {
+            text.push_str(" This secondary window is read-only: tab, workspace, bookmark, history, settings and session changes made here are not saved, so it cannot overwrite the primary profile. Cookies and site storage in this window are temporary and are discarded after a clean close.");
         }
         if !self.invalid_security_flags.is_empty() {
             text.push_str(" Ignored invalid environment: ");
@@ -12707,7 +12753,7 @@ mod tests {
         glance_overlay_size, history_is_private, inherited_private, palette_layout,
         parse_download_chunk_response, push_bounded_mouse_input, record_navigation_history,
         scroll_offset_for_url, shifted_split_ratios, suspension_check_is_stale,
-        unique_download_path, unload_request_outcome,
+        unload_request_outcome, write_unique_download_atomic,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -12752,13 +12798,48 @@ mod tests {
     }
 
     #[test]
-    fn unique_download_path_does_not_overwrite() {
+    fn concurrent_download_writes_never_clobber_or_duplicate_paths() {
         let root = std::env::temp_dir().join(format!("zen-download-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("download.txt"), b"old").unwrap();
-        let next = unique_download_path(&root, "download.txt");
-        assert_ne!(next, root.join("download.txt"));
-        assert!(next.starts_with(&root));
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let root = root.clone();
+            handles.push(std::thread::spawn(move || {
+                write_unique_download_atomic(
+                    &root,
+                    "download.txt",
+                    format!("payload-{index}").as_bytes(),
+                )
+                .unwrap()
+            }));
+        }
+        let mut paths = Vec::new();
+        let mut bodies = Vec::new();
+        for handle in handles {
+            let path = handle.join().unwrap();
+            bodies.push(std::fs::read_to_string(&path).unwrap());
+            paths.push(path);
+        }
+        assert_eq!(paths.len(), 8);
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            8
+        );
+        for index in 0..8 {
+            assert!(
+                bodies
+                    .iter()
+                    .any(|body| body == &format!("payload-{index}"))
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&root)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+                .count(),
+            0
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

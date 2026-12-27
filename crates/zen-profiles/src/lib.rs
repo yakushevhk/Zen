@@ -13,18 +13,32 @@ use zen_state::BrowserState;
 #[derive(Clone, Debug)]
 pub struct Profile {
     pub name: String,
+    /// Canonical regular-profile root used for the shared session snapshot. For a
+    /// secondary window this is still the primary profile root, not a hidden divergent
+    /// per-window session root.
     pub root: PathBuf,
+    /// Per-process scratch root used for engine storage in secondary windows. It never
+    /// receives session.json and is removed when that window's owner lock drops.
+    pub scratch_root: PathBuf,
     pub private: bool,
+    /// Secondary regular windows are explicit read-only snapshots: they may browse using
+    /// the state loaded at startup, but they never write the canonical session or clean
+    /// shutdown marker. This protects data while live multi-window synchronization is absent.
+    pub state_read_only: bool,
 }
 
 #[derive(Debug)]
 pub struct ProfileLock {
     path: PathBuf,
+    cleanup_root: Option<PathBuf>,
 }
 
 impl Drop for ProfileLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        if let Some(root) = &self.cleanup_root {
+            let _ = fs::remove_dir_all(root);
+        }
     }
 }
 
@@ -45,8 +59,10 @@ impl Profile {
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
         Ok(Self {
             name: safe,
+            scratch_root: root.clone(),
             root,
             private: false,
+            state_read_only: false,
         })
     }
 
@@ -63,8 +79,10 @@ impl Profile {
             return Ok((
                 Self {
                     name: safe,
+                    scratch_root: root.clone(),
                     root,
                     private: false,
+                    state_read_only: false,
                 },
                 lock,
             ));
@@ -78,12 +96,23 @@ impl Profile {
             fs::create_dir_all(&instance_root)
                 .with_context(|| format!("creating {}", instance_root.display()))?;
             let lock_path = instance_root.join("owner.lock");
-            if let Some(lock) = acquire_lock(&lock_path)? {
+            if let Some(mut lock) = acquire_lock(&lock_path)? {
+                cleanup_stale_instance_scratch(&instance_root);
+                let scratch_root = instance_root.join(format!(
+                    "scratch-{}-{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                fs::create_dir_all(&scratch_root)
+                    .with_context(|| format!("creating {}", scratch_root.display()))?;
+                lock.cleanup_root = Some(scratch_root.clone());
                 return Ok((
                     Self {
                         name: format!("{safe}-window-{slot}"),
-                        root: instance_root,
+                        scratch_root,
+                        root: root.clone(),
                         private: false,
+                        state_read_only: true,
                     },
                     lock,
                 ));
@@ -110,8 +139,10 @@ impl Profile {
                 Ok(()) => {
                     return Ok(Self {
                         name: "private".into(),
+                        scratch_root: root.clone(),
                         root,
                         private: true,
+                        state_read_only: false,
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -124,7 +155,7 @@ impl Profile {
     }
 
     pub fn engine_config_dir(&self) -> PathBuf {
-        self.root.join("engine")
+        self.scratch_root.join("engine")
     }
 
     pub fn session_path(&self) -> PathBuf {
@@ -142,16 +173,18 @@ impl Profile {
     }
 
     pub fn mark_started(&self) -> Result<bool> {
-        let crashed = self.clean_shutdown_path().exists();
-        if self.private {
+        if self.private || self.state_read_only {
             return Ok(false);
         }
+        let crashed = self.clean_shutdown_path().exists();
         fs::write(self.clean_shutdown_path(), b"running").context("marking browser startup")?;
         Ok(crashed)
     }
 
     pub fn mark_clean_shutdown(&self) {
-        let _ = fs::remove_file(self.clean_shutdown_path());
+        if !self.state_read_only {
+            let _ = fs::remove_file(self.clean_shutdown_path());
+        }
     }
 
     pub fn load_session(&self) -> Result<Option<BrowserState>> {
@@ -170,7 +203,7 @@ impl Profile {
     }
 
     pub fn save_session(&self, state: &BrowserState) -> Result<()> {
-        if self.private {
+        if self.private || self.state_read_only {
             return Ok(());
         }
         let path = self.session_path();
@@ -689,6 +722,16 @@ fn sanitized_settings(input: &zen_state::BrowserSettings) -> zen_state::BrowserS
     settings
 }
 
+fn cleanup_stale_instance_scratch(instance_root: &Path) {
+    if let Ok(entries) = fs::read_dir(instance_root) {
+        for entry in entries.filter_map(Result::ok) {
+            if entry.file_name().to_string_lossy().starts_with("scratch-") {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
 fn acquire_lock(path: &Path) -> Result<Option<ProfileLock>> {
     for _ in 0..2 {
         match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -699,6 +742,7 @@ fn acquire_lock(path: &Path) -> Result<Option<ProfileLock>> {
                     .with_context(|| format!("syncing {}", path.display()))?;
                 return Ok(Some(ProfileLock {
                     path: path.to_path_buf(),
+                    cleanup_root: None,
                 }));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -821,12 +865,20 @@ mod tests {
     }
 
     #[test]
-    fn owned_profile_windows_use_independent_session_roots() {
+    fn owned_profile_windows_share_session_but_not_engine_scratch() {
         let root = test_root("owned-profile");
         let (first, first_lock) = Profile::open_owned_in("default", &root).unwrap();
         let (second, second_lock) = Profile::open_owned_in("default", &root).unwrap();
-        assert_ne!(first.session_path(), second.session_path());
-        assert!(second.root.ends_with("instances/window-1"));
+        assert_eq!(first.session_path(), second.session_path());
+        assert_eq!(first.root, second.root);
+        assert_ne!(first.engine_config_dir(), second.engine_config_dir());
+        assert!(!first.state_read_only);
+        assert!(second.state_read_only);
+        assert!(
+            second
+                .scratch_root
+                .starts_with(first.root.join("instances"))
+        );
 
         let mut first_state = BrowserState::default();
         first_state.new_tab("https://first.test", false);
@@ -834,19 +886,120 @@ mod tests {
         second_state.new_tab("https://second.test", false);
         first.save_session(&first_state).unwrap();
         second.save_session(&second_state).unwrap();
-        assert_eq!(
-            first.load_session().unwrap().unwrap().tabs[0].url,
-            "https://first.test"
-        );
-        assert_eq!(
-            second.load_session().unwrap().unwrap().tabs[0].url,
-            "https://second.test"
+        let canonical = first.load_session().unwrap().unwrap();
+        assert_eq!(canonical.tabs[0].url, "https://first.test");
+        assert!(
+            !canonical
+                .tabs
+                .iter()
+                .any(|tab| tab.url == "https://second.test")
         );
 
+        let second_scratch = second.scratch_root.clone();
+        drop(second);
+        drop(second_lock);
+        assert!(!second_scratch.exists());
         drop(first_lock);
         let (primary_again, _lock) = Profile::open_owned_in("default", &root).unwrap();
         assert_eq!(primary_again.session_path(), first.session_path());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn owned_secondary_window_reads_primary_snapshot_without_clobbering() {
+        let root = test_root("owned-shared-snapshot");
+        let (first, first_lock) = Profile::open_owned_in("default", &root).unwrap();
+        let mut first_state = BrowserState::default();
+        first_state.new_tab("https://primary-sentinel.test", false);
+        first.save_session(&first_state).unwrap();
+
+        let (second, second_lock) = Profile::open_owned_in("default", &root).unwrap();
+        assert_eq!(second.session_path(), first.session_path());
+        let loaded = second.load_session().unwrap().unwrap();
+        assert_eq!(loaded.tabs[0].url, "https://primary-sentinel.test");
+
+        let mut second_state = BrowserState::default();
+        second_state.new_tab("https://secondary-unpersisted.test", false);
+        second.save_session(&second_state).unwrap();
+        let canonical = first.load_session().unwrap().unwrap();
+        assert_eq!(canonical.tabs[0].url, "https://primary-sentinel.test");
+        assert!(
+            !canonical
+                .tabs
+                .iter()
+                .any(|tab| tab.url == "https://secondary-unpersisted.test")
+        );
+
         drop(second_lock);
+        drop(first_lock);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_same_profile_opens_have_exactly_one_writer() {
+        let root = test_root("owned-concurrent-open");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let root = root.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                Profile::open_owned_in("default", &root).unwrap()
+            }));
+        }
+        let opened: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(
+            opened
+                .iter()
+                .filter(|(profile, _)| !profile.state_read_only)
+                .count(),
+            1
+        );
+        assert_eq!(
+            opened
+                .iter()
+                .filter(|(profile, _)| profile.state_read_only)
+                .count(),
+            7
+        );
+        let primary_session = opened
+            .iter()
+            .find(|(profile, _)| !profile.state_read_only)
+            .map(|(profile, _)| profile.session_path())
+            .unwrap();
+        assert!(
+            opened
+                .iter()
+                .all(|(profile, _)| profile.session_path() == primary_session)
+        );
+        let engine_dirs: std::collections::HashSet<_> = opened
+            .iter()
+            .map(|(profile, _)| profile.engine_config_dir())
+            .collect();
+        assert_eq!(engine_dirs.len(), 8);
+        drop(opened);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn secondary_window_does_not_touch_clean_shutdown_marker() {
+        let root = test_root("owned-clean-marker");
+        let (first, first_lock) = Profile::open_owned_in("default", &root).unwrap();
+        let (second, second_lock) = Profile::open_owned_in("default", &root).unwrap();
+        assert!(!first.mark_started().unwrap());
+        assert!(first.clean_shutdown_path().exists());
+        assert!(!second.mark_started().unwrap());
+        assert!(first.clean_shutdown_path().exists());
+        second.mark_clean_shutdown();
+        assert!(first.clean_shutdown_path().exists());
+        first.mark_clean_shutdown();
+        assert!(!first.clean_shutdown_path().exists());
+        drop(second_lock);
+        drop(first_lock);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -866,8 +1019,10 @@ mod tests {
         let root = test_root("atomic-write");
         let profile = std::sync::Arc::new(Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         });
         std::thread::scope(|scope| {
             for writer in 0..8 {
@@ -918,8 +1073,10 @@ mod tests {
         let root = test_root("private-session-filter");
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         state.new_tab("https://normal.test", false);
@@ -936,8 +1093,10 @@ mod tests {
         let root = test_root("export-filter");
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         state.bookmarks.push(zen_state::Bookmark::new(
@@ -977,8 +1136,10 @@ mod tests {
         let root = test_root("export-no-groups");
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         let workspace = state.active_workspace;
@@ -1021,8 +1182,10 @@ mod tests {
         .unwrap();
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         state.settings.search_engine = "https://custom.test/?q=%s".into();
@@ -1037,8 +1200,10 @@ mod tests {
     fn bare_test_profile(root: &std::path::Path) -> Profile {
         Profile {
             name: "test".into(),
+            scratch_root: root.to_path_buf(),
             root: root.to_path_buf(),
             private: false,
+            state_read_only: false,
         }
     }
 
@@ -1288,8 +1453,10 @@ mod tests {
         .unwrap();
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         profile
@@ -1324,8 +1491,10 @@ mod tests {
         fs::write(&source, vec![b' '; (8 * 1024 * 1024) + 1]).unwrap();
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         assert!(profile.import_user_data(&source, &mut state).is_err());
@@ -1356,8 +1525,10 @@ mod tests {
         .unwrap();
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let preview = profile.preview_import(&source).unwrap();
         assert_eq!(preview.bookmarks, 1);
@@ -1379,8 +1550,10 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let profile = Profile {
             name: "test".into(),
+            scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            state_read_only: false,
         };
         let mut state = BrowserState::default();
         state.active_tab = Some(zen_state::TabId::new());

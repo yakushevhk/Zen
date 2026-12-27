@@ -10,30 +10,37 @@ Run from the repository root on Ubuntu 22.04.5 x86_64 with `rustc 1.101.0 (4fe83
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-python3 -m py_compile scripts/test-process-lifecycle.py scripts/fixture_server.py
+python3 -m py_compile scripts/test-process-lifecycle.py scripts/test-multiwindow.py scripts/fixture_server.py
 scripts/test-engine.sh
-cargo build --release -p zen-browser
+cargo build --release -p zen-browser --locked
 scripts/package-linux.sh
 (cd target/artifacts && sha256sum -c zen-rust-linux-x86_64.tar.xz.sha256)
 scripts/test-package-smoke.sh target/artifacts/zen-rust-linux-x86_64.tar.xz
-python3 scripts/test-process-lifecycle.py --binary target/release/zen --output-dir docs/evidence/lifecycle-1227
+python3 scripts/test-process-lifecycle.py --binary target/release/zen --output-dir docs/evidence/lifecycle-1227-2330
+python3 scripts/test-multiwindow.py --binary target/release/zen --output-dir docs/evidence/multiwindow-1227/after
 ```
 
 Package digests are post-compression metadata: an archive cannot contain the final digest of itself, so the digest recorded here is repository/commit evidence rather than bytes embedded inside that archive.
 
-Current `OWNER-AUDIT-1227-2220-ZEN` results before the final commit: formatting passed; clippy passed with warnings denied; 99 ordinary workspace tests passed; 17 selected ignored Servo integration tests passed in isolated processes; Python helper syntax compilation passed; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. The exact release binary sha256 is `95dd0e99ebf02e218a729a295abec84812bf31d8e34280527fce47f179d42b24`; the packaged archive sha256 is `88425176a03f4e01f6a6185a4bfed7f085c9a80d88d6ef116e91f9256182f6e6`.
+Current `OWNER-AUDIT-1227-2330-ZEN` results before the final commit: formatting passed; clippy passed with warnings denied; 102 ordinary workspace tests passed; 17 selected ignored Servo integration tests passed in isolated processes; Python helper syntax compilation passed; the locked release build completed; the controlled same-profile multi-window matrix passed; the 12-case process lifecycle matrix passed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. The exact release binary sha256 is `21278e6e548154e774b779ffa106d4d8fb4e97c48dc736f6edf216ecbee57b5a`. The packaged archive sha256 is `68895321e8d77a383c1fd0de374ddd6c10a1a421f0c91e9fdc684ebbe4ab97fc`.
 
-## Process lifecycle validation (`OWNER-AUDIT-1227-2220-ZEN`)
+## Process lifecycle validation
 
 The reproducible harness is `scripts/test-process-lifecycle.py`; it requires Python `psutil`, Xvfb, xdotool and ImageMagick and uses only a loopback fixture server. The committed exact-binary run was:
 
 ```sh
-python3 scripts/test-process-lifecycle.py --binary target/release/zen --output-dir docs/evidence/lifecycle-1227
+python3 scripts/test-process-lifecycle.py --binary target/release/zen --output-dir docs/evidence/lifecycle-1227-2330
 ```
 
-It starts an unrelated one-tab browser using the same executable as a cross-instance sentinel, then starts each test browser in a distinct process group with an additional sentinel intentionally joined to that same group. The full bounded matrix covers SIGTERM, SIGINT, SIGHUP and SIGKILL at each of 1, 10 and 50 live loopback tabs. All twelve cases passed: parent shutdown was bounded, every owned `--content-process` child was gone within the four-second post-parent bound, both sentinel kinds stayed alive, graceful sessions contained the expected 1/10/50 tab counts with the clean-shutdown marker removed, and SIGKILL-seeded pre-existing bookmark data remained present. Full machine evidence is `evidence/lifecycle-1227/lifecycle-2220.json`; the human summary is `lifecycle-2220-summary.txt`; representative pre-signal UI evidence is `lifecycle-2220-term-10-before.png`; the workspace non-isolation disclosure is `lifecycle-2220-workspace-nonisolation.png`.
+It starts an unrelated one-tab browser using the same executable as a cross-instance sentinel, then starts each test browser in a distinct process group with an additional sentinel intentionally joined to that same group. The full bounded matrix covers SIGTERM, SIGINT, SIGHUP and SIGKILL at each of 1, 10 and 50 live loopback tabs. All twelve cases passed: parent shutdown was bounded, every owned `--content-process` child was gone within the four-second post-parent bound, both sentinel kinds stayed alive, graceful sessions contained the expected 1/10/50 tab counts with the clean-shutdown marker removed, and SIGKILL-seeded pre-existing bookmark data remained present. Full fresh machine evidence is `evidence/lifecycle-1227-2330/lifecycle-2220.json`; the human summary is `lifecycle-2220-summary.txt`; representative pre-signal UI evidence is `lifecycle-2220-term-10-before.png`. The older workspace non-isolation capture remains `evidence/lifecycle-1227/lifecycle-2220-workspace-nonisolation.png`.
 
 SIGKILL remains a boundary rather than a pass claim of graceful shutdown: it cannot be caught, current unsaved in-memory state can be lost, and the content orphan watchdog is only a bounded lifetime backstop. The matrix intentionally checks that already persisted seed data is not corrupted/lost; it does not claim SIGKILL can flush new state.
+
+## Same-profile multi-window persistence validation (`OWNER-AUDIT-1227-2330-ZEN`)
+
+The reproducible harness is `scripts/test-multiwindow.py`; it requires Python `psutil`, Xvfb, xdotool, xprop and ImageMagick and uses only a loopback static fixture server. It seeds an isolated disposable profile with a sentinel tab/bookmark/history record, then uses real X11 mouse motion/clicks and keyboard events in two simultaneous browser windows. The matrix covers regular+regular close order A→B, regular+regular close order B→A, regular+private, and SIGKILL of the primary while the secondary remains active, then restart of a replacement primary while that survivor is still open. Machine evidence is `evidence/multiwindow-1227/after/multiwindow-report.json`; raw server/window logs and captures are beside it. The pre-fix evidence is preserved in `evidence/multiwindow-1227/before/`.
+
+The validated protection is deliberately not live synchronization: the primary process is the sole canonical writer, while secondary same-profile regular windows load the startup snapshot, visibly disclose `Read-only: no saves`, keep mutations memory-only, and use per-process engine scratch. Private windows remain separate ephemeral profiles. The harness verifies valid canonical JSON, no duplicate persisted tab IDs, no private URL leakage, no leftover private profile or secondary scratch directories, primary sentinel persistence across both close orders and crash/restart, and absence of hidden divergent writable instance session state.
 
 Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, pending delayed-navigation stop cancellation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage, container non-isolation and dark-canvas fallback. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
 

@@ -46,7 +46,7 @@ Current counts: **PASS 49**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPP
 | Navigation and windows | Copy Markdown URL Ctrl+Alt+Shift+C | PASS | Exact binding implemented. |
 | Navigation and windows | New blank window Ctrl+Shift+N | PASS | Independent process/window opens. |
 | Navigation and windows | New little window Alt+L | PARTIAL | A smaller blank window opens; upstream routing/move-back little-window semantics are not implemented. |
-| Navigation and windows | Multi-window state synchronization | PARTIAL | Independent process windows work but do not synchronize live state. |
+| Navigation and windows | Multi-window state synchronization | PARTIAL | Same-profile windows share the canonical startup snapshot safely: the primary is sole writer and secondary windows are explicit read-only snapshots with separate engine scratch; live cross-window synchronization remains absent. |
 | Navigation and windows | Private window Ctrl+Shift+P | PASS | Separate ephemeral process/profile opens and is isolated. |
 | Navigation and windows | Private storage persistence boundary | PASS | Memory-only private storage integration test passes; private state is removed after clean exit. |
 | Split view and Glance | Split 2 panes horizontal/vertical | PASS | Interactive exact-candidate validation; the pinned/custom-label default split path rendered two live panes without blanking (`evidence/closure-2304/final-split-pinned-custom-label-no-blank.png`). |

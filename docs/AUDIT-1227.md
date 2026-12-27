@@ -122,3 +122,62 @@ SIGKILL remains an explicit boundary: it cannot be caught, the parent cannot flu
 - release build: PASS; binary sha256 `95dd0e99ebf02e218a729a295abec84812bf31d8e34280527fce47f179d42b24`.
 - package creation/checksum: PASS; archive sha256 `88425176a03f4e01f6a6185a4bfed7f085c9a80d88d6ef116e91f9256182f6e6`.
 - extracted packaged executable byte comparison and Xvfb launch: PASS ([package smoke capture](evidence/lifecycle-1227/lifecycle-2220-package-smoke-extracted-release.png)).
+
+## Same-profile multi-window ownership and persistence (`OWNER-AUDIT-1227-2330-ZEN`)
+
+Starting pushed HEAD was `338c75055845b3277b9d1a05e2ecd49251d643f6` on `devin/1798323443-zen-parity-closure`; local HEAD and the remote branch were both verified at that exact commit before editing. All runtime evidence used disposable profiles and loopback static fixtures only. No real profile, account, remote site, broad process kill or profile-wide lock escalation was used.
+
+### Pre-fix reproduction and actual defect boundary
+
+The pre-fix exact release binary was sha256 `95dd0e99ebf02e218a729a295abec84812bf31d8e34280527fce47f179d42b24`. The controlled harness seeded one canonical sentinel tab/bookmark/history URL, opened two real simultaneous X11 windows, then used mouse motion/clicks and keyboard events to navigate, bookmark and create distinctly named workspaces in each window. Raw machine data, fixture hits, process logs and captures are preserved in [before evidence](evidence/multiwindow-1227/before/multiwindow-report.json).
+
+The evidence did **not** prove direct stale same-file clobbering: the old ownership path had already placed secondary windows under hidden independent `default/instances/window-N/session.json` roots. It instead reproduced a different concrete defect in both close orders:
+
+| Before case | Canonical primary state | Hidden secondary state | Persisted duplicates | Verdict |
+|---|---|---|---:|---|
+| regular+regular, close A→B | seed + A bookmark/history/workspace only | B bookmark/history/workspace only in hidden instance | 0 | hidden divergent state |
+| regular+regular, close B→A | seed + A bookmark/history/workspace only | B bookmark/history/workspace only in hidden instance | 0 | hidden divergent state |
+| regular+private | regular sentinel persisted; private URL absent | private ephemeral profile removed | 0 | no private leak reproduced |
+| primary SIGKILL, secondary active, restart | primary autosaved bookmark/history survived | secondary hidden state did not overwrite canonical state | 0 | no clobber reproduced |
+
+The visual difference was direct: the primary restored the seeded dashboard, while the same-profile secondary opened a blank New Tab with no bookmarks/recent entries ([before primary](evidence/multiwindow-1227/before/multiwindow-rr-ab-initial-a.png), [before secondary](evidence/multiwindow-1227/before/multiwindow-rr-ab-initial-b.png)). Thus the fixed requirement was not a hypothetical atomic-write problem; it was hidden divergent per-window state that users could neither see nor recover through the canonical profile.
+
+### Implemented protection
+
+- `crates/zen-profiles/src/lib.rs:73-119` now makes the process that atomically creates `owner-primary.lock` the sole canonical writer. Additional regular same-profile windows still load the canonical startup snapshot, but are marked `state_read_only` instead of receiving hidden writable session roots.
+- `crates/zen-profiles/src/lib.rs:175-218` prevents secondary windows from writing `session.json` or creating/removing the canonical clean-shutdown marker. A primary crash marker therefore cannot be cleared by a read-only survivor.
+- `crates/zen-profiles/src/lib.rs:157-172` gives each secondary process separate Servo engine scratch. That scratch never receives `session.json`, is removed after a clean secondary close, and stale scratch is reclaimed only when the same scoped instance slot is reused. This is deliberately separate storage, not shared live cookies/site data.
+- Existing session writes remain atomic at `crates/zen-profiles/src/lib.rs:802+`: unique temporary file, write/fsync, rename and parent-directory sync. `crates/zen-ui/src/lib.rs:466-532` also removes a concurrent same-name download race by writing a synced unique temporary file and atomically reserving distinct final names; concurrent losers deterministically advance to non-overwriting numbered paths rather than truncating each other's `.part` file.
+- `crates/zen-ui/src/lib.rs:4498-4523` keeps the unsandboxed warning and adds the persistent compact disclosure `Read-only: no saves.` plus expanded details that browser-state changes are unsaved and secondary cookies/site storage are temporary. The warning remains visible; it was not hidden for visual parity.
+
+Focused tests cover exactly-one-writer concurrent opens, canonical snapshot loading without clobbering, separate engine scratch cleanup, clean-shutdown-marker protection, concurrent atomic session JSON writes, and concurrent download writes (`crates/zen-profiles/src/lib.rs:868-1068`, `crates/zen-ui/src/lib.rs:12801+`).
+
+### Exact post-fix two-window validation
+
+The exact final release binary sha256 is `21278e6e548154e774b779ffa106d4d8fb4e97c48dc736f6edf216ecbee57b5a`. The harness ran without `--report-only`, so any failed protection criterion would have exited nonzero. Complete machine evidence is [after report](evidence/multiwindow-1227/after/multiwindow-report.json); every expected fixture URL hit was present (`missing_fixture_hits=[]`). The same-size visual proof shows the secondary now restoring the seeded dashboard and displaying the persistent read-only warning: [after secondary initial](evidence/multiwindow-1227/after/multiwindow-rr-ab-initial-b.png). Its real in-memory interaction is visible in [after secondary interaction](evidence/multiwindow-1227/after/multiwindow-rr-ab-after-interaction-b.png).
+
+| After case | Required result | Evidence |
+|---|---|---|
+| regular+regular, close A→B | canonical JSON valid; A bookmark/history/workspace persisted; B bookmark/history/workspace absent; no hidden instance session; no scratch; duplicate IDs 0 | PASS |
+| regular+regular, close B→A | same required result with reverse close order | PASS |
+| regular+private | regular data persisted; private URL absent from canonical tabs/bookmarks/history; no new private profile directory remained | PASS |
+| primary SIGKILL while secondary active, replacement primary restarted while survivor stayed open | `restart_primary_owner=true`, `secondary_active_when_restart_started=true`; final valid canonical state contained primary bookmark/history, not secondary bookmark/history; duplicate IDs 0 | PASS |
+
+`protected_read_only_fallback_passed=true`, `hidden_divergent_instances=[]`, `private_leaks=false`, and `leftover_scratch_dirs=[]` in both regular+regular cases. In the crash case the survivor was still open when the replacement acquired primary ownership; closing the read-only survivor did not alter the canonical summary, and the replacement restarted/exited cleanly. Persisted tab IDs remained unique. Matching in-memory IDs can still exist transiently because independent processes start from the same snapshot, but secondary state is never written back, so they cannot become persisted duplicates.
+
+### Remaining honest boundary
+
+This is protective ownership/read-only fallback, not full multi-window synchronization. A secondary window does not observe primary edits made after startup; its tab/workspace/bookmark/history/settings/download-metadata mutations are memory-only and intentionally disappear on close; its cookies and site storage are separate temporary scratch rather than shared live profile storage. Explicitly confirmed download files themselves may be saved in the shared profile download directory because final-name reservation is atomic, but the secondary's download metadata is still not persisted. Full live merge/sync would require a broader conflict-resolution design and is not claimed. The PARITY row therefore remains **PARTIAL**. Containers/contextual identities remain **FAIL** for the unchanged Servo public/private-only storage boundary; private windows remain separate ephemeral buckets.
+
+### Gate validation
+
+- fmt: PASS.
+- clippy with warnings denied: PASS.
+- ordinary workspace tests: 102 PASS, 0 FAIL (25 ignored engine tests are not counted as ordinary passes).
+- selected Servo integration tests: 17/17 PASS, including private storage isolation, container non-isolation repro and persistent storage restart/clear coverage.
+- controlled multi-window matrix: PASS as above.
+- process lifecycle regression on the same exact binary: 12/12 PASS (1/10/50 tabs × SIGTERM/SIGINT/SIGHUP/SIGKILL), with same-process-group and unrelated-browser sentinels alive in every row; machine data is [lifecycle evidence](evidence/lifecycle-1227-2330/lifecycle-2220.json).
+- release build with `--locked`: PASS.
+- visual evidence mechanical check: PASS.
+- Python helper syntax compilation: PASS.
+- package creation/checksum: PASS; archive sha256 `68895321e8d77a383c1fd0de374ddd6c10a1a421f0c91e9fdc684ebbe4ab97fc`; extracted executable byte-identical and launched on Xvfb ([capture](evidence/multiwindow-1227/after/package-smoke-extracted-release.png)).

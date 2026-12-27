@@ -20,13 +20,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld cmake ninja-build pkg-config python3 \
+            build-essential clang lld cmake ninja-build pkg-config python3 python3-psutil \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libfontconfig-dev \
             libdbus-1-dev libssl-dev libsqlite3-dev libfreetype-dev libexpat1-dev \
             libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libgstreamer-plugins-bad1.0-dev libunwind-dev libcurl4-openssl-dev \
-            libasound2-dev libudev-dev libxdo-dev xvfb xdotool imagemagick
+            libasound2-dev libudev-dev libxdo-dev xvfb xdotool x11-utils imagemagick
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -34,11 +34,13 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
       - name: Python helper syntax
-        run: python3 -m py_compile scripts/test-process-lifecycle.py scripts/fixture_server.py
+        run: python3 -m py_compile scripts/test-process-lifecycle.py scripts/test-multiwindow.py scripts/fixture_server.py
       - name: Servo engine integration tests
         run: xvfb-run -a scripts/test-engine.sh
       - name: Release build
         run: cargo build --release -p zen-browser --locked
+      - name: Controlled multi-window persistence regression
+        run: python3 scripts/test-multiwindow.py --binary target/release/zen --output-dir target/multiwindow-ci
       - name: Package Linux artifact
         run: |
           scripts/package-linux.sh
