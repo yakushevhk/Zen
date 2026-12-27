@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "cookies_map": {
+    "127.0.0.1": [
+      {
+        "cookie": "zen_context_server=alpha; SameSite=Lax; Path=/; Domain=127.0.0.1; Max-Age=3600; Expires=Sun, 27 Dec 2026 23:35:48 GMT",
+        "host_only": true,
+        "persistent": true,
+        "creation_time": {
+          "secs_since_epoch": 1798410948,
+          "nanos_since_epoch": 355418982
+        },
+        "last_access": {
+          "secs_since_epoch": 1798410948,
+          "nanos_since_epoch": 404057991
+        },
+        "expiry_time": {
+          "secs_since_epoch": 1798414548,
+          "nanos_since_epoch": 355415534
+        }
+      }
+    ]
+  },
+  "max_per_host": 150
+}

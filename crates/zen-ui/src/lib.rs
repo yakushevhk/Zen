@@ -97,6 +97,7 @@ actions!(
         CopyMarkdownUrl,
         ExpandGlance,
         NewPrivateWindow,
+        NewIsolatedProfileWindow,
         NewBlankWindow,
         NewLittleWindow,
         OpenSettings,
@@ -1084,11 +1085,14 @@ impl BrowserView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_window_title(if private {
-            "Zen Rust Private (experimental)"
+        let window_title = if private {
+            "Zen Rust Private (experimental)".to_string()
+        } else if let Some(context) = profile.context_name() {
+            format!("Zen Rust separate profile {context} prototype (experimental)")
         } else {
-            "Zen Rust (experimental)"
-        });
+            "Zen Rust (experimental)".to_string()
+        };
+        window.set_window_title(&window_title);
         if state.tabs.is_empty() {
             state.new_tab("about:blank", private);
         }
@@ -3768,12 +3772,27 @@ impl BrowserView {
         }
     }
 
+    fn spawn_isolated_profile_window(&mut self) {
+        if self.private {
+            self.status = "Separate persistent profiles are disabled in private windows".into();
+            return;
+        }
+        self.spawn_window_process(&["--context", "isolated", "--blank"]);
+    }
+
     fn spawn_window_process(&mut self, extra_args: &[&str]) {
         match std::env::current_exe() {
             Ok(exe) => {
                 let mut command = std::process::Command::new(exe);
-                if self.private {
-                    command.arg("--private");
+                let explicit_mode = extra_args
+                    .iter()
+                    .any(|arg| matches!(*arg, "--private" | "--context"));
+                if !explicit_mode {
+                    if self.private {
+                        command.arg("--private");
+                    } else if let Some(context) = self.profile.context_name() {
+                        command.args(["--context", &context]);
+                    }
                 }
                 command.args(extra_args);
                 match command.spawn() {
@@ -4098,6 +4117,18 @@ impl BrowserView {
                 | "empty split"
         ) {
             self.new_empty_split(cx);
+            self.show_palette = false;
+            cx.notify();
+            return;
+        }
+        if matches!(
+            query_lower.as_str(),
+            "isolated profile"
+                | "new isolated profile"
+                | "separate profile"
+                | "new isolated-profile window"
+        ) {
+            self.spawn_isolated_profile_window();
             self.show_palette = false;
             cx.notify();
             return;
@@ -4477,16 +4508,25 @@ impl BrowserView {
 
     fn warning_strip_height(&self) -> f32 {
         if self.warning_expanded {
+            let context_extra = if self.profile.context_name().is_some() {
+                if self.viewport_width < 520.0 {
+                    42.0
+                } else {
+                    28.0
+                }
+            } else {
+                0.0
+            };
             if self.viewport_width < 520.0 {
                 if self.profile.state_read_only {
-                    178.0
+                    178.0 + context_extra
                 } else {
-                    150.0
+                    150.0 + context_extra
                 }
             } else if self.profile.state_read_only {
-                104.0
+                104.0 + context_extra
             } else {
-                84.0
+                84.0 + context_extra
             }
         } else if self.viewport_width < 520.0 {
             48.0
@@ -4502,10 +4542,15 @@ impl BrowserView {
             } else {
                 "Unsafe preview: unsandboxed content; local-only."
             };
-            return if self.profile.state_read_only {
-                format!("{base} Read-only: no saves.")
+            let context = if self.profile.context_name().is_some() {
+                " Separate profile."
             } else {
-                format!("{base} Details")
+                ""
+            };
+            return if self.profile.state_read_only {
+                format!("{base}{context} Read-only: no saves.")
+            } else {
+                format!("{base}{context}")
             };
         }
         let mut text = if self.remote_unsafe_allowed {
@@ -4515,6 +4560,9 @@ impl BrowserView {
         };
         if self.sandbox_requested {
             text.push_str(" ZEN_ENABLE_SANDBOX was requested, but no OS sandbox could be verified — the posture above is the attested one, not the requested one.");
+        }
+        if let Some(context) = self.profile.context_name() {
+            text.push_str(&format!(" Separate persistent profile prototype '{context}': cookies, site storage, cache, bookmarks, history, settings and session are owned by this independent profile root and are separated at application level from the default profile, but all normal tabs inside this window still share this profile. Because content is unsandboxed, this is neither a security boundary nor per-tab container isolation."));
         }
         if self.profile.state_read_only {
             text.push_str(" This secondary window is read-only: tab, workspace, bookmark, history, settings and session changes made here are not saved, so it cannot overwrite the primary profile. Cookies and site storage in this window are temporary and are discarded after a clean close.");
@@ -9166,7 +9214,7 @@ impl BrowserView {
             .absolute()
             .left(px(8.0))
             .top(px(44.0))
-            .w(px(232.0))
+            .w(px(280.0))
             .max_h(px(menu_max_h))
             .id("browser-menu-scroll")
             .overflow_scroll()
@@ -9230,6 +9278,20 @@ impl BrowserView {
                     cx,
                     |this, _, cx| {
                         this.spawn_window_process(&["--private", "--blank"]);
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "menu-new-isolated-profile",
+                    IconName::Shield,
+                    "New separate-profile prototype",
+                    self.private,
+                    cx,
+                    |this, _, cx| {
+                        this.spawn_isolated_profile_window();
                         cx.notify();
                     },
                 )
@@ -12261,6 +12323,10 @@ impl Render for BrowserView {
                     this.spawn_window_process(&["--private", "--blank"]);
                     cx.notify();
                 }))
+                .on_action(cx.listener(|this, _: &NewIsolatedProfileWindow, _, cx| {
+                    this.spawn_isolated_profile_window();
+                    cx.notify();
+                }))
                 .on_action(cx.listener(|this, _: &NewBlankWindow, _, cx| {
                     this.spawn_window_process(&["--blank"]);
                     cx.notify();
@@ -12679,6 +12745,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-a", CommandPalette, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-p", NewPrivateWindow, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-alt-i", NewIsolatedProfileWindow, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-n", NewBlankWindow, Some("ZenBrowser")),
         KeyBinding::new("alt-l", NewLittleWindow, Some("ZenBrowser")),
         KeyBinding::new("ctrl-s", ToggleCompact, Some("ZenBrowser")),

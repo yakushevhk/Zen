@@ -2,6 +2,7 @@
 """Controlled same-profile multi-window persistence repro/validation."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,7 @@ def find_window(display, pid, timeout=15):
         )
         for window in result.stdout.split():
             xprop = run(["xprop", "-id", window, "_NET_WM_PID"], env=env, check=False)
-            if str(pid) in xprop.stdout:
+            if xprop.stdout.rsplit("=", 1)[-1].strip() == str(pid):
                 return window
         time.sleep(0.2)
     raise TimeoutError(f"window for pid {pid} not found")
@@ -487,7 +488,12 @@ def main():
     )
     fixture_url = f"http://127.0.0.1:{fixture_port}/visual-dashboard.html"
     seed_root = Path(tempfile.mkdtemp(prefix="zen-multi-seed-"))
-    report = {"binary": str(binary), "display": display, "fixture_url": fixture_url}
+    report = {
+        "binary": str(binary),
+        "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "display": display,
+        "fixture_url": fixture_url,
+    }
     try:
         time.sleep(0.6)
         report["seed"] = seed_profile(binary, display, fixture_url, seed_root, output_dir)

@@ -181,3 +181,64 @@ This is protective ownership/read-only fallback, not full multi-window synchroni
 - visual evidence mechanical check: PASS.
 - Python helper syntax compilation: PASS.
 - package creation/checksum: PASS; archive sha256 `68895321e8d77a383c1fd0de374ddd6c10a1a421f0c91e9fdc684ebbe4ab97fc`; extracted executable byte-identical and launched on Xvfb ([capture](evidence/multiwindow-1227/after/package-smoke-extracted-release.png)).
+
+## Separate-profile contextual identity feasibility (`OWNER-AUDIT-1228-0035-ZEN`)
+
+Starting pushed HEAD was `9d7481c50bb28dd0e7198c5a588a02966c0a74e7`; branch/remote state and the working tree were checked before editing. The gate did not restart completed multi-window work. It used only disposable loopback fixtures and profile roots. No remote browsing, real account, production data, broad process kill, fake per-tab container claim or unsafe sandbox claim was used.
+
+### Engine architecture verdict
+
+The pre-existing same-profile leak remains reproduced by `servo_container_field_does_not_isolate_storage_repro`: two same-origin tabs in one normal Servo runtime share the public cookie/localStorage bucket. Servo creates exactly one public and one private resource/storage pair per runtime (`vendor/servo/servo.rs:1083-1099`). Both resource and storage threads are rooted at that runtime's `opts.config_dir`; web storage reads/writes `localstorage.json` and per-origin databases below it (`vendor/servo-storage/webstorage/mod.rs:214-240`), while persistent client storage uses `clientstorage/default_v1` below it (`vendor/servo-storage/client_storage.rs:673-705`). There is no arbitrary per-webview user-context key in the Servo 0.9 embedding surface. Therefore real per-tab containers are still impossible without an engine rewrite and are not claimed.
+
+A separate browser process/profile is a genuinely different boundary because it owns a distinct Servo runtime and config root. That is the only prototype implemented. It is application-level separation only: because web content is unsandboxed and all profiles run as the same OS user, it is not a security boundary against compromised content or a malicious native-level process. It is not represented as per-tab container isolation.
+
+HTTP cache evidence is deliberately scoped: Servo documents the current HTTP cache as memory-only with on-disk support under development (`vendor/servo/network_manager.rs:52-62`). The controlled probe uses the same cacheable URL for every context and monotonic server tokens; four independent server hits and distinct alpha/default restart tokens show that the separate process/profile runtimes did not share that memory cache. No persistent disk-cache isolation is claimed. IndexedDB beacons reported `unsupported` because the current Servo configuration does not expose `window.indexedDB` to the fixture; IndexedDB support or isolation is not claimed.
+
+### Implemented bounded prototype
+
+- `crates/zen-browser/src/main.rs:15-45` parses `--context NAME` fail-closed: exactly one value is required, empty/flag/path-like, over-32-character or non-ASCII-alphanumeric/`-`/`_` names are rejected, and `--private` cannot be combined with a persistent context (`crates/zen-browser/src/main.rs:60-65`). Unit coverage includes missing/flag/duplicate/path-like/overlength values.
+- `crates/zen-browser/src/main.rs:86-95` maps the explicit name to an independently owned `context-NAME` profile root rather than a cosmetic workspace field. Startup logs whether the process is primary writer or secondary read-only (`crates/zen-browser/src/main.rs:96-104`).
+- `crates/zen-profiles/src/lib.rs:79-131` reuses the existing atomic ownership model: the first process for a context is the sole canonical writer; additional same-context windows are read-only and use separate engine scratch. `context_name` is decoded once at profile construction (`crates/zen-profiles/src/lib.rs:167-171`, `800-804`), so hyphenated context names are not misparsed from display-instance names.
+- `crates/zen-ui/src/lib.rs:3775-3806` exposes a browser-menu/command-palette/Ctrl+Alt+I prototype entry. The fixed UI entry uses context `isolated`; arbitrary names remain explicit CLI-controlled. Persistent separate profiles are disabled from private windows. Ordinary new windows opened inside a context inherit that context instead of silently crossing back to the default profile; explicit private/context actions keep their own mode.
+- The window title and expanded warning explicitly call the feature a separate persistent profile prototype, state that all normal tabs inside that window still share it, and state that it is not per-tab container isolation (`crates/zen-ui/src/lib.rs:1088-1095`, `4557-4570`). The compact warning accurately says `Separate profile` and retains `Read-only: no saves` for secondary windows.
+- The browser menu width/label were adjusted after visual evidence truncated the word `prototype`; final capture shows the complete label.
+- Final self-review also bounded context names to 32 characters after identifying the initially unbounded filesystem-derived input, and corrected multi-window harness window attribution from substring to exact `_NET_WM_PID` equality before accepting regression evidence.
+
+### Controlled exact-binary evidence
+
+The reproducible harness is `scripts/test-context-isolation.py`; its fixture endpoints are in `scripts/fixture_server.py:64-145`. It launches real X11 windows, uses xdotool keyboard/mouse input and writes machine-readable server beacons plus raw profile snapshots. The exact final release binary sha256 is `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. Complete raw proof is in [context isolation evidence](evidence/context-isolation-1228/context-isolation-report.json); visual proof includes [expanded accurate warning](evidence/context-isolation-1228/context-alpha-warning-expanded.png), [complete menu label](evidence/context-isolation-1228/context-menu-open.png), [UI-created separate-profile prototype](evidence/context-isolation-1228/context-ui-isolated-prototype.png) and [same-context read-only secondary](evidence/context-isolation-1228/context-ui-isolated-secondary-readonly.png).
+
+The exact-binary matrix checks:
+
+| Requirement | Result |
+|---|---|
+| alpha write sentinel cookie/localStorage | PASS |
+| default write sentinel cookie/localStorage | PASS |
+| alpha persistence after process restart | PASS |
+| default persistence after process restart | PASS |
+| no cross-context localStorage or server-cookie auth | PASS |
+| same-URL memory-cache probe not shared across process/profile runtimes | PASS |
+| simultaneous alpha/default independent primary processes and owner locks | PASS |
+| scoped deletion/reset of `context-alpha` removes its state but preserves default | PASS |
+| Ctrl+Alt+I/menu prototype entry creates the isolated context | PASS |
+| Ctrl+Shift+N inside that context stays in the same context and becomes read-only secondary | PASS |
+| Ctrl+Alt+I in a private window does not create a persistent separate profile | PASS |
+| private write exists only in memory; restart has no cookie/localStorage; temporary directories removed | PASS |
+| graceful browser return codes and all captures | PASS |
+| IndexedDB boundary explicitly reported rather than claimed | PASS (`unsupported`) |
+
+Raw snapshots include only synthetic loopback cookie/localStorage values. Profile trees show separate `context-alpha` and `default` engine roots; no hidden cross-profile writes were observed. The prototype does not provide a container picker, per-tab assignment, upstream container semantics, IndexedDB isolation, persistent disk-cache isolation, live synchronization or sandboxing.
+
+### Gate validation
+
+- fmt: PASS.
+- clippy with warnings denied: PASS.
+- ordinary workspace tests: 104 PASS, 0 FAIL.
+- selected Servo integration tests: 17/17 PASS, including the intentional same-profile container non-isolation repro and persistent/private storage boundaries.
+- Python helper syntax compilation: PASS.
+- controlled separate-profile context isolation matrix on the exact release binary: PASS as above.
+- controlled same-profile multi-window regression: PASS on the exact release binary after correcting the harness to exact `_NET_WM_PID` matching; machine proof is [multiwindow report](evidence/multiwindow-1228-0035/multiwindow-report.json).
+- process lifecycle regression: 12/12 PASS on the exact release binary; machine proof is [lifecycle report](evidence/lifecycle-1228-0035/lifecycle-2220.json).
+- release build with `--locked`: PASS; binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`.
+- package creation/checksum/extracted-binary smoke: PASS locally; archive sha256 `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; extracted executable byte-identical and launched on Xvfb ([capture](evidence/context-isolation-1228/package-smoke-extracted-release.png)).
+- hosted CI: CI_RESULT_PENDING.

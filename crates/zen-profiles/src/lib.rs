@@ -21,6 +21,10 @@ pub struct Profile {
     /// receives session.json and is removed when that window's owner lock drops.
     pub scratch_root: PathBuf,
     pub private: bool,
+    /// Explicit separate-profile prototype context decoded at profile creation.
+    /// Unlike parsing the display/secondary window name later, this remains exact
+    /// even when the operator chooses a context containing `-window-`.
+    pub context: Option<String>,
     /// Secondary regular windows are explicit read-only snapshots: they may browse using
     /// the state loaded at startup, but they never write the canonical session or clean
     /// shutdown marker. This protects data while live multi-window synchronization is absent.
@@ -57,11 +61,13 @@ impl Profile {
         let safe = sanitize_name(name);
         let root = Self::default_root().join(&safe);
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+        let context = context_from_profile_name(&safe);
         Ok(Self {
             name: safe,
             scratch_root: root.clone(),
             root,
             private: false,
+            context,
             state_read_only: false,
         })
     }
@@ -74,6 +80,7 @@ impl Profile {
         let safe = sanitize_name(name);
         let root = profiles_root.join(&safe);
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+        let context = context_from_profile_name(&safe);
         let primary_lock = root.join("owner-primary.lock");
         if let Some(lock) = acquire_lock(&primary_lock)? {
             return Ok((
@@ -82,6 +89,7 @@ impl Profile {
                     scratch_root: root.clone(),
                     root,
                     private: false,
+                    context,
                     state_read_only: false,
                 },
                 lock,
@@ -112,6 +120,7 @@ impl Profile {
                         scratch_root,
                         root: root.clone(),
                         private: false,
+                        context: context.clone(),
                         state_read_only: true,
                     },
                     lock,
@@ -142,6 +151,7 @@ impl Profile {
                         scratch_root: root.clone(),
                         root,
                         private: true,
+                        context: None,
                         state_read_only: false,
                     });
                 }
@@ -152,6 +162,12 @@ impl Profile {
             }
         }
         bail!("could not allocate a unique private profile directory");
+    }
+
+    /// Returns the explicit separate-profile prototype context name, including
+    /// for read-only secondary windows of that context.
+    pub fn context_name(&self) -> Option<String> {
+        self.context.clone()
     }
 
     pub fn engine_config_dir(&self) -> PathBuf {
@@ -781,6 +797,12 @@ fn lock_is_stale(path: &Path) -> bool {
     }
 }
 
+fn context_from_profile_name(safe: &str) -> Option<String> {
+    safe.strip_prefix("context-")
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
 fn sanitize_name(name: &str) -> String {
     let clean: String = name
         .chars()
@@ -1022,6 +1044,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         });
         std::thread::scope(|scope| {
@@ -1076,6 +1099,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1096,6 +1120,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1139,6 +1164,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1185,6 +1211,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1203,6 +1230,7 @@ mod tests {
             scratch_root: root.to_path_buf(),
             root: root.to_path_buf(),
             private: false,
+            context: None,
             state_read_only: false,
         }
     }
@@ -1456,6 +1484,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1494,6 +1523,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1528,6 +1558,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let preview = profile.preview_import(&source).unwrap();
@@ -1553,6 +1584,7 @@ mod tests {
             scratch_root: root.clone(),
             root: root.clone(),
             private: false,
+            context: None,
             state_read_only: false,
         };
         let mut state = BrowserState::default();
@@ -1568,6 +1600,41 @@ mod tests {
         );
         assert_eq!(loaded.active_tab, None);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn context_profile_names_decode_for_primary_and_secondary_windows() {
+        let root = test_root("context-name");
+        let primary = Profile {
+            name: "context-alpha".into(),
+            root: root.clone(),
+            scratch_root: root.clone(),
+            private: false,
+            context: Some("alpha".into()),
+            state_read_only: false,
+        };
+        let secondary = Profile {
+            name: "context-alpha-window-2".into(),
+            root: root.clone(),
+            scratch_root: root.join("scratch"),
+            private: false,
+            context: Some("alpha".into()),
+            state_read_only: true,
+        };
+        let regular = Profile {
+            name: "default".into(),
+            root: root.clone(),
+            scratch_root: root,
+            private: false,
+            context: None,
+            state_read_only: false,
+        };
+        assert_eq!(primary.context_name().as_deref(), Some("alpha"));
+        assert_eq!(secondary.context_name().as_deref(), Some("alpha"));
+        assert_eq!(regular.context_name(), None);
+        let owned_root = test_root("context-owned-name");
+        let (owned, _lock) = Profile::open_owned_in("context-alpha-window-x", &owned_root).unwrap();
+        assert_eq!(owned.context_name().as_deref(), Some("alpha-window-x"));
     }
 
     #[test]

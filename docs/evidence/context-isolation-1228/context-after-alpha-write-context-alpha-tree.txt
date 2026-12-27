@@ -1,0 +1,12 @@
+engine/
+engine/auth_cache.json
+engine/clientstorage/
+engine/clientstorage/default_v1/
+engine/clientstorage/default_v1/reg.sqlite
+engine/cookie_jar.json
+engine/hsts_list.json
+engine/localstorage.json
+engine/webstorage/
+engine/webstorage/59cb7f37-ff78-5680-9b11-67e855c26a82/
+engine/webstorage/59cb7f37-ff78-5680-9b11-67e855c26a82/webstorage.sqlite
+session.json

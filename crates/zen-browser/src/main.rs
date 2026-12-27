@@ -12,6 +12,38 @@ use zen_ui::{BrowserView, bind_keys};
 
 actions!(zen_app, [Quit, NewWindow]);
 
+fn parse_context_arg(args: &[String]) -> Result<Option<String>> {
+    let positions: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(index, arg)| (arg == "--context").then_some(index))
+        .collect();
+    if positions.len() > 1 {
+        anyhow::bail!("--context may only be supplied once");
+    }
+    let Some(index) = positions.first().copied() else {
+        return Ok(None);
+    };
+    let Some(value) = args.get(index + 1) else {
+        anyhow::bail!("--context requires a non-empty value");
+    };
+    if value.trim().is_empty() || value.starts_with('-') {
+        anyhow::bail!("--context requires a non-empty value that is not another flag");
+    }
+    if value.len() > 32 {
+        anyhow::bail!("--context is limited to 32 characters in this prototype");
+    }
+    if !value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        anyhow::bail!(
+            "--context supports only ASCII letters, digits, '-' and '_' in this prototype"
+        );
+    }
+    Ok(Some(value.clone()))
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(index) = args.iter().position(|arg| arg == "--content-process") {
@@ -25,6 +57,12 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let signal_quit = install_signal_quit_bridge();
     let private = args.iter().any(|arg| arg == "--private");
+    let context = parse_context_arg(&args)?;
+    if private && context.is_some() {
+        anyhow::bail!(
+            "--private cannot be combined with --context; private mode must stay ephemeral"
+        );
+    }
     let blank = args.iter().any(|arg| arg == "--blank");
     let little = args.iter().any(|arg| arg == "--little");
     let benchmark_tabs = args
@@ -39,18 +77,31 @@ fn main() -> Result<()> {
         .skip(1)
         .filter(|(index, arg)| {
             !arg.starts_with('-')
-                && !args
-                    .get(index.saturating_sub(1))
-                    .is_some_and(|previous| previous == "--benchmark-tabs")
+                && !args.get(index.saturating_sub(1)).is_some_and(|previous| {
+                    previous == "--benchmark-tabs" || previous == "--context"
+                })
         })
         .map(|(_, arg)| arg.clone())
         .next();
     let (profile, _profile_lock) = if private {
         (Profile::private()?, None)
     } else {
-        let (profile, lock) = Profile::open_owned("default")?;
+        let profile_name = context
+            .as_deref()
+            .map(|name| format!("context-{name}"))
+            .unwrap_or_else(|| "default".into());
+        let (profile, lock) = Profile::open_owned(&profile_name)?;
         (profile, Some(lock))
     };
+    log::info!(
+        "profile {} ownership: {}",
+        profile.name,
+        if profile.state_read_only {
+            "secondary read-only"
+        } else {
+            "primary writer"
+        }
+    );
     let crashed = profile.mark_started().unwrap_or(false);
     let state = if !private {
         profile.load_session()?.unwrap_or_default()
@@ -345,6 +396,28 @@ fn open_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_arg_requires_a_real_value() {
+        let args = vec!["zen".into(), "--context".into()];
+        assert!(parse_context_arg(&args).is_err());
+        let args = vec!["zen".into(), "--context".into(), "--blank".into()];
+        assert!(parse_context_arg(&args).is_err());
+        let args = vec!["zen".into(), "--context".into(), "alpha".into()];
+        assert_eq!(parse_context_arg(&args).unwrap().as_deref(), Some("alpha"));
+        let args = vec![
+            "zen".into(),
+            "--context".into(),
+            "alpha".into(),
+            "--context".into(),
+            "beta".into(),
+        ];
+        assert!(parse_context_arg(&args).is_err());
+        let args = vec!["zen".into(), "--context".into(), "../alpha".into()];
+        assert!(parse_context_arg(&args).is_err());
+        let args = vec!["zen".into(), "--context".into(), "a".repeat(33)];
+        assert!(parse_context_arg(&args).is_err());
+    }
 
     #[test]
     fn opening_url_retains_restored_tabs() {

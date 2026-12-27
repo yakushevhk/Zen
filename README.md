@@ -9,9 +9,9 @@ A native Linux browser prototype written in Rust. Browser chrome uses GPUI/Ely; 
 
 ## Current closure status
 
-`ZEN-PARITY-CLOSURE-2304` compared the candidate with upstream Zen Browser stable 1.28b on controlled loopback fixtures. The complete honest control matrix is in [docs/PARITY.md](docs/PARITY.md): **48 PASS, 29 PARTIAL, 1 FAIL, 7 BLOCKED, 6 UNSUPPORTED across 91 rows** at the time this file was written.
+`ZEN-PARITY-CLOSURE-2304` compared the candidate with upstream Zen Browser stable 1.28b on controlled loopback fixtures. The complete honest control matrix is in [docs/PARITY.md](docs/PARITY.md): **49 PASS, 30 PARTIAL, 0 FAIL, 7 BLOCKED, 6 UNSUPPORTED across 92 rows** at the time this file was written.
 
-Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with create/edit/delete confirmation, compact and floating sidebar modes, upstream-informed integrated single-toolbar omnibox, command palette, typed local history/bookmarks/downloads library, native Home/New Tab, 2/3/4-pane split view with explicit empty-split creation and pick-existing replacement, Shift+Click Glance, private windows, session/crash recovery, light/dark themes, bounded local structured reader, zoom/find, permission mediation and explicit text-document saves.
+Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with create/edit/delete confirmation, compact and floating sidebar modes, upstream-informed integrated single-toolbar omnibox, command palette, typed local history/bookmarks/downloads library, native Home/New Tab, 2/3/4-pane split view with explicit empty-split creation and pick-existing replacement, Shift+Click Glance, private windows, a clearly labelled application-level separate persistent profile/window prototype, session/crash recovery, light/dark themes, bounded local structured reader, zoom/find, permission mediation and explicit text-document saves.
 
 The browser remains experimental. Do not use it for credentials, payments, personal data or hostile content.
 
@@ -20,7 +20,7 @@ The browser remains experimental. Do not use it for credentials, payments, perso
 - Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, x86_64, X11
 - `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0`
 - Servo 0.9 with the repository's documented narrow vendored patches
-- Candidate release binary size about 154 MiB; exact owner-audit candidate binary sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`. The package archive checksum is generated beside the artifact and mirrored to `docs/evidence/visual-reset-1227/package-sha256.txt`; embedding the archive hash inside packaged documentation would be self-referential
+- Candidate release binary size about 154 MiB; exact owner-audit candidate binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. Current owner-audit package archive sha256 `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; the checksum is generated beside the artifact and mirrored to `docs/evidence/visual-reset-1227/package-sha256.txt` because embedding the archive hash inside packaged documentation would be self-referential
 
 System packages used on the verified VM include clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite and GStreamer development packages. Consult <https://book.servo.org/building.html> when bootstrapping another machine.
 
@@ -48,6 +48,7 @@ Useful flags/environment:
 
 ```text
 --private                    ephemeral private browser process/profile
+--context NAME               separate persistent profile prototype (ASCII letters/digits/-/_ up to 32 chars; incompatible with --private)
 --blank                      open a blank window
 --little                     open a smaller blank window
 --benchmark-tabs N URL       create N live tabs for controlled benchmarks
@@ -66,7 +67,7 @@ cargo test --workspace
 scripts/test-engine.sh
 ```
 
-`cargo test --workspace` currently passes 98 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 16 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
+`cargo test --workspace` currently passes 104 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 17 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
 
 Package:
 
@@ -98,7 +99,7 @@ Same-VM controlled-loopback measurements compare the initial baseline, this cand
 
 Content processes are separate OS processes but are **not meaningfully sandboxed** on Linux; remote network access is therefore fail-closed by default and restricted to loopback/local fixtures unless explicitly unlocked for a test launch. Invalid TLS is rejected without an override. Text-document saving requires explicit consent, is path-restricted and never executes downloaded content.
 
-Not claimed as working: OS sandboxing, DRM, WebExtensions, Firefox DevTools, synchronized multi-window state, complete media/codec playback, full accessibility-tree integration, binary download attribution, upstream sync/account services, automatic updates, macOS, Windows or Wayland. See [docs/SECURITY.md](docs/SECURITY.md) before running anything beyond controlled fixtures.
+Not claimed as working: OS sandboxing, DRM, WebExtensions, Firefox DevTools, per-tab container isolation, synchronized multi-window state, complete media/codec playback, full accessibility-tree integration, binary download attribution, upstream sync/account services, automatic updates, macOS, Windows or Wayland. See [docs/SECURITY.md](docs/SECURITY.md) before running anything beyond controlled fixtures.
 
 ## License
 
