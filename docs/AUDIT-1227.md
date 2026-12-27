@@ -20,7 +20,7 @@ This is a bounded engineering audit of the existing Linux/X11 GPUI/Servo preview
 
 ## Containers/contextual identity verdict
 
-The repro does **not** prove isolation; it intentionally documents and detects the current absence of isolation. `storage-write.html` writes `isolation_server=1` and `localStorage.zen-persist=yes`; `storage-read.html` in a separate same-origin tab can read both. This matches the Servo constellation design: private mode is a single binary bucket, not an arbitrary user-context matrix. The embedder cannot safely assign separate containers to same-origin tabs through the public `WebViewBuilder`/`UserContentManager`/load-data API. Therefore no cosmetic container selector or isolation claim was added. The correct status remains **FAIL** until Servo exposes real per-context storage/resource partitioning or the browser creates separate honest profile/engine boundaries.
+The repro does **not** prove isolation; it intentionally documents and detects the current absence of isolation. `storage-write.html` writes `isolation_server=1` and `localStorage.zen-persist=yes`; `storage-read.html` in a separate same-origin tab can read both. This matches the Servo constellation design: private mode is a single binary bucket, not an arbitrary user-context matrix. The embedder cannot safely assign separate containers to same-origin tabs through the public `WebViewBuilder`/`UserContentManager`/load-data API. Therefore no cosmetic container selector or per-tab isolation claim was added. At that gate the correct status remained **FAIL**; the later `OWNER-AUDIT-1228-0035-ZEN` separate persistent profile/window prototype is a real partial boundary, but per-tab containers still require Servo per-context storage/resource partitioning and are not claimed.
 
 ## Memory investigation
 
@@ -241,4 +241,4 @@ Raw snapshots include only synthetic loopback cookie/localStorage values. Profil
 - process lifecycle regression: 12/12 PASS on the exact release binary; machine proof is [lifecycle report](evidence/lifecycle-1228-0035/lifecycle-2220.json).
 - release build with `--locked`: PASS; binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`.
 - package creation/checksum/extracted-binary smoke: PASS locally; archive sha256 `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; extracted executable byte-identical and launched on Xvfb ([capture](evidence/context-isolation-1228/package-smoke-extracted-release.png)).
-- hosted CI: pending when this commit was created; the exact result is the PR #9 check run for the pushed HEAD, reported after the run rather than preclaimed here.
+- hosted CI: PASS for exact pushed context-gate HEAD `a6106a98aade9ae226876dac5696c25392b3eaa2`, PR #9 `linux` job `161363841947`.

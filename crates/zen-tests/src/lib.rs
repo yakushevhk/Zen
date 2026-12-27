@@ -414,7 +414,7 @@ mod tests {
             .expect("create reader tab");
         wait_for_complete(&mut engine, reader);
 
-        // Reproduces the remaining containers FAIL: EngineRuntime::create_tab has
+        // Reproduces the per-tab container boundary: EngineRuntime::create_tab has
         // no container/user-context parameter, so two same-origin tabs share the
         // engine's public cookie jar and localStorage even if browser chrome
         // places them in workspaces with different cosmetic container labels.

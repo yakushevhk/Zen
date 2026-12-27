@@ -20,7 +20,7 @@ The browser remains experimental. Do not use it for credentials, payments, perso
 - Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, x86_64, X11
 - `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0`
 - Servo 0.9 with the repository's documented narrow vendored patches
-- Candidate release binary size about 154 MiB; exact owner-audit candidate binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. Current owner-audit package archive sha256 `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; the checksum is generated beside the artifact and mirrored to `docs/evidence/visual-reset-1227/package-sha256.txt` because embedding the archive hash inside packaged documentation would be self-referential
+- Candidate release binary size about 154 MiB; exact audited candidate binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. The package archive checksum is generated beside the artifact as `zen-rust-linux-x86_64.tar.xz.sha256`; the exact final digest is reported externally with the release audit because embedding the archive hash inside packaged documentation would be self-referential
 
 System packages used on the verified VM include clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite and GStreamer development packages. Consult <https://book.servo.org/building.html> when bootstrapping another machine.
 
@@ -89,6 +89,8 @@ Same-VM controlled-loopback measurements compare the initial baseline, this cand
 - [Security model and limitations](docs/SECURITY.md)
 - [Manual/automated test evidence](docs/TESTING.md)
 - [Owner full audit](docs/AUDIT-1227.md)
+- [Final end-to-end release audit](docs/RELEASE-AUDIT-1228.md)
+- [Capability/control trace](docs/FINAL-TRACE-1228.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Design notes](docs/DESIGN.md)

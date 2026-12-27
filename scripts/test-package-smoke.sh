@@ -26,6 +26,10 @@ tar -C "$work" -xf "$archive"
 binary="$work/zen-rust-linux-x86_64/zen"
 test -x "$binary"
 cmp "$binary" target/release/zen >/dev/null
+test -s "$work/zen-rust-linux-x86_64/CHANGELOG.md"
+test -s "$work/zen-rust-linux-x86_64/docs/FINAL-TRACE-1228.md"
+test -s "$work/zen-rust-linux-x86_64/docs/RELEASE-AUDIT-1228.md"
+test -s "$work/zen-rust-linux-x86_64/docs/DEPENDENCY-LICENSES.md"
 python3 -m http.server 8173 --bind 127.0.0.1 -d fixtures >"$work/server.log" 2>&1 &
 server_pid=$!
 Xvfb "$display" -screen 0 1200x820x24 >"$work/xvfb.log" 2>&1 &

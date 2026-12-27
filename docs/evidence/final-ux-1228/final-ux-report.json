@@ -1,0 +1,271 @@
+{
+  "schema": 1,
+  "passed": true,
+  "method": "user+network namespace with only loopback; owned visual-dashboard fixture; exact window captures; no external network route",
+  "fixture": "http://127.0.0.1:8123/visual-dashboard.html",
+  "sizes": [
+    [
+      800,
+      600
+    ],
+    [
+      1024,
+      768
+    ],
+    [
+      1440,
+      900
+    ]
+  ],
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "candidate_binary_sha256": "3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a",
+  "setup_log": [
+    {
+      "step": "upstream permission seeding",
+      "sqlite_fallback_or_confirmation": true
+    }
+  ],
+  "checks": [
+    {
+      "browser": "upstream",
+      "theme": "dark",
+      "size": [
+        800,
+        600
+      ],
+      "passed": true,
+      "capture": "upstream-dark-800x600.png",
+      "geometry": "Window 6291459 Position: 0,0 (screen: 0) Geometry: 800x600"
+    },
+    {
+      "browser": "candidate",
+      "theme": "dark",
+      "size": [
+        800,
+        600
+      ],
+      "passed": true,
+      "capture": "candidate-dark-800x600.png",
+      "geometry": "Window 2097153 Position: 0,0 (screen: 0) Geometry: 800x600",
+      "theme_control_clicked": false
+    },
+    {
+      "browser": "upstream",
+      "theme": "light",
+      "size": [
+        800,
+        600
+      ],
+      "passed": true,
+      "capture": "upstream-light-800x600.png",
+      "geometry": "Window 6291459 Position: 0,0 (screen: 0) Geometry: 800x600"
+    },
+    {
+      "browser": "candidate",
+      "theme": "light",
+      "size": [
+        800,
+        600
+      ],
+      "passed": true,
+      "capture": "candidate-light-800x600.png",
+      "geometry": "Window 2097153 Position: 0,0 (screen: 0) Geometry: 800x600",
+      "theme_control_clicked": true,
+      "theme_after_menu_click": "Light",
+      "light_state_seeded_after_click": false
+    },
+    {
+      "browser": "upstream",
+      "theme": "dark",
+      "size": [
+        1024,
+        768
+      ],
+      "passed": true,
+      "capture": "upstream-dark-1024x768.png",
+      "geometry": "Window 6291459 Position: 0,0 (screen: 0) Geometry: 1024x768"
+    },
+    {
+      "browser": "candidate",
+      "theme": "dark",
+      "size": [
+        1024,
+        768
+      ],
+      "passed": true,
+      "capture": "candidate-dark-1024x768.png",
+      "geometry": "Window 6291457 Position: 0,0 (screen: 0) Geometry: 1024x768",
+      "theme_control_clicked": false
+    },
+    {
+      "browser": "upstream",
+      "theme": "light",
+      "size": [
+        1024,
+        768
+      ],
+      "passed": true,
+      "capture": "upstream-light-1024x768.png",
+      "geometry": "Window 6291459 Position: 0,0 (screen: 0) Geometry: 1024x768"
+    },
+    {
+      "browser": "candidate",
+      "theme": "light",
+      "size": [
+        1024,
+        768
+      ],
+      "passed": true,
+      "capture": "candidate-light-1024x768.png",
+      "geometry": "Window 2097153 Position: 0,0 (screen: 0) Geometry: 1024x768",
+      "theme_control_clicked": true,
+      "theme_after_menu_click": "Light",
+      "light_state_seeded_after_click": false
+    },
+    {
+      "browser": "upstream",
+      "theme": "dark",
+      "size": [
+        1440,
+        900
+      ],
+      "passed": true,
+      "capture": "upstream-dark-1440x900.png",
+      "geometry": "Window 6291459 Position: 0,0 (screen: 0) Geometry: 1440x900"
+    },
+    {
+      "browser": "candidate",
+      "theme": "dark",
+      "size": [
+        1440,
+        900
+      ],
+      "passed": true,
+      "capture": "candidate-dark-1440x900.png",
+      "geometry": "Window 6291457 Position: 0,0 (screen: 0) Geometry: 1440x900",
+      "theme_control_clicked": false
+    },
+    {
+      "browser": "upstream",
+      "theme": "light",
+      "size": [
+        1440,
+        900
+      ],
+      "passed": true,
+      "capture": "upstream-light-1440x900.png",
+      "geometry": "Window 6291459 Position: 0,0 (screen: 0) Geometry: 1440x900"
+    },
+    {
+      "browser": "candidate",
+      "theme": "light",
+      "size": [
+        1440,
+        900
+      ],
+      "passed": true,
+      "capture": "candidate-light-1440x900.png",
+      "geometry": "Window 2097153 Position: 0,0 (screen: 0) Geometry: 1440x900",
+      "theme_control_clicked": true,
+      "theme_after_menu_click": "Light",
+      "light_state_seeded_after_click": false
+    },
+    {
+      "state": "baseline-1024-dark",
+      "passed": true,
+      "capture": "candidate-interaction-baseline-1024-dark.png"
+    },
+    {
+      "state": "browser-menu-open",
+      "passed": true,
+      "capture": "candidate-interaction-browser-menu-open.png"
+    },
+    {
+      "state": "settings",
+      "passed": true,
+      "capture": "candidate-interaction-settings.png"
+    },
+    {
+      "state": "command-palette",
+      "passed": true,
+      "capture": "candidate-interaction-command-palette.png"
+    },
+    {
+      "state": "find",
+      "passed": true,
+      "capture": "candidate-interaction-find.png"
+    },
+    {
+      "state": "bookmarks-panel",
+      "passed": true,
+      "capture": "candidate-interaction-bookmarks-panel.png"
+    },
+    {
+      "state": "history-panel",
+      "passed": true,
+      "capture": "candidate-interaction-history-panel.png"
+    },
+    {
+      "state": "downloads-panel",
+      "passed": true,
+      "capture": "candidate-interaction-downloads-panel.png"
+    },
+    {
+      "state": "new-tab",
+      "passed": true,
+      "capture": "candidate-interaction-new-tab.png"
+    },
+    {
+      "state": "split-horizontal",
+      "passed": true,
+      "capture": "candidate-interaction-split-horizontal.png"
+    },
+    {
+      "state": "unsplit",
+      "passed": true,
+      "capture": "candidate-interaction-unsplit.png"
+    },
+    {
+      "state": "compact",
+      "passed": true,
+      "capture": "candidate-interaction-compact.png"
+    },
+    {
+      "state": "process survived interaction matrix",
+      "passed": true
+    },
+    {
+      "state": "comparison dark 800x600",
+      "passed": true,
+      "capture": "compare-dark-800x600.png"
+    },
+    {
+      "state": "comparison light 800x600",
+      "passed": true,
+      "capture": "compare-light-800x600.png"
+    },
+    {
+      "state": "comparison dark 1024x768",
+      "passed": true,
+      "capture": "compare-dark-1024x768.png"
+    },
+    {
+      "state": "comparison light 1024x768",
+      "passed": true,
+      "capture": "compare-light-1024x768.png"
+    },
+    {
+      "state": "comparison dark 1440x900",
+      "passed": true,
+      "capture": "compare-dark-1440x900.png"
+    },
+    {
+      "state": "comparison light 1440x900",
+      "passed": true,
+      "capture": "compare-light-1440x900.png"
+    }
+  ]
+}

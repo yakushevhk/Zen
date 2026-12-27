@@ -51,7 +51,8 @@
 - Tab-row control clicks activated the tab first: row activation runs on mouse-down while controls act on click, so by the time the Sleep or close control ran the tab had already become visible and every guard correctly refused; control presses now stop mouse-down propagation.
 - Servo surfman context destruction no longer panics.
 - `<select>` embedder controls remain open on focus after a narrow vendored `servo-script` upstream fix.
-- Frames are copied only when dirty rather than on every UI pump.- Mouse input coordinates now account for the unsandboxed warning strip: the strip has a fixed height included in the content origin, so clicks land on the intended page element instead of offsetting downward.
+- Frames are copied only when dirty rather than on every UI pump.
+- Mouse input coordinates now account for the unsandboxed warning strip: the strip has a fixed height included in the content origin, so clicks land on the intended page element instead of offsetting downward.
 
 - Hidden background tabs are marked invisible to Servo and reduced to 1×1 rendering surfaces until shown again.
 - Address-bar Ctrl+L selects existing text and programmatic navigation no longer leaves stale autocomplete open.
@@ -69,7 +70,7 @@
 - Browser overlays and Escape dismiss Servo context/select controls; the root Ely focus scope restores keyboard focus after transient inputs close.
 - Explicit light/dark browser chrome no longer forces an inverse web color scheme onto pages; system mode remains host-driven.
 - Pending GPUI tooltips are cancelled when their control is pressed, preventing a tooltip from sticking over the browser menu.
-- The downloads menu row is visibly disabled as unsupported instead of inviting use of an engine-limited feature.
+- Downloads chrome is scoped accurately: supported explicit-consent text saves are available, while binary/download-attribution support remains blocked rather than being cosmetically claimed.
 - Frames are read back directly in GPUI-compatible BGRA byte order where supported, removing the browser's extra red/blue CPU swap; RGBA conversion remains the fallback.
 
 ### Known limitations

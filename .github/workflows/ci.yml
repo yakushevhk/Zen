@@ -34,7 +34,9 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
       - name: Python helper syntax
-        run: python3 -m py_compile scripts/test-process-lifecycle.py scripts/test-multiwindow.py scripts/test-context-isolation.py scripts/fixture_server.py
+        run: python3 -m py_compile scripts/test-process-lifecycle.py scripts/test-multiwindow.py scripts/test-context-isolation.py scripts/test-final-ux.py scripts/fixture_server.py
+      - name: Shell helper syntax
+        run: bash -n scripts/package-linux.sh scripts/test-engine.sh scripts/test-package-smoke.sh
       - name: Servo engine integration tests
         run: xvfb-run -a scripts/test-engine.sh
       - name: Release build

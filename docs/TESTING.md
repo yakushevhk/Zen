@@ -10,7 +10,7 @@ Run from the repository root on Ubuntu 22.04.5 x86_64 with `rustc 1.101.0 (4fe83
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-python3 -m py_compile scripts/test-process-lifecycle.py scripts/test-multiwindow.py scripts/test-context-isolation.py scripts/fixture_server.py
+python3 -m py_compile scripts/test-process-lifecycle.py scripts/test-multiwindow.py scripts/test-context-isolation.py scripts/test-final-ux.py scripts/fixture_server.py
 scripts/test-engine.sh
 cargo build --release -p zen-browser --locked
 scripts/package-linux.sh
@@ -19,11 +19,12 @@ scripts/test-package-smoke.sh target/artifacts/zen-rust-linux-x86_64.tar.xz
 python3 scripts/test-process-lifecycle.py --binary target/release/zen --output-dir docs/evidence/lifecycle-1228-0035
 python3 scripts/test-multiwindow.py --binary target/release/zen --output-dir docs/evidence/multiwindow-1228-0035
 python3 scripts/test-context-isolation.py --binary target/release/zen --output-dir docs/evidence/context-isolation-1228
+python3 scripts/test-final-ux.py --output-dir target/final-ux-1228-v2
 ```
 
 Package digests are post-compression metadata: an archive cannot contain the final digest of itself, so the digest recorded here is repository/commit evidence rather than bytes embedded inside that archive.
 
-Current `OWNER-AUDIT-1228-0035-ZEN` results before the final commit: formatting passed; clippy passed with warnings denied; 104 ordinary workspace tests passed; 17 selected ignored Servo integration tests passed in isolated processes; Python helper syntax compilation passed; the locked release build completed; the controlled separate-profile context isolation matrix passed; the controlled same-profile multi-window matrix passed; the 12-case process lifecycle matrix passed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. The exact release binary sha256 is `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. The packaged archive sha256 is `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; it is recorded here rather than embedded in the archive itself because that would be self-referential.
+Current `OWNER-AUDIT-1228-0035-ZEN` results before the final commit: formatting passed; clippy passed with warnings denied; 104 ordinary workspace tests passed; 17 selected ignored Servo integration tests passed in isolated processes; Python helper syntax compilation passed; the locked release build completed; the controlled separate-profile context isolation matrix passed; the controlled same-profile multi-window matrix passed; the 12-case process lifecycle matrix passed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. The exact release binary sha256 is `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. The context-gate packaged archive sha256 was `33b92c4ee4b21348d8eb2e72f18a882ad68cb3fc159b8c191660b7252a198561`; the final audit package digest is generated beside the rebuilt archive and reported externally because embedding the final archive hash inside packaged documentation would be self-referential.
 
 ## Process lifecycle validation
 
@@ -233,6 +234,16 @@ Interpretation and exact caveats are in [BENCHMARKS.md](BENCHMARKS.md). The hist
 - The private window used a separate `Zen Rust Private (experimental)` process/profile and displayed the Private workspace badge.
 - The persistent warning strip remained visible because content processes are not OS-sandboxed.
 
+## Final UX/reference validation (`OWNER-FULL-MAIN-1228-0038-ZEN`)
+
+The reproducible harness is `scripts/test-final-ux.py`. It re-executes itself inside a user+network namespace with only loopback, starts Xvfb, serves only the owned `fixtures/visual-dashboard.html`, and compares upstream Zen stable 1.28b with the exact candidate binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`. The committed exact output is `evidence/final-ux-1228/final-ux-report.json`; it passed all 31 checks.
+
+Validated captures cover both upstream and candidate at 800x600, 1024x768 and 1440x900 in dark and light (`compare-*.png`). The upstream synthetic profile used `zen.view.window.scheme` for deterministic dark/light chrome, typed the loopback URL into the omnibox to avoid external-link routing, and had the synthetic developer-mode permission denied; no upstream asset/code was copied. Candidate light mode was first exercised through the real browser-menu theme control in each geometry; no fallback state seeding was needed in the passing run.
+
+The same exact candidate binary then passed a focused interaction matrix with real X11 keyboard/mouse input: browser menu click, Ctrl+, settings, Ctrl+Shift+A command palette, Ctrl+F find, Ctrl+B bookmarks, Ctrl+Shift+H history, Ctrl+Shift+Y downloads, Ctrl+T new tab, Ctrl+Alt+H split, Ctrl+Alt+U unsplit, Ctrl+S compact mode and process survival. Captures are `candidate-interaction-*.png`. These checks prove those entrypoints and visible layout states; they do not claim every registered keybinding was semantically retested in this final matrix. `docs/FINAL-TRACE-1228.md` distinguishes those exercised bindings from registrations that rely on earlier controlled evidence.
+
+No touch-digitizer hardware or supported touch injection API was available on the X11 test VM. Pointer/mouse interaction was real, but touch-specific gestures are not evidenced and must not be claimed.
+
 ## Known evidence gaps
 
-Accessibility-tree validation, screen-reader behavior, complete reduced-motion audit, DRM, extensions, DevTools, true browser-audio-session mute, binary download attribution, macOS, Windows and Wayland are not evidenced because they are unsupported or externally blocked; see [PARITY.md](PARITY.md) and [SECURITY.md](SECURITY.md).
+Accessibility-tree validation, screen-reader behavior, complete reduced-motion audit, touch gestures, DRM, extensions, DevTools, true browser-audio-session mute, binary download attribution, macOS, Windows and Wayland are not evidenced because they are unsupported or externally blocked; see [PARITY.md](PARITY.md) and [SECURITY.md](SECURITY.md).

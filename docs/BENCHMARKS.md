@@ -1,5 +1,53 @@
 # Benchmarks
 
+## Final repeated measurement: `OWNER-FULL-MAIN-1228-0038-ZEN`
+
+Measured on 2026-12-27/28 UTC on the same VM inside a user+network namespace with only loopback, three independent runs per row, Xvfb and the owned `browser-test.html` fixture. Candidate release binary sha256 `3a47978d9d0bcf7e48b07d71a277ff5f5bdf8197e8b966dab42be7c8b6af270a`; upstream is Zen stable 1.28b (`BuildID=20261222114315`). Raw per-run arrays and exact method text: `evidence/final-ux-1228/final-benchmark-1228.json` (sha256 `3e136e42631e2b0837a7894ab677fbaecfe76cda0396c7c2aa9721910395f979`). Zero benchmark runs failed. Values below are median/p95/variance; p95 is nearest-rank over only three runs, so it is essentially the maximum and not a robust tail statistic. No performance winner is claimed.
+
+Startup/render values are milliseconds. Warm startup is same-profile reuse, not a browser-internal warm-cache guarantee.
+
+| Metric | Candidate median/p95/variance | Upstream median/p95/variance |
+|---|---:|---:|
+| Cold startup | 193.0/195.3/65.26 | 1237.3/2916.0/981908.44 |
+| Warm startup | 253.3/321.9/5050.1 | 1228.8/1780.2/118851.24 |
+| Cold render beacon | 740.2/744.8/348.76 | 1907.2/4394.4/2073978.43 |
+| Warm render beacon | 794.0/1085.9/36731.24 | 2180.2/3164.8/374449.37 |
+
+Memory is MiB process-tree RSS/PSS; CPU is percent of one logical core. Processes/FDs are counts. Scroll CPU is synthetic wheel-input CPU, not frame latency.
+
+| Tabs | Metric | Candidate median/p95/variance | Upstream median/p95/variance |
+|---:|---|---:|---:|
+| 1 | peak RSS | 490.6/490.6/6.75 | 1610.8/1613.0/3.46 |
+| 1 | peak PSS | 413.0/413.8/7.21 | 716.0/716.1/1.02 |
+| 1 | settled RSS | 460.6/460.8/0.02 | 1594.7/1608.0/90.24 |
+| 1 | settled PSS | 383.4/383.9/0.25 | 694.4/711.7/136.93 |
+| 1 | idle CPU % | 0.33/0.33/0.0 | 42.04/47.59/31.25 |
+| 1 | startup/load CPU % | 33.35/44.09/67.36 | 79.41/114.44/446.52 |
+| 1 | scroll CPU % | 54.54/64.52/39.73 | 56.13/63.87/28.84 |
+| 1 | processes | 2/2/0 | 13/13/0 |
+| 1 | FDs | 162/162/0 | 522/522/0 |
+| 10 | peak RSS | 1902.6/1904.9/23.46 | 3072.3/3075.0/9.34 |
+| 10 | peak PSS | 959.1/959.3/50.44 | 1396.3/1398.4/19.6 |
+| 10 | settled RSS | 1881.9/1882.3/18.79 | 3045.3/3046.8/22.7 |
+| 10 | settled PSS | 933.8/936.3/6.76 | 1358.9/1362.0/13.04 |
+| 10 | idle CPU % | 0.33/0.33/0.0 | 37.61/40.85/6.9 |
+| 10 | startup/load CPU % | 54.74/80.03/510.36 | 119.03/128.23/34.26 |
+| 10 | scroll CPU % | 58.58/61.19/22.9 | 53.37/57.0/6.09 |
+| 10 | processes | 11/11/0 | 22/22/0 |
+| 10 | FDs | 730/730/0.33 | 895/896/0.33 |
+| 50 | peak RSS | 8201.9/8203.0/38.11 | 5775.7/5776.4/4.32 |
+| 50 | peak PSS | 3350.3/3356.9/26.76 | 4033.2/4065.2/400.21 |
+| 50 | settled RSS | 8166.0/8168.7/10.32 | 5675.0/5692.3/282.32 |
+| 50 | settled PSS | 3316.2/3323.7/24.33 | 3942.4/3949.5/394.54 |
+| 50 | idle CPU % | 0.96/1.58/0.23 | 50.92/155.4/3710.76 |
+| 50 | startup/load CPU % | 77.37/87.99/47.4 | 166.42/183.99/141.63 |
+| 50 | scroll CPU % | 53.47/54.15/0.36 | 53.53/74.09/156.03 |
+| 50 | processes | 51/51/0 | 22/22/0 |
+| 50 | FDs | 3254/3254/0.33 | 896/896/0.33 |
+
+Interpretation is deliberately narrow: the candidate uses one content process per live controlled tab in default mode (2/11/51 processes at 1/10/50 tabs), while upstream Firefox/Zen pools/unloads processes (13/22/22). The candidate's 50-tab peak RSS was higher in this exact run set while upstream retained much higher idle CPU after the bounded settle; these are different memory/scheduler tradeoffs, not a winner. The candidate's default 50-tab scale is realistic but memory-heavy on this 32 GiB VM; opt-in hibernation remains a separate state-lossy feature documented below. Upstream direct command-line launching and process pooling are not implementation-normalized with the candidate.
+
+
 ## Owner-audit repeated measurement: `OWNER-FULL-AUDIT-ZEN-1227-1751`
 
 Measured after the owner-audit corrections on the same VM and loopback fixture server with three independent runs per row. Candidate release binary sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`; baseline remains the preserved initial-main release binary `2462c92fdd1cb721921dd508471fe9b27a42aa69`. Raw aggregate data with per-run arrays: `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`.
@@ -48,7 +96,7 @@ Process shape at the same settled measurement point:
 
 The 50-tab median peak differences are `+13.4` MiB RSS and `+3.9` MiB PSS for the candidate. The original visual-reset observation was `+59.1/+24.6` MiB; after removing the extra page-realm script and caching redundant visibility notifications, peak PSS is close while RSS remains only slightly higher. Given cross-run variance, shared-memory attribution and identical process/FD shape, the honest conclusion is **no meaningful retained-surface/process-count regression detected**. Candidate idle/scroll CPU is not better and must not be presented as a win; scroll CPU in particular is noisy and was higher in this exact candidate run set.
 
-Earlier process-lifecycle evidence files: `evidence/visual-reset-1227/process-lifecycle-50tabs.json` and `process-watch-candidate-50tabs.json`. At 50 live controlled tabs both binaries keep one main browser process plus 50 content processes. Hidden webviews are throttled/resized by the UI, but they are not discarded in this default benchmark mode; opt-in hibernation remains a separate feature because it reloads pages and cannot preserve unsaved state. SIGTERM externally kills the parent but can leave content children running in both baseline and candidate; benchmark scripts therefore clean the whole process group. This is an engine/embedder lifecycle limitation, not a candidate regression.
+Earlier process-lifecycle evidence files: `evidence/visual-reset-1227/process-lifecycle-50tabs.json` and `process-watch-candidate-50tabs.json`. At 50 live controlled tabs both binaries keep one main browser process plus 50 content processes. Hidden webviews are throttled/resized by the UI, but they are not discarded in this default benchmark mode; opt-in hibernation remains a separate feature because it reloads pages and cannot preserve unsaved state. The earlier candidate/baseline lifecycle defect was externally visible: SIGTERM could leave content children running. The candidate has since been corrected and the 12-case controlled lifecycle matrix in `docs/evidence/lifecycle-1228-0035/` passes; benchmark scripts still clean their own launched process group only as test harness cleanup, never as a product behavior claim.
 
 ## Historical closure measurement: `ZEN-PARITY-CLOSURE-2304`
 
