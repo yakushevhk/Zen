@@ -1,0 +1,2927 @@
+[
+  {
+    "pid": 514019,
+    "rows": [
+      {
+        "pid": 514019,
+        "rss": 1499.9375,
+        "pss": 1426.826171875,
+        "threads": 1259,
+        "main": true
+      },
+      {
+        "pid": 514114,
+        "rss": 133.6796875,
+        "pss": 37.7802734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514139,
+        "rss": 132.51953125,
+        "pss": 37.373046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514203,
+        "rss": 132.9375,
+        "pss": 37.69140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514252,
+        "rss": 132.69921875,
+        "pss": 37.451171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514294,
+        "rss": 132.59375,
+        "pss": 37.4365234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514323,
+        "rss": 132.2265625,
+        "pss": 37.38671875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514386,
+        "rss": 133.24609375,
+        "pss": 37.59375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514429,
+        "rss": 133.10546875,
+        "pss": 37.4375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514500,
+        "rss": 133.3359375,
+        "pss": 37.51171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514522,
+        "rss": 132.89453125,
+        "pss": 37.4375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514564,
+        "rss": 133.41015625,
+        "pss": 37.6015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514595,
+        "rss": 133.27734375,
+        "pss": 37.6298828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514660,
+        "rss": 132.6796875,
+        "pss": 37.4853515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514708,
+        "rss": 133.06640625,
+        "pss": 37.5498046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514778,
+        "rss": 132.67578125,
+        "pss": 37.421875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514825,
+        "rss": 133.39453125,
+        "pss": 37.578125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514871,
+        "rss": 132.6796875,
+        "pss": 37.501953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514922,
+        "rss": 132.9453125,
+        "pss": 37.69140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 514986,
+        "rss": 133.26953125,
+        "pss": 37.53125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515053,
+        "rss": 133.27734375,
+        "pss": 37.7333984375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515102,
+        "rss": 132.6953125,
+        "pss": 37.4541015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515156,
+        "rss": 133.55078125,
+        "pss": 37.5107421875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515219,
+        "rss": 132.43359375,
+        "pss": 37.396484375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515263,
+        "rss": 132.53515625,
+        "pss": 37.5341796875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515315,
+        "rss": 133.42578125,
+        "pss": 37.6591796875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515357,
+        "rss": 132.45703125,
+        "pss": 37.5087890625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515384,
+        "rss": 132.703125,
+        "pss": 37.400390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515422,
+        "rss": 132.6171875,
+        "pss": 37.40625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515470,
+        "rss": 133.53125,
+        "pss": 37.6005859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515501,
+        "rss": 132.390625,
+        "pss": 37.4658203125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515521,
+        "rss": 132.43359375,
+        "pss": 37.36328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515588,
+        "rss": 132.625,
+        "pss": 37.447265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515636,
+        "rss": 133.5546875,
+        "pss": 37.6162109375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515676,
+        "rss": 133.1328125,
+        "pss": 37.5048828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515722,
+        "rss": 133.140625,
+        "pss": 37.5029296875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515769,
+        "rss": 133.5078125,
+        "pss": 37.5849609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515817,
+        "rss": 132.828125,
+        "pss": 37.6806640625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515861,
+        "rss": 132.85546875,
+        "pss": 37.3828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515947,
+        "rss": 132.5234375,
+        "pss": 37.3486328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 515976,
+        "rss": 132.875,
+        "pss": 37.453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516030,
+        "rss": 132.78515625,
+        "pss": 37.384765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516074,
+        "rss": 132.42578125,
+        "pss": 37.51953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516141,
+        "rss": 132.69140625,
+        "pss": 37.4228515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516210,
+        "rss": 133.27734375,
+        "pss": 37.4912109375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516246,
+        "rss": 133.0859375,
+        "pss": 37.580078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516263,
+        "rss": 132.515625,
+        "pss": 37.4765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516282,
+        "rss": 132.640625,
+        "pss": 37.537109375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516303,
+        "rss": 132.203125,
+        "pss": 37.5419921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516341,
+        "rss": 132.64453125,
+        "pss": 37.4619140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 516362,
+        "rss": 133.09375,
+        "pss": 37.619140625,
+        "threads": 37,
+        "main": false
+      }
+    ],
+    "thread_names": [
+      [
+        "zen",
+        409
+      ],
+      [
+        "llvmpipe-0",
+        51
+      ],
+      [
+        "llvmpipe-1",
+        51
+      ],
+      [
+        "llvmpipe-2",
+        51
+      ],
+      [
+        "llvmpipe-3",
+        51
+      ],
+      [
+        "llvmpipe-4",
+        51
+      ],
+      [
+        "llvmpipe-5",
+        51
+      ],
+      [
+        "llvmpipe-6",
+        51
+      ],
+      [
+        "llvmpipe-7",
+        51
+      ],
+      [
+        "zen:disk$0",
+        51
+      ],
+      [
+        "WRWorker#0",
+        50
+      ],
+      [
+        "WRWorker#1",
+        50
+      ],
+      [
+        "WRWorker#2",
+        50
+      ],
+      [
+        "WRWorker#3",
+        50
+      ],
+      [
+        "WRSceneBuilder#",
+        50
+      ],
+      [
+        "WRRenderBackend",
+        50
+      ],
+      [
+        "PaintTimerThrea",
+        50
+      ],
+      [
+        "zbus::Connectio",
+        2
+      ],
+      [
+        "ClientStorageTh",
+        2
+      ],
+      [
+        "IndexedDBManage",
+        2
+      ],
+      [
+        "WebStorageManag",
+        2
+      ],
+      [
+        "CacheStorageThr",
+        2
+      ],
+      [
+        "Worker-0",
+        1
+      ],
+      [
+        "Worker-1",
+        1
+      ],
+      [
+        "Worker-2",
+        1
+      ],
+      [
+        "Worker-3",
+        1
+      ],
+      [
+        "Worker-4",
+        1
+      ],
+      [
+        "Worker-5",
+        1
+      ],
+      [
+        "Worker-6",
+        1
+      ],
+      [
+        "Worker-7",
+        1
+      ],
+      [
+        "Timer",
+        1
+      ],
+      [
+        "smol-1",
+        1
+      ],
+      [
+        "blocking-1",
+        1
+      ],
+      [
+        "async-io",
+        1
+      ],
+      [
+        "blocking-2",
+        1
+      ],
+      [
+        "Clipboard",
+        1
+      ],
+      [
+        "router-proxy",
+        1
+      ],
+      [
+        "MemoryProfiler",
+        1
+      ],
+      [
+        "WebGL",
+        1
+      ],
+      [
+        "tokio-runtime-0",
+        1
+      ],
+      [
+        "tokio-runtime-1",
+        1
+      ],
+      [
+        "tokio-runtime-2",
+        1
+      ],
+      [
+        "tokio-runtime-3",
+        1
+      ],
+      [
+        "tokio-runtime-4",
+        1
+      ],
+      [
+        "tokio-runtime-5",
+        1
+      ],
+      [
+        "ResourceManager",
+        1
+      ],
+      [
+        "SystemFontServi",
+        1
+      ],
+      [
+        "Constellation",
+        1
+      ],
+      [
+        "GlobalPool#0",
+        1
+      ],
+      [
+        "zen-refresh-dri",
+        1
+      ],
+      [
+        "GlobalPool#1",
+        1
+      ],
+      [
+        "GlobalPool#2",
+        1
+      ],
+      [
+        "GlobalPool#3",
+        1
+      ]
+    ],
+    "summary": {
+      "count": 51,
+      "tree_rss": 8145.03125,
+      "tree_pss": 3302.5068359375,
+      "main_rss": 1499.9375,
+      "main_threads": 1259,
+      "child_median_rss": 132.841796875,
+      "child_median_threads": 37.0
+    }
+  },
+  {
+    "pid": 517422,
+    "rows": [
+      {
+        "pid": 517422,
+        "rss": 1484.43359375,
+        "pss": 1411.1171875,
+        "threads": 1259,
+        "main": true
+      },
+      {
+        "pid": 517516,
+        "rss": 133.8984375,
+        "pss": 37.9140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517541,
+        "rss": 133.390625,
+        "pss": 37.4853515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517587,
+        "rss": 132.3125,
+        "pss": 37.4931640625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517647,
+        "rss": 132.6953125,
+        "pss": 37.4677734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517693,
+        "rss": 132.3203125,
+        "pss": 37.4169921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517725,
+        "rss": 132.21484375,
+        "pss": 37.4599609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517771,
+        "rss": 133.01171875,
+        "pss": 37.4912109375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517817,
+        "rss": 133.0625,
+        "pss": 37.486328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517860,
+        "rss": 133.35546875,
+        "pss": 37.5205078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517926,
+        "rss": 132.56640625,
+        "pss": 37.470703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 517979,
+        "rss": 133.04296875,
+        "pss": 37.4609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518049,
+        "rss": 133.47265625,
+        "pss": 37.548828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518088,
+        "rss": 133.42578125,
+        "pss": 37.54296875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518135,
+        "rss": 132.9765625,
+        "pss": 37.53125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518178,
+        "rss": 133.37890625,
+        "pss": 37.5234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518250,
+        "rss": 133.19140625,
+        "pss": 37.544921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518303,
+        "rss": 133.296875,
+        "pss": 37.5537109375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518317,
+        "rss": 133.453125,
+        "pss": 37.4814453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518341,
+        "rss": 132.7890625,
+        "pss": 37.5205078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518385,
+        "rss": 132.8828125,
+        "pss": 37.5107421875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518416,
+        "rss": 132.88671875,
+        "pss": 37.5595703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518478,
+        "rss": 132.72265625,
+        "pss": 37.43359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518528,
+        "rss": 132.80078125,
+        "pss": 37.515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518573,
+        "rss": 132.51171875,
+        "pss": 37.4541015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518616,
+        "rss": 133.18359375,
+        "pss": 37.548828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518646,
+        "rss": 132.7265625,
+        "pss": 37.5703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518691,
+        "rss": 133.03515625,
+        "pss": 37.5224609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518754,
+        "rss": 132.85546875,
+        "pss": 37.490234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518807,
+        "rss": 133.55078125,
+        "pss": 37.5517578125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518846,
+        "rss": 133.30078125,
+        "pss": 37.5244140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518890,
+        "rss": 132.65625,
+        "pss": 37.5029296875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 518939,
+        "rss": 132.859375,
+        "pss": 37.447265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519006,
+        "rss": 133.359375,
+        "pss": 37.552734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519056,
+        "rss": 132.75,
+        "pss": 37.4990234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519084,
+        "rss": 133.515625,
+        "pss": 37.630859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519122,
+        "rss": 133.33984375,
+        "pss": 37.51171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519167,
+        "rss": 132.55078125,
+        "pss": 37.4580078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519198,
+        "rss": 133.2890625,
+        "pss": 37.48828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519240,
+        "rss": 132.57421875,
+        "pss": 37.587890625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519307,
+        "rss": 132.625,
+        "pss": 37.478515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519349,
+        "rss": 132.578125,
+        "pss": 37.4326171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519406,
+        "rss": 133.44921875,
+        "pss": 37.5625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519445,
+        "rss": 132.51953125,
+        "pss": 37.4462890625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519489,
+        "rss": 132.8828125,
+        "pss": 37.4677734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519538,
+        "rss": 132.7578125,
+        "pss": 37.3935546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519581,
+        "rss": 133.37890625,
+        "pss": 37.5615234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519628,
+        "rss": 133.00390625,
+        "pss": 37.5146484375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519675,
+        "rss": 132.65234375,
+        "pss": 37.45703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519719,
+        "rss": 133.06640625,
+        "pss": 37.587890625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 519750,
+        "rss": 132.9921875,
+        "pss": 37.5576171875,
+        "threads": 37,
+        "main": false
+      }
+    ],
+    "thread_names": [
+      [
+        "zen",
+        409
+      ],
+      [
+        "llvmpipe-0",
+        51
+      ],
+      [
+        "llvmpipe-1",
+        51
+      ],
+      [
+        "llvmpipe-2",
+        51
+      ],
+      [
+        "llvmpipe-3",
+        51
+      ],
+      [
+        "llvmpipe-4",
+        51
+      ],
+      [
+        "llvmpipe-5",
+        51
+      ],
+      [
+        "llvmpipe-6",
+        51
+      ],
+      [
+        "llvmpipe-7",
+        51
+      ],
+      [
+        "zen:disk$0",
+        51
+      ],
+      [
+        "WRWorker#0",
+        50
+      ],
+      [
+        "WRWorker#1",
+        50
+      ],
+      [
+        "WRWorker#2",
+        50
+      ],
+      [
+        "WRWorker#3",
+        50
+      ],
+      [
+        "WRSceneBuilder#",
+        50
+      ],
+      [
+        "WRRenderBackend",
+        50
+      ],
+      [
+        "PaintTimerThrea",
+        50
+      ],
+      [
+        "zbus::Connectio",
+        2
+      ],
+      [
+        "ClientStorageTh",
+        2
+      ],
+      [
+        "IndexedDBManage",
+        2
+      ],
+      [
+        "WebStorageManag",
+        2
+      ],
+      [
+        "CacheStorageThr",
+        2
+      ],
+      [
+        "Worker-0",
+        1
+      ],
+      [
+        "Worker-1",
+        1
+      ],
+      [
+        "Worker-2",
+        1
+      ],
+      [
+        "Worker-3",
+        1
+      ],
+      [
+        "Worker-4",
+        1
+      ],
+      [
+        "Worker-5",
+        1
+      ],
+      [
+        "Worker-6",
+        1
+      ],
+      [
+        "Worker-7",
+        1
+      ],
+      [
+        "Timer",
+        1
+      ],
+      [
+        "smol-1",
+        1
+      ],
+      [
+        "blocking-1",
+        1
+      ],
+      [
+        "async-io",
+        1
+      ],
+      [
+        "blocking-2",
+        1
+      ],
+      [
+        "Clipboard",
+        1
+      ],
+      [
+        "router-proxy",
+        1
+      ],
+      [
+        "MemoryProfiler",
+        1
+      ],
+      [
+        "WebGL",
+        1
+      ],
+      [
+        "tokio-runtime-0",
+        1
+      ],
+      [
+        "tokio-runtime-1",
+        1
+      ],
+      [
+        "tokio-runtime-2",
+        1
+      ],
+      [
+        "tokio-runtime-3",
+        1
+      ],
+      [
+        "tokio-runtime-4",
+        1
+      ],
+      [
+        "tokio-runtime-5",
+        1
+      ],
+      [
+        "ResourceManager",
+        1
+      ],
+      [
+        "GlobalPool#0",
+        1
+      ],
+      [
+        "GlobalPool#1",
+        1
+      ],
+      [
+        "SystemFontServi",
+        1
+      ],
+      [
+        "GlobalPool#2",
+        1
+      ],
+      [
+        "Constellation",
+        1
+      ],
+      [
+        "GlobalPool#3",
+        1
+      ],
+      [
+        "zen-refresh-dri",
+        1
+      ]
+    ],
+    "summary": {
+      "count": 51,
+      "tree_rss": 8133.546875,
+      "tree_pss": 3286.8515625,
+      "main_rss": 1484.43359375,
+      "main_threads": 1259,
+      "child_median_rss": 132.984375,
+      "child_median_threads": 37.0
+    }
+  },
+  {
+    "pid": 520823,
+    "rows": [
+      {
+        "pid": 520823,
+        "rss": 1495.26953125,
+        "pss": 1421.7763671875,
+        "threads": 1259,
+        "main": true
+      },
+      {
+        "pid": 520917,
+        "rss": 133.8203125,
+        "pss": 37.775390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 520959,
+        "rss": 133.38671875,
+        "pss": 37.5517578125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 520994,
+        "rss": 133.21484375,
+        "pss": 37.4052734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521034,
+        "rss": 133.12109375,
+        "pss": 37.5078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521099,
+        "rss": 133.4296875,
+        "pss": 37.4384765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521126,
+        "rss": 133.41796875,
+        "pss": 37.611328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521189,
+        "rss": 132.52734375,
+        "pss": 37.4921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521235,
+        "rss": 132.6015625,
+        "pss": 37.4716796875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521263,
+        "rss": 133.1015625,
+        "pss": 37.552734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521319,
+        "rss": 133.27734375,
+        "pss": 37.470703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521355,
+        "rss": 132.6640625,
+        "pss": 37.4814453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521418,
+        "rss": 132.8828125,
+        "pss": 37.55859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521482,
+        "rss": 132.95703125,
+        "pss": 37.4892578125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521504,
+        "rss": 132.95703125,
+        "pss": 37.525390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521540,
+        "rss": 132.8359375,
+        "pss": 37.541015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521599,
+        "rss": 132.74609375,
+        "pss": 37.4765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521649,
+        "rss": 132.69140625,
+        "pss": 37.5146484375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521679,
+        "rss": 132.99609375,
+        "pss": 37.4609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521722,
+        "rss": 133.328125,
+        "pss": 37.5771484375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521789,
+        "rss": 132.93359375,
+        "pss": 37.552734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521832,
+        "rss": 133.00390625,
+        "pss": 37.4755859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521880,
+        "rss": 132.72265625,
+        "pss": 37.4990234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521925,
+        "rss": 133.48046875,
+        "pss": 37.4326171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 521972,
+        "rss": 132.6015625,
+        "pss": 37.5439453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522023,
+        "rss": 132.890625,
+        "pss": 37.5009765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522086,
+        "rss": 132.68359375,
+        "pss": 37.5068359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522119,
+        "rss": 132.57421875,
+        "pss": 37.4345703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522156,
+        "rss": 133.36328125,
+        "pss": 37.5703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522205,
+        "rss": 133.08984375,
+        "pss": 37.4677734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522255,
+        "rss": 132.6640625,
+        "pss": 37.4501953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522301,
+        "rss": 132.75390625,
+        "pss": 37.5810546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522346,
+        "rss": 133.3359375,
+        "pss": 37.5556640625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522398,
+        "rss": 133.24609375,
+        "pss": 37.564453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522437,
+        "rss": 132.24609375,
+        "pss": 37.4248046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522498,
+        "rss": 133.31640625,
+        "pss": 37.5341796875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522548,
+        "rss": 133.5234375,
+        "pss": 37.48046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522602,
+        "rss": 132.8359375,
+        "pss": 37.5029296875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522636,
+        "rss": 133.3984375,
+        "pss": 37.5380859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522683,
+        "rss": 132.63671875,
+        "pss": 37.5322265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522729,
+        "rss": 132.4375,
+        "pss": 37.4794921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522758,
+        "rss": 132.48828125,
+        "pss": 37.4267578125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522823,
+        "rss": 132.78515625,
+        "pss": 37.48828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522874,
+        "rss": 133.51171875,
+        "pss": 37.5283203125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 522932,
+        "rss": 133.015625,
+        "pss": 37.3935546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 523025,
+        "rss": 133.46875,
+        "pss": 37.4189453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 523072,
+        "rss": 132.35546875,
+        "pss": 37.529296875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 523085,
+        "rss": 133.3359375,
+        "pss": 37.458984375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 523114,
+        "rss": 132.3203125,
+        "pss": 37.4111328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 523131,
+        "rss": 132.79296875,
+        "pss": 37.4736328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 523151,
+        "rss": 132.60546875,
+        "pss": 37.5068359375,
+        "threads": 37,
+        "main": false
+      }
+    ],
+    "thread_names": [
+      [
+        "zen",
+        409
+      ],
+      [
+        "llvmpipe-0",
+        51
+      ],
+      [
+        "llvmpipe-1",
+        51
+      ],
+      [
+        "llvmpipe-2",
+        51
+      ],
+      [
+        "llvmpipe-3",
+        51
+      ],
+      [
+        "llvmpipe-4",
+        51
+      ],
+      [
+        "llvmpipe-5",
+        51
+      ],
+      [
+        "llvmpipe-6",
+        51
+      ],
+      [
+        "llvmpipe-7",
+        51
+      ],
+      [
+        "zen:disk$0",
+        51
+      ],
+      [
+        "WRWorker#0",
+        50
+      ],
+      [
+        "WRWorker#1",
+        50
+      ],
+      [
+        "WRWorker#2",
+        50
+      ],
+      [
+        "WRWorker#3",
+        50
+      ],
+      [
+        "WRSceneBuilder#",
+        50
+      ],
+      [
+        "WRRenderBackend",
+        50
+      ],
+      [
+        "PaintTimerThrea",
+        50
+      ],
+      [
+        "zbus::Connectio",
+        2
+      ],
+      [
+        "ClientStorageTh",
+        2
+      ],
+      [
+        "IndexedDBManage",
+        2
+      ],
+      [
+        "WebStorageManag",
+        2
+      ],
+      [
+        "CacheStorageThr",
+        2
+      ],
+      [
+        "Worker-0",
+        1
+      ],
+      [
+        "Worker-1",
+        1
+      ],
+      [
+        "Worker-2",
+        1
+      ],
+      [
+        "Worker-3",
+        1
+      ],
+      [
+        "Worker-4",
+        1
+      ],
+      [
+        "Worker-5",
+        1
+      ],
+      [
+        "Worker-6",
+        1
+      ],
+      [
+        "Worker-7",
+        1
+      ],
+      [
+        "Timer",
+        1
+      ],
+      [
+        "smol-1",
+        1
+      ],
+      [
+        "blocking-1",
+        1
+      ],
+      [
+        "async-io",
+        1
+      ],
+      [
+        "blocking-2",
+        1
+      ],
+      [
+        "Clipboard",
+        1
+      ],
+      [
+        "router-proxy",
+        1
+      ],
+      [
+        "MemoryProfiler",
+        1
+      ],
+      [
+        "WebGL",
+        1
+      ],
+      [
+        "tokio-runtime-0",
+        1
+      ],
+      [
+        "tokio-runtime-1",
+        1
+      ],
+      [
+        "tokio-runtime-2",
+        1
+      ],
+      [
+        "tokio-runtime-3",
+        1
+      ],
+      [
+        "tokio-runtime-4",
+        1
+      ],
+      [
+        "tokio-runtime-5",
+        1
+      ],
+      [
+        "ResourceManager",
+        1
+      ],
+      [
+        "GlobalPool#0",
+        1
+      ],
+      [
+        "SystemFontServi",
+        1
+      ],
+      [
+        "GlobalPool#1",
+        1
+      ],
+      [
+        "Constellation",
+        1
+      ],
+      [
+        "GlobalPool#2",
+        1
+      ],
+      [
+        "GlobalPool#3",
+        1
+      ],
+      [
+        "zen-refresh-dri",
+        1
+      ]
+    ],
+    "summary": {
+      "count": 51,
+      "tree_rss": 8143.64453125,
+      "tree_pss": 3296.9423828125,
+      "main_rss": 1495.26953125,
+      "main_threads": 1259,
+      "child_median_rss": 132.9453125,
+      "child_median_threads": 37.0
+    }
+  },
+  {
+    "pid": 525334,
+    "rows": [
+      {
+        "pid": 525334,
+        "rss": 1500.03515625,
+        "pss": 1426.978515625,
+        "threads": 1259,
+        "main": true
+      },
+      {
+        "pid": 525422,
+        "rss": 134.05859375,
+        "pss": 37.9052734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525471,
+        "rss": 133.1484375,
+        "pss": 37.580078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525558,
+        "rss": 133.5625,
+        "pss": 37.705078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525625,
+        "rss": 132.6484375,
+        "pss": 37.47265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525675,
+        "rss": 132.671875,
+        "pss": 37.416015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525720,
+        "rss": 132.80859375,
+        "pss": 37.591796875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525766,
+        "rss": 132.44140625,
+        "pss": 37.486328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525844,
+        "rss": 132.41015625,
+        "pss": 37.49609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525906,
+        "rss": 132.40625,
+        "pss": 37.38671875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525949,
+        "rss": 132.48046875,
+        "pss": 37.35546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 525998,
+        "rss": 132.57421875,
+        "pss": 37.4130859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526022,
+        "rss": 132.45703125,
+        "pss": 37.44921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526090,
+        "rss": 132.38671875,
+        "pss": 37.4873046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526137,
+        "rss": 132.81640625,
+        "pss": 37.515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526168,
+        "rss": 132.58203125,
+        "pss": 37.552734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526228,
+        "rss": 132.76953125,
+        "pss": 37.43359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526256,
+        "rss": 132.78515625,
+        "pss": 37.5185546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526321,
+        "rss": 132.51953125,
+        "pss": 37.4169921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526367,
+        "rss": 132.48046875,
+        "pss": 37.447265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526394,
+        "rss": 132.9921875,
+        "pss": 37.5595703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526458,
+        "rss": 132.65234375,
+        "pss": 37.5126953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526504,
+        "rss": 132.6328125,
+        "pss": 37.40625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526550,
+        "rss": 132.62109375,
+        "pss": 37.3818359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526593,
+        "rss": 132.6484375,
+        "pss": 37.4814453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526643,
+        "rss": 132.40625,
+        "pss": 37.45703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526689,
+        "rss": 132.625,
+        "pss": 37.4619140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526735,
+        "rss": 132.7734375,
+        "pss": 37.55859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526779,
+        "rss": 132.421875,
+        "pss": 37.45703125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526827,
+        "rss": 132.91015625,
+        "pss": 37.4794921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526872,
+        "rss": 132.33203125,
+        "pss": 37.39453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526918,
+        "rss": 132.828125,
+        "pss": 37.474609375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 526971,
+        "rss": 132.55078125,
+        "pss": 37.4033203125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527017,
+        "rss": 132.83203125,
+        "pss": 37.525390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527057,
+        "rss": 132.4765625,
+        "pss": 37.427734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527106,
+        "rss": 132.7109375,
+        "pss": 37.3505859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527134,
+        "rss": 132.8125,
+        "pss": 37.4541015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527178,
+        "rss": 133.16015625,
+        "pss": 37.5859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527221,
+        "rss": 132.33984375,
+        "pss": 37.5419921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527285,
+        "rss": 132.4921875,
+        "pss": 37.359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527334,
+        "rss": 133.26171875,
+        "pss": 37.5625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527383,
+        "rss": 132.82421875,
+        "pss": 37.54296875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527431,
+        "rss": 132.578125,
+        "pss": 37.4921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527495,
+        "rss": 132.6953125,
+        "pss": 37.4580078125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527527,
+        "rss": 132.3359375,
+        "pss": 37.4052734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527545,
+        "rss": 133.1015625,
+        "pss": 37.6298828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527564,
+        "rss": 132.7578125,
+        "pss": 37.453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527590,
+        "rss": 132.890625,
+        "pss": 37.451171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527611,
+        "rss": 132.3828125,
+        "pss": 37.4208984375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527634,
+        "rss": 132.66796875,
+        "pss": 37.525390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 527656,
+        "rss": 132.57421875,
+        "pss": 37.515625,
+        "threads": 37,
+        "main": false
+      }
+    ],
+    "thread_names": [
+      [
+        "zen-baseline-re",
+        409
+      ],
+      [
+        "llvmpipe-0",
+        51
+      ],
+      [
+        "llvmpipe-1",
+        51
+      ],
+      [
+        "llvmpipe-2",
+        51
+      ],
+      [
+        "llvmpipe-3",
+        51
+      ],
+      [
+        "llvmpipe-4",
+        51
+      ],
+      [
+        "llvmpipe-5",
+        51
+      ],
+      [
+        "llvmpipe-6",
+        51
+      ],
+      [
+        "llvmpipe-7",
+        51
+      ],
+      [
+        "zen-bas:disk$0",
+        51
+      ],
+      [
+        "WRWorker#0",
+        50
+      ],
+      [
+        "WRWorker#1",
+        50
+      ],
+      [
+        "WRWorker#2",
+        50
+      ],
+      [
+        "WRWorker#3",
+        50
+      ],
+      [
+        "WRSceneBuilder#",
+        50
+      ],
+      [
+        "WRRenderBackend",
+        50
+      ],
+      [
+        "PaintTimerThrea",
+        50
+      ],
+      [
+        "zbus::Connectio",
+        2
+      ],
+      [
+        "ClientStorageTh",
+        2
+      ],
+      [
+        "IndexedDBManage",
+        2
+      ],
+      [
+        "WebStorageManag",
+        2
+      ],
+      [
+        "CacheStorageThr",
+        2
+      ],
+      [
+        "Worker-0",
+        1
+      ],
+      [
+        "Worker-1",
+        1
+      ],
+      [
+        "Worker-2",
+        1
+      ],
+      [
+        "Worker-3",
+        1
+      ],
+      [
+        "Worker-4",
+        1
+      ],
+      [
+        "Worker-5",
+        1
+      ],
+      [
+        "Worker-6",
+        1
+      ],
+      [
+        "Worker-7",
+        1
+      ],
+      [
+        "Timer",
+        1
+      ],
+      [
+        "smol-1",
+        1
+      ],
+      [
+        "blocking-1",
+        1
+      ],
+      [
+        "async-io",
+        1
+      ],
+      [
+        "blocking-2",
+        1
+      ],
+      [
+        "Clipboard",
+        1
+      ],
+      [
+        "router-proxy",
+        1
+      ],
+      [
+        "MemoryProfiler",
+        1
+      ],
+      [
+        "WebGL",
+        1
+      ],
+      [
+        "tokio-runtime-0",
+        1
+      ],
+      [
+        "tokio-runtime-1",
+        1
+      ],
+      [
+        "tokio-runtime-2",
+        1
+      ],
+      [
+        "tokio-runtime-3",
+        1
+      ],
+      [
+        "tokio-runtime-4",
+        1
+      ],
+      [
+        "tokio-runtime-5",
+        1
+      ],
+      [
+        "ResourceManager",
+        1
+      ],
+      [
+        "GlobalPool#0",
+        1
+      ],
+      [
+        "GlobalPool#1",
+        1
+      ],
+      [
+        "SystemFontServi",
+        1
+      ],
+      [
+        "Constellation",
+        1
+      ],
+      [
+        "GlobalPool#2",
+        1
+      ],
+      [
+        "zen-refresh-dri",
+        1
+      ],
+      [
+        "GlobalPool#3",
+        1
+      ]
+    ],
+    "summary": {
+      "count": 51,
+      "tree_rss": 8135.33203125,
+      "tree_pss": 3301.3388671875,
+      "main_rss": 1500.03515625,
+      "main_threads": 1259,
+      "child_median_rss": 132.6484375,
+      "child_median_threads": 37.0
+    }
+  },
+  {
+    "pid": 528744,
+    "rows": [
+      {
+        "pid": 528744,
+        "rss": 1484.73828125,
+        "pss": 1411.5009765625,
+        "threads": 1259,
+        "main": true
+      },
+      {
+        "pid": 528832,
+        "rss": 133.52734375,
+        "pss": 37.8505859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 528874,
+        "rss": 131.96875,
+        "pss": 37.4912109375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 528944,
+        "rss": 133.40234375,
+        "pss": 37.63671875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529011,
+        "rss": 132.5,
+        "pss": 37.4736328125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529084,
+        "rss": 132.73046875,
+        "pss": 37.4921875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529130,
+        "rss": 133.265625,
+        "pss": 37.5517578125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529176,
+        "rss": 133.29296875,
+        "pss": 37.5400390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529227,
+        "rss": 132.60546875,
+        "pss": 37.4443359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529292,
+        "rss": 133.2890625,
+        "pss": 37.6171875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529338,
+        "rss": 133.23828125,
+        "pss": 37.505859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529384,
+        "rss": 132.9453125,
+        "pss": 37.484375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529464,
+        "rss": 133.5703125,
+        "pss": 37.6337890625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529518,
+        "rss": 132.7109375,
+        "pss": 37.458984375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529556,
+        "rss": 133.0234375,
+        "pss": 37.5146484375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529602,
+        "rss": 133.42578125,
+        "pss": 37.6123046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529647,
+        "rss": 132.40625,
+        "pss": 37.376953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529691,
+        "rss": 132.7578125,
+        "pss": 37.4814453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529765,
+        "rss": 132.58984375,
+        "pss": 37.498046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529786,
+        "rss": 133.20703125,
+        "pss": 37.48046875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529833,
+        "rss": 133.05078125,
+        "pss": 37.51953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529879,
+        "rss": 132.79296875,
+        "pss": 37.5810546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529925,
+        "rss": 133.21875,
+        "pss": 37.552734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 529969,
+        "rss": 132.95703125,
+        "pss": 37.4765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530015,
+        "rss": 132.8203125,
+        "pss": 37.4765625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530069,
+        "rss": 133.3203125,
+        "pss": 37.5556640625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530130,
+        "rss": 132.47265625,
+        "pss": 37.44140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530175,
+        "rss": 132.87109375,
+        "pss": 37.5244140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530225,
+        "rss": 132.6953125,
+        "pss": 37.4638671875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530286,
+        "rss": 132.71875,
+        "pss": 37.478515625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530347,
+        "rss": 132.69140625,
+        "pss": 37.50390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530387,
+        "rss": 132.64453125,
+        "pss": 37.505859375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530433,
+        "rss": 132.453125,
+        "pss": 37.552734375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530503,
+        "rss": 133.33203125,
+        "pss": 37.5322265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530548,
+        "rss": 133.3984375,
+        "pss": 37.5126953125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530592,
+        "rss": 132.7578125,
+        "pss": 37.494140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530640,
+        "rss": 133.16015625,
+        "pss": 37.548828125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530688,
+        "rss": 133.5546875,
+        "pss": 37.5810546875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530733,
+        "rss": 132.54296875,
+        "pss": 37.490234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530786,
+        "rss": 133.50390625,
+        "pss": 37.5166015625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530851,
+        "rss": 132.7265625,
+        "pss": 37.4375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530878,
+        "rss": 133.03125,
+        "pss": 37.5244140625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530900,
+        "rss": 132.54296875,
+        "pss": 37.47265625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530922,
+        "rss": 131.88671875,
+        "pss": 37.4814453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530943,
+        "rss": 132.765625,
+        "pss": 37.5400390625,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530967,
+        "rss": 133.1875,
+        "pss": 37.5693359375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 530989,
+        "rss": 133.4921875,
+        "pss": 37.7216796875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 531013,
+        "rss": 133.484375,
+        "pss": 37.6689453125,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 531050,
+        "rss": 133.3984375,
+        "pss": 37.5615234375,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 531112,
+        "rss": 131.98828125,
+        "pss": 37.4482421875,
+        "threads": 37,
+        "main": false
+      },
+      {
+        "pid": 531154,
+        "rss": 133.6796875,
+        "pss": 37.5703125,
+        "threads": 37,
+        "main": false
+      }
+    ],
+    "thread_names": [
+      [
+        "zen",
+        409
+      ],
+      [
+        "llvmpipe-0",
+        51
+      ],
+      [
+        "llvmpipe-1",
+        51
+      ],
+      [
+        "llvmpipe-2",
+        51
+      ],
+      [
+        "llvmpipe-3",
+        51
+      ],
+      [
+        "llvmpipe-4",
+        51
+      ],
+      [
+        "llvmpipe-5",
+        51
+      ],
+      [
+        "llvmpipe-6",
+        51
+      ],
+      [
+        "llvmpipe-7",
+        51
+      ],
+      [
+        "zen:disk$0",
+        51
+      ],
+      [
+        "WRWorker#0",
+        50
+      ],
+      [
+        "WRWorker#1",
+        50
+      ],
+      [
+        "WRWorker#2",
+        50
+      ],
+      [
+        "WRWorker#3",
+        50
+      ],
+      [
+        "WRSceneBuilder#",
+        50
+      ],
+      [
+        "WRRenderBackend",
+        50
+      ],
+      [
+        "PaintTimerThrea",
+        50
+      ],
+      [
+        "zbus::Connectio",
+        2
+      ],
+      [
+        "ClientStorageTh",
+        2
+      ],
+      [
+        "IndexedDBManage",
+        2
+      ],
+      [
+        "WebStorageManag",
+        2
+      ],
+      [
+        "CacheStorageThr",
+        2
+      ],
+      [
+        "Worker-0",
+        1
+      ],
+      [
+        "Worker-1",
+        1
+      ],
+      [
+        "Worker-2",
+        1
+      ],
+      [
+        "Worker-3",
+        1
+      ],
+      [
+        "Worker-4",
+        1
+      ],
+      [
+        "Worker-5",
+        1
+      ],
+      [
+        "Worker-6",
+        1
+      ],
+      [
+        "Worker-7",
+        1
+      ],
+      [
+        "Timer",
+        1
+      ],
+      [
+        "smol-1",
+        1
+      ],
+      [
+        "blocking-1",
+        1
+      ],
+      [
+        "async-io",
+        1
+      ],
+      [
+        "blocking-2",
+        1
+      ],
+      [
+        "Clipboard",
+        1
+      ],
+      [
+        "router-proxy",
+        1
+      ],
+      [
+        "MemoryProfiler",
+        1
+      ],
+      [
+        "WebGL",
+        1
+      ],
+      [
+        "tokio-runtime-0",
+        1
+      ],
+      [
+        "tokio-runtime-1",
+        1
+      ],
+      [
+        "tokio-runtime-2",
+        1
+      ],
+      [
+        "tokio-runtime-3",
+        1
+      ],
+      [
+        "tokio-runtime-4",
+        1
+      ],
+      [
+        "tokio-runtime-5",
+        1
+      ],
+      [
+        "ResourceManager",
+        1
+      ],
+      [
+        "GlobalPool#0",
+        1
+      ],
+      [
+        "GlobalPool#1",
+        1
+      ],
+      [
+        "GlobalPool#2",
+        1
+      ],
+      [
+        "GlobalPool#3",
+        1
+      ],
+      [
+        "SystemFontServi",
+        1
+      ],
+      [
+        "Constellation",
+        1
+      ],
+      [
+        "zen-refresh-dri",
+        1
+      ]
+    ],
+    "summary": {
+      "count": 51,
+      "tree_rss": 8132.3359375,
+      "tree_pss": 3287.9501953125,
+      "main_rss": 1484.73828125,
+      "main_threads": 1259,
+      "child_median_rss": 132.951171875,
+      "child_median_threads": 37.0
+    }
+  }
+]

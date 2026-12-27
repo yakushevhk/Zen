@@ -1,0 +1,488 @@
+{
+  "baseline": {
+    "samples": {
+      "5": {
+        "processes": 51,
+        "tree_rss": 8135.2578125,
+        "tree_pss": 3301.2705078125,
+        "main_rss": 1499.97265625,
+        "main_pss": 1426.916015625,
+        "main_threads": 1259,
+        "children": 50,
+        "child_median_rss": 132.6484375,
+        "child_median_pss": 37.4736328125,
+        "child_median_threads": 37.0,
+        "main_thread_names": [
+          [
+            "zen-baseline-re",
+            409
+          ],
+          [
+            "llvmpipe-0",
+            51
+          ],
+          [
+            "llvmpipe-1",
+            51
+          ],
+          [
+            "llvmpipe-2",
+            51
+          ],
+          [
+            "llvmpipe-3",
+            51
+          ],
+          [
+            "llvmpipe-4",
+            51
+          ],
+          [
+            "llvmpipe-5",
+            51
+          ],
+          [
+            "llvmpipe-6",
+            51
+          ],
+          [
+            "llvmpipe-7",
+            51
+          ],
+          [
+            "zen-bas:disk$0",
+            51
+          ],
+          [
+            "WRWorker#0",
+            50
+          ],
+          [
+            "WRWorker#1",
+            50
+          ]
+        ]
+      },
+      "15": {
+        "processes": 51,
+        "tree_rss": 8135.359375,
+        "tree_pss": 3301.3525390625,
+        "main_rss": 1500.03515625,
+        "main_pss": 1426.978515625,
+        "main_threads": 1259,
+        "children": 50,
+        "child_median_rss": 132.6484375,
+        "child_median_pss": 37.4736328125,
+        "child_median_threads": 37.0,
+        "main_thread_names": [
+          [
+            "zen-baseline-re",
+            409
+          ],
+          [
+            "llvmpipe-0",
+            51
+          ],
+          [
+            "llvmpipe-1",
+            51
+          ],
+          [
+            "llvmpipe-2",
+            51
+          ],
+          [
+            "llvmpipe-3",
+            51
+          ],
+          [
+            "llvmpipe-4",
+            51
+          ],
+          [
+            "llvmpipe-5",
+            51
+          ],
+          [
+            "llvmpipe-6",
+            51
+          ],
+          [
+            "llvmpipe-7",
+            51
+          ],
+          [
+            "zen-bas:disk$0",
+            51
+          ],
+          [
+            "WRWorker#0",
+            50
+          ],
+          [
+            "WRWorker#1",
+            50
+          ]
+        ]
+      },
+      "30": {
+        "processes": 51,
+        "tree_rss": 8135.359375,
+        "tree_pss": 3301.3525390625,
+        "main_rss": 1500.03515625,
+        "main_pss": 1426.978515625,
+        "main_threads": 1259,
+        "children": 50,
+        "child_median_rss": 132.6484375,
+        "child_median_pss": 37.4736328125,
+        "child_median_threads": 37.0,
+        "main_thread_names": [
+          [
+            "zen-baseline-re",
+            409
+          ],
+          [
+            "llvmpipe-0",
+            51
+          ],
+          [
+            "llvmpipe-1",
+            51
+          ],
+          [
+            "llvmpipe-2",
+            51
+          ],
+          [
+            "llvmpipe-3",
+            51
+          ],
+          [
+            "llvmpipe-4",
+            51
+          ],
+          [
+            "llvmpipe-5",
+            51
+          ],
+          [
+            "llvmpipe-6",
+            51
+          ],
+          [
+            "llvmpipe-7",
+            51
+          ],
+          [
+            "zen-bas:disk$0",
+            51
+          ],
+          [
+            "WRWorker#0",
+            50
+          ],
+          [
+            "WRWorker#1",
+            50
+          ]
+        ]
+      }
+    },
+    "alive_5s_after_parent_sigterm": [
+      525334,
+      525422,
+      525471,
+      525558,
+      525625,
+      525675,
+      525720,
+      525766,
+      525844,
+      525906,
+      525949,
+      525998,
+      526022,
+      526090,
+      526137,
+      526168,
+      526228,
+      526256,
+      526321,
+      526367,
+      526394,
+      526458,
+      526504,
+      526550,
+      526593,
+      526643,
+      526689,
+      526735,
+      526779,
+      526827,
+      526872,
+      526918,
+      526971,
+      527017,
+      527057,
+      527106,
+      527134,
+      527178,
+      527221,
+      527285,
+      527334,
+      527383,
+      527431,
+      527495,
+      527527,
+      527545,
+      527564,
+      527590,
+      527611,
+      527634,
+      527656
+    ]
+  },
+  "candidate": {
+    "samples": {
+      "5": {
+        "processes": 51,
+        "tree_rss": 8132.26171875,
+        "tree_pss": 3287.8818359375,
+        "main_rss": 1484.67578125,
+        "main_pss": 1411.4384765625,
+        "main_threads": 1259,
+        "children": 50,
+        "child_median_rss": 132.951171875,
+        "child_median_pss": 37.513671875,
+        "child_median_threads": 37.0,
+        "main_thread_names": [
+          [
+            "zen",
+            409
+          ],
+          [
+            "llvmpipe-0",
+            51
+          ],
+          [
+            "llvmpipe-1",
+            51
+          ],
+          [
+            "llvmpipe-2",
+            51
+          ],
+          [
+            "llvmpipe-3",
+            51
+          ],
+          [
+            "llvmpipe-4",
+            51
+          ],
+          [
+            "llvmpipe-5",
+            51
+          ],
+          [
+            "llvmpipe-6",
+            51
+          ],
+          [
+            "llvmpipe-7",
+            51
+          ],
+          [
+            "zen:disk$0",
+            51
+          ],
+          [
+            "WRWorker#0",
+            50
+          ],
+          [
+            "WRWorker#1",
+            50
+          ]
+        ]
+      },
+      "15": {
+        "processes": 51,
+        "tree_rss": 8132.34375,
+        "tree_pss": 3287.9541015625,
+        "main_rss": 1484.73828125,
+        "main_pss": 1411.5009765625,
+        "main_threads": 1259,
+        "children": 50,
+        "child_median_rss": 132.951171875,
+        "child_median_pss": 37.513671875,
+        "child_median_threads": 37.0,
+        "main_thread_names": [
+          [
+            "zen",
+            409
+          ],
+          [
+            "llvmpipe-0",
+            51
+          ],
+          [
+            "llvmpipe-1",
+            51
+          ],
+          [
+            "llvmpipe-2",
+            51
+          ],
+          [
+            "llvmpipe-3",
+            51
+          ],
+          [
+            "llvmpipe-4",
+            51
+          ],
+          [
+            "llvmpipe-5",
+            51
+          ],
+          [
+            "llvmpipe-6",
+            51
+          ],
+          [
+            "llvmpipe-7",
+            51
+          ],
+          [
+            "zen:disk$0",
+            51
+          ],
+          [
+            "WRWorker#0",
+            50
+          ],
+          [
+            "WRWorker#1",
+            50
+          ]
+        ]
+      },
+      "30": {
+        "processes": 51,
+        "tree_rss": 8132.34375,
+        "tree_pss": 3287.9599609375,
+        "main_rss": 1484.73828125,
+        "main_pss": 1411.5009765625,
+        "main_threads": 1259,
+        "children": 50,
+        "child_median_rss": 132.951171875,
+        "child_median_pss": 37.513671875,
+        "child_median_threads": 37.0,
+        "main_thread_names": [
+          [
+            "zen",
+            409
+          ],
+          [
+            "llvmpipe-0",
+            51
+          ],
+          [
+            "llvmpipe-1",
+            51
+          ],
+          [
+            "llvmpipe-2",
+            51
+          ],
+          [
+            "llvmpipe-3",
+            51
+          ],
+          [
+            "llvmpipe-4",
+            51
+          ],
+          [
+            "llvmpipe-5",
+            51
+          ],
+          [
+            "llvmpipe-6",
+            51
+          ],
+          [
+            "llvmpipe-7",
+            51
+          ],
+          [
+            "zen:disk$0",
+            51
+          ],
+          [
+            "WRWorker#0",
+            50
+          ],
+          [
+            "WRWorker#1",
+            50
+          ]
+        ]
+      }
+    },
+    "alive_5s_after_parent_sigterm": [
+      528744,
+      528832,
+      528874,
+      528944,
+      529011,
+      529084,
+      529130,
+      529176,
+      529227,
+      529292,
+      529338,
+      529384,
+      529464,
+      529518,
+      529556,
+      529602,
+      529647,
+      529691,
+      529765,
+      529786,
+      529833,
+      529879,
+      529925,
+      529969,
+      530015,
+      530069,
+      530130,
+      530175,
+      530225,
+      530286,
+      530347,
+      530387,
+      530433,
+      530503,
+      530548,
+      530592,
+      530640,
+      530688,
+      530733,
+      530786,
+      530851,
+      530878,
+      530900,
+      530922,
+      530943,
+      530967,
+      530989,
+      531013,
+      531050,
+      531112,
+      531154
+    ]
+  }
+}

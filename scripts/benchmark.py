@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import statistics
 import subprocess
 import tempfile
@@ -150,26 +151,39 @@ def launch(kind, profile, url, tabs):
 
 
 def stop(proc):
+    # Benchmark children are intentionally session leaders so the whole browser
+    # process group can be cleaned even when multiprocess children outlive or
+    # detach from their original parent during a failed/interrupted run.
+    try:
+        pgid = os.getpgid(proc.pid)
+    except (ProcessLookupError, PermissionError, psutil.Error):
+        pgid = None
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
     for member in tree(proc):
         try:
             member.terminate()
         except psutil.Error:
             pass
-    try:
-        proc.terminate()
-    except psutil.Error:
-        pass
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline and proc.is_running():
         time.sleep(0.05)
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
     for member in tree(proc):
         try:
             member.kill()
         except psutil.Error:
             pass
     try:
-        proc.kill()
-    except psutil.Error:
+        proc.wait(timeout=1)
+    except (psutil.Error, psutil.TimeoutExpired):
         pass
 
 
@@ -204,20 +218,19 @@ def one_run(kind, url, tabs=1, reuse_profile=None):
     min_settle = 4.0
     max_settle = min(25.0, 8.0 + tabs * 0.25)
     _, quiet_cpu_before, _, _, _ = tree_stats(proc)
-    quiet_since = time.perf_counter()
+    quiet_samples = 0
     while time.perf_counter() - idle_started < max_settle:
         time.sleep(0.5)
         _, quiet_cpu_after, _, _, _ = tree_stats(proc)
         quiet_elapsed = 0.5
         quiet_percent = 100 * (quiet_cpu_after - quiet_cpu_before) / quiet_elapsed
         quiet_cpu_before = quiet_cpu_after
-        if quiet_percent < 8.0:
-            if time.perf_counter() - idle_started >= min_settle:
+        if quiet_percent < 2.0:
+            quiet_samples += 1
+            if time.perf_counter() - idle_started >= min_settle and quiet_samples >= 4:
                 break
         else:
-            quiet_since = time.perf_counter()
-        if time.perf_counter() - quiet_since >= 1.0 and time.perf_counter() - idle_started >= min_settle:
-            break
+            quiet_samples = 0
     rss_before, cpu_before, process_count_before, pss_before, fds_before = tree_stats(proc)
     load_elapsed = time.perf_counter() - started
     sample_start = time.perf_counter()
@@ -378,7 +391,7 @@ def main():
             "machine": os.uname().machine,
             "cpus": psutil.cpu_count(),
         },
-        "method": "3 externally timed process launches by default; p95 uses the nearest-rank of the small sample and failed runs are excluded from aggregates but reported separately; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS/PSS sum the whole child process tree, with peak RSS/PSS sampled at 50 ms intervals during the run; idle CPU is a 3 second /proc CPU-time delta after a bounded quiet-period settle (minimum 4 seconds; not raw load CPU)",
+        "method": "3 externally timed process launches by default; p95 uses the nearest-rank of the small sample and failed runs are excluded from aggregates but reported separately; first render is a double-requestAnimationFrame beacon from the controlled page, not spec-compliant FCP; RSS/PSS sum the whole child process tree, with peak RSS/PSS sampled at 50 ms intervals during the run; idle CPU is a 3 second /proc CPU-time delta after a bounded sustained-quiet settle (minimum 4 seconds and four consecutive sub-2% half-second samples when reached before the cap; not raw load CPU)",
         "fixture": "fixtures/browser-test.html over local loopback HTTP",
         "sizes": {
             "rust_binary_mib": round(RUST_BIN.stat().st_size / 1024 / 1024, 1) if RUST_BIN.exists() else None,

@@ -12,6 +12,7 @@ use anyhow::{Context as AnyhowContext, Result, anyhow};
 use dpi::PhysicalSize;
 use futures::channel::mpsc::UnboundedSender;
 use image::RgbaImage;
+use servo::user_contents::UserStyleSheet;
 use servo::{
     AllowOrDenyRequest, CreateNewWebViewRequest, EmbedderControl, EventLoopWaker, InputEvent,
     JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest, Opts, PermissionRequest,
@@ -45,45 +46,11 @@ pub const DIRTY_TRACKER_SCRIPT: &str = r#"(() => {
   window.addEventListener('change', record, true);
 })()"#;
 
-/// Servo 0.9 reports prefers-color-scheme but does not repaint its default
-/// canvas correctly for documents that leave html/body backgrounds transparent.
-/// This document-start cosmetic fallback only applies while both computed
-/// backgrounds are transparent; explicit page colors always win the initial check.
-pub const DARK_CANVAS_FALLBACK_SCRIPT: &str = r#"(() => {
-  if (window.__zenDarkCanvasFallbackInstalled) return;
-  window.__zenDarkCanvasFallbackInstalled = true;
-  const transparent = (value) => value === 'transparent' || value === 'rgba(0, 0, 0, 0)';
-  const apply = () => {
-    const root = document.documentElement;
-    const body = document.body;
-    if (!root || !body) return;
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const naturallyTransparent = () => {
-      let ours = null;
-      if (root.dataset.zenDarkCanvas) {
-        ours = body.style.backgroundColor;
-        body.style.removeProperty('background-color');
-      }
-      const rootBg = window.getComputedStyle(root).backgroundColor;
-      const bodyBg = window.getComputedStyle(body).backgroundColor;
-      if (ours !== null) body.style.backgroundColor = ours;
-      return transparent(rootBg) && transparent(bodyBg);
-    };
-    if (dark && naturallyTransparent()) {
-      root.dataset.zenDarkCanvas = '1';
-      body.style.backgroundColor = '#1c1b22';
-    } else if (root.dataset.zenDarkCanvas) {
-      delete root.dataset.zenDarkCanvas;
-      body.style.removeProperty('background-color');
-    }
-  };
-  const media = window.matchMedia('(prefers-color-scheme: dark)');
-  if (media.addEventListener) media.addEventListener('change', apply);
-  document.addEventListener('DOMContentLoaded', apply, true);
-  document.addEventListener('readystatechange', apply, true);
-  window.addEventListener('load', apply, true);
-  apply();
-})()"#;
+/// User-origin canvas fallback for Servo 0.9's incorrect light default canvas on
+/// unstyled dark documents. Author styles have precedence over user stylesheets.
+pub const DARK_CANVAS_FALLBACK_STYLESHEET: &str = r#"@media (prefers-color-scheme: dark) {
+  html, body { background-color: #1c1b22; }
+}"#;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -690,13 +657,11 @@ impl EngineRuntime {
             .event_loop_waker(Box::new(ZenEventLoopWaker::new(wake_sender)))
             .build();
         let user_content_manager = Rc::new(UserContentManager::new(&servo));
-        user_content_manager.add_script(Rc::new(UserScript::new(
-            DIRTY_TRACKER_SCRIPT.to_string(),
-            None,
-        )));
-        user_content_manager.add_script(Rc::new(UserScript::new(
-            DARK_CANVAS_FALLBACK_SCRIPT.to_string(),
-            None,
+        user_content_manager
+            .add_script(Rc::new(UserScript::new(DIRTY_TRACKER_SCRIPT.into(), None)));
+        user_content_manager.add_stylesheet(Rc::new(UserStyleSheet::new(
+            DARK_CANVAS_FALLBACK_STYLESHEET.into(),
+            Url::parse("about:zen-dark-canvas").expect("valid user stylesheet URL"),
         )));
         Ok(Self {
             servo,

@@ -30,4 +30,4 @@ scripts/package-linux.sh
 python3 scripts/benchmark.py --runs 3 --kinds rust --output docs/evidence/visual-reset-1227/benchmark-candidate-3run.json
 ```
 
-Benchmarks were run inside `unshare -Urn` with loopback enabled so external network access stayed fail-closed. The full evidence index and fresh screenshots/video references are in `docs/TESTING.md`; the complete PASS/PARTIAL/FAIL/BLOCKED/UNSUPPORTED control matrix is in `docs/PARITY.md`.
+Repeated baseline/candidate benchmarks used only the loopback fixture server on the same VM; the candidate browser's fail-closed remote gate remained enabled. Historical upstream comparison captures used network isolation where required. The full evidence index and fresh screenshots/video references are in `docs/TESTING.md`; the complete PASS/PARTIAL/FAIL/BLOCKED/UNSUPPORTED control matrix is in `docs/PARITY.md`.

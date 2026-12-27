@@ -16,9 +16,9 @@ scripts/package-linux.sh
 (cd target/artifacts && sha256sum -c zen-rust-linux-x86_64.tar.xz.sha256)
 ```
 
-Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 98 ordinary workspace tests passed; 14 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
+Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 98 ordinary workspace tests passed; 16 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
 
-Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
+Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage, container non-isolation and dark-canvas fallback. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
 
 ## Interactive release-candidate coverage
 
@@ -91,7 +91,7 @@ The implementation intentionally creates a real blank tab. A bounded explicit pi
 
 ## Visual-reset and bounded edge validation
 
-The exact visual/edge release binary sha256 is `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2`; the packaged archive sha256 is `c5da3494d402b254dc4556b878be86507edd837121bddd45ba8a04ad1abfa2c4`. The extracted archive launched successfully in `scripts/test-package-smoke.sh` and painted `target/package-smoke/extracted-release.png` on Xvfb. The following captures were taken from that binary on Xvfb with fresh isolated profiles and loopback-only synthetic fixtures; `scripts/check-visual-evidence.py` passed exact-size and painted-warning checks.
+The exact visual/edge release binary sha256 is `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`; the packaged archive sha256 is `c37433296e37bdaef96c41cfdf21be6e13e98a0879163e1cb1538a4f5ed895d9`. The extracted archive launched successfully in `scripts/test-package-smoke.sh` and painted `docs/evidence/visual-reset-1227/package-smoke-extracted-release.png` on Xvfb. The following captures were taken from that binary on Xvfb with fresh isolated profiles and loopback-only synthetic fixtures; `scripts/check-visual-evidence.py` passed exact-size and painted-warning checks.
 
 - [Upstream/candidate same-fixture comparison](evidence/visual-reset-1227/side-by-side-normal-1200x820.png)
 - [Candidate normal dark 1200x820](evidence/visual-reset-1227/candidate-normal-dark-1200x820.png)
@@ -108,11 +108,12 @@ The exact visual/edge release binary sha256 is `2ddc450689b8e04777c93dae103ce1ae
 - [Dedicated settings surface](evidence/visual-reset-1227/candidate-settings-dark-1200x820.png)
 - [Focused settings search](evidence/visual-reset-1227/candidate-settings-search-dark-1200x820.png)
 - [Bounded local structured reader](evidence/visual-reset-1227/candidate-reader-dark-1200x820.png)
+- [Package smoke extracted binary](evidence/visual-reset-1227/package-smoke-extracted-release.png)
 - [Short controlled exact-binary visual/edge flow recording](evidence/visual-reset-1227/edge-visual-flow.mp4)
 
 The 320×240 captures are not a claim that this is a pleasant minimum-product layout; they are evidence that the rail compacts, the close control and compact browser menu remain visible, the menu is height-clamped/scrollable rather than clipped off-window, modal/content surfaces stay inside the window and the safety warning remains legible. The warning's compact summary wraps to two lines and its expander exposes full details; it is never removed.
 
-A final independent focused regression pass on the exact binary above passed: compact menu visibility/scrolling at 320×240, wrapped warning, settings open/close at 600×480, reader open/single-Escape close at 600×480, split create/unsplit without blanking the original dashboard, and normal 1200×820 rendering. Focused evidence: [validation narrow menu](evidence/visual-reset-1227/validation-narrow-menu-open-320x240.png), [validation settings](evidence/visual-reset-1227/validation-settings-open-600x480.png), [validation reader](evidence/visual-reset-1227/validation-reader-open-600x480.png), [validation dashboard after unsplit](evidence/visual-reset-1227/validation-dashboard-after-unsplit-1200x820.png).
+A broad independent validation pass on the immediately preceding binary exercised menus, palette, library, settings, responsive sizes, split, Glance, Back/Forward and compact mode. It exposed two real defects that were fixed before this final binary: keyboard-only Ctrl+L navigation double-typed omnibox text into a focused page input, and compact HideBoth hover duplicated navigation controls. The final exact binary then passed a focused retest: the restored controlled input remained exactly `typed state123`, normal page typing still worked (`typed state123ok`), and compact hover exposed the navigation controls only once. Evidence: [before corrupted state](evidence/visual-reset-1227/validation-back-page-state.png), [fixed state](evidence/visual-reset-1227/validation-back-page-state-fixed.png), [normal web typing after fix](evidence/visual-reset-1227/validation-web-input-normal-typing-fixed.png), [before duplicated compact hover](evidence/visual-reset-1227/validation-compact-hover-reveal.png), [fixed compact hover](evidence/visual-reset-1227/validation-compact-hover-reveal-fixed.png), [final regression recording](evidence/visual-reset-1227/edge-visual-flow.mp4).
 
 Repeated baseline/candidate benchmark JSON for the exact binary is in `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`; interpretation is in [BENCHMARKS.md](BENCHMARKS.md).
 

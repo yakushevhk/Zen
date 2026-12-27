@@ -11,7 +11,7 @@ pub const RAIL_WIDTH_DEFAULT: f32 = 186.0;
 pub const RAIL_WIDTH_MIN: f32 = 168.0;
 pub const RAIL_WIDTH_MAX: f32 = 320.0;
 pub const COMPACT_RAIL_WIDTH: f32 = 62.0;
-pub const TAB_ROW_HEIGHT: f32 = 44.0;
+pub const TAB_ROW_HEIGHT: f32 = 40.0;
 pub const PINNED_ROW_HEIGHT: f32 = 30.0;
 pub const WORKSPACE_CONTROL_HEIGHT: f32 = 30.0;
 pub const GLANCE_MARGIN_RATIO: f32 = 0.10;
@@ -28,8 +28,8 @@ fn a(hex: u32) -> Hsla {
 fn dark_palette() -> Palette {
     let mut palette = Palette::dark(false);
     palette.bg = c(0x1b1b1b);
-    palette.surface = c(0x202020);
-    palette.sunken = c(0x171717);
+    palette.surface = c(0x242424);
+    palette.sunken = c(0x0e0e0e);
     palette.overlay = c(0x262626);
     palette.hover = c(0x2c2c2c);
     palette.active = c(0x343434);
@@ -56,10 +56,10 @@ fn light_palette() -> Palette {
     let mut palette = Palette::light(false);
     palette.bg = c(0xebebeb);
     palette.surface = c(0xffffff);
-    palette.sunken = c(0xe3e3e3);
+    palette.sunken = c(0xededed);
     palette.overlay = c(0xf7f7f7);
-    palette.hover = c(0xe0e0e0);
-    palette.active = c(0xd5d5d5);
+    palette.hover = c(0xf1f1f1);
+    palette.active = c(0xfafafa);
     palette.border = c(0xd1d1d1);
     palette.border_strong = c(0xb8b8b8);
     palette.fg = c(0x19191c);

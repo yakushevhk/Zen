@@ -31,13 +31,16 @@ Valid replacement captures in `docs/evidence/visual-reset-1227/`:
 | `candidate-normal-light-1200x820.png` | final exact candidate same fixture/viewport in light mode. |
 | `candidate-normal-dark-900x680.png` / `candidate-normal-dark-1440x960.png` | final exact candidate responsive normal captures. |
 | `candidate-edge-dark-320x240.png` / `candidate-edge-dark-600x480.png` / `candidate-edge-menu-dark-320x240.png` | final exact candidate extreme-size captures; compact rail, visible close control, clamped/scrollable compact browser menu and wrapped safety summary. |
-| `candidate-split-active-controls-dark-1200x820.png` | final exact candidate two-pane split; only the active pane carries the compact contextual pill. |
+| `candidate-split-active-controls-dark-1200x820.png` / `candidate-split-light-1200x820.png` | final exact candidate two-pane split in dark/light; only the active pane carries the compact contextual pill. |
 | `candidate-home-dark-1200x820.png` | final exact native home with real seeded local bookmarks/history. |
 | `candidate-library-220-dark-1200x820.png` / `candidate-library-filter-dark-1200x820.png` | final exact typed library seeded with 220 bookmarks/230 history entries, including deterministic filter evidence. |
 | `candidate-settings-dark-1200x820.png` / `candidate-settings-search-dark-1200x820.png` | final exact dedicated settings surface and focused search/filter. |
 | `candidate-reader-dark-1200x820.png` | final exact bounded local structured reader on the loopback article fixture. |
-| `side-by-side-normal-1200x820.png` | composed same-scale comparison; independent full-size PNGs remain authoritative. |
-| `edge-visual-flow.mp4` | 32-second controlled exact-binary flow covering library filter, settings search, reader, empty split/unsplit and the 320×240 compact menu. |
+| `candidate-error-dark-1200x820.png` | final exact unstyled loopback 404 in dark mode; user-origin canvas fallback keeps light text readable on RGB(28,27,34). |
+| `candidate-glance-dark-1200x820.png` | final exact broad centered Glance overlay with dimmed backing and compact controls. |
+| `candidate-edge-light-320x240.png` / `candidate-edge-light-600x480.png` | final exact light extreme-size captures matching the dark edge coverage. |
+| `side-by-side-normal-dark-1200x820.png` / `side-by-side-normal-light-1200x820.png` / compatibility alias `side-by-side-normal-1200x820.png` | composed same-scale comparisons; independent full-size PNGs remain authoritative. |
+| `edge-visual-flow.mp4` | 62-second real-time controlled exact-binary regression flow covering the keyboard focus-routing fix, normal web typing after Ctrl+L navigation, and the compact HideBoth hover reveal without duplicated navigation controls. |
 
 Measured normal-window rail boundary is x=186 in both upstream and candidate at 1200×820. Upstream's content-adjacent top strip measures approximately 45–46px including its inset/padding; candidate uses a 42px integrated strip plus the separate 30px safety warning. The warning is a deliberate safety deviation and is never hidden to improve similarity.
 
@@ -48,7 +51,7 @@ Measured normal-window rail boundary is x=186 in both upstream and candidate at 
 - warning text never clipped at 900×680, 1200×820, 1440×960 or narrow width;
 - same synthetic dashboard/article/search pages and matched tab/workspace counts in upstream/candidate comparisons;
 - screenshots inspected at native full size for blank panels, stale titles, black rectangles, hover leakage and illegible contrast;
-- exact final release SHA `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2` recorded with captures.
+- exact final release SHA `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e` recorded with captures.
 
 ## Bounded edge/visual gate corrections
 
@@ -62,3 +65,9 @@ Measured normal-window rail boundary is x=186 in both upstream and candidate at 
 - Duplicate window-close controls were removed from the rail navigation row; window controls remain in the integrated toolbar.
 
 Exact release evidence and benchmark rows below are refreshed only after the final binary hash is known; older captures remain historical and are not used as final proof.
+
+## Owner-audit visual verification
+
+`OWNER-FULL-AUDIT-ZEN-1227-1751` recaptured every candidate image above from exact release sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`. Measured results: expanded rail boundary x=186 upstream and candidate; dark rail RGB upstream `(19,19,19)` vs candidate `(20,20,20)`; dark active row `(50,50,50)` vs `(52,52,52)`; light rail `(233,233,233)` exact; light active row `(250,250,250)` exact. The unstyled dark 404 canvas is now RGB `(28,27,34)` with readable light text. Glance backing is dimmed while the center remains painted. The 320×240 warning remains a painted two-line strip.
+
+`before-owner-1751-*.png` files preserve starting f28 captures for before/after review. `scripts/check-visual-evidence.py` passes all final exact-size, color, warning, split, Glance and error-canvas checks. This remains upstream-informed geometry, not pixel-perfect upstream parity: font rasterization, animations, mods/gradient system, favicon behavior and some density/polish remain PARTIAL.

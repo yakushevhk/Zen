@@ -114,6 +114,14 @@ mod tests {
                         "text/html; charset=utf-8",
                         "<!doctype html><title>storage read</title>read".into(),
                     ),
+                    "/unstyled-probe.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>unstyled probe</title><h1>unstyled probe</h1>".into(),
+                    ),
+                    "/explicit-white.html" => (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><title>explicit white</title><style>body { background: white; }</style><h1>explicit white</h1>".into(),
+                    ),
                     "/file-link.html" => (
                         "text/html; charset=utf-8",
                         "<!doctype html><title>file link fixture</title><a href='file:///etc/passwd'>read local file</a>filelink".into(),
@@ -359,6 +367,60 @@ mod tests {
             "frame is entirely black"
         );
         engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_container_field_does_not_isolate_storage_repro() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-container-repro-{}", std::process::id()));
+        let mut engine = engine(root.clone(), false);
+        let writer = TabId::new();
+        engine
+            .create_tab(
+                writer,
+                &format!("{base}storage-write.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .expect("create writer tab");
+        wait_for_complete(&mut engine, writer);
+        for _ in 0..80 {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let reader = TabId::new();
+        engine
+            .create_tab(
+                reader,
+                &format!("{base}storage-read.html"),
+                PhysicalSize::new(320, 240),
+                1.0,
+            )
+            .expect("create reader tab");
+        wait_for_complete(&mut engine, reader);
+
+        // Reproduces the remaining containers FAIL: EngineRuntime::create_tab has
+        // no container/user-context parameter, so two same-origin tabs share the
+        // engine's public cookie jar and localStorage even if browser chrome
+        // places them in workspaces with different cosmetic container labels.
+        let cookie = evaluate(
+            &mut engine,
+            reader,
+            "document.cookie.includes('isolation_server=1')",
+        );
+        let local = evaluate(
+            &mut engine,
+            reader,
+            "localStorage.getItem('zen-persist') === 'yes'",
+        );
+        assert!(matches!(cookie, JSValue::Boolean(true)));
+        assert!(matches!(local, JSValue::Boolean(true)));
+        engine.close_tab(reader);
+        engine.close_tab(writer);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1153,6 +1215,64 @@ mod tests {
             "embedder-initiated file: navigation was unexpectedly denied"
         );
         engine.close_tab(tab);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires a real display and GL stack; run with cargo test -p zen-tests -- --ignored"]
+    fn servo_dark_canvas_fallback_preserves_explicit_author_background() {
+        let base = fixture_server();
+        let root = std::env::temp_dir().join(format!("zen-canvas-test-{}", std::process::id()));
+        let mut engine = engine(root.clone(), true);
+        engine.theme(true);
+
+        let unstyled = TabId::new();
+        engine
+            .create_tab(
+                unstyled,
+                &format!("{base}unstyled-probe.html"),
+                PhysicalSize::new(640, 480),
+                1.0,
+            )
+            .expect("create unstyled tab");
+        wait_for_complete(&mut engine, unstyled);
+        spin_until(&mut engine, |engine| {
+            matches!(
+                evaluate(
+                    engine,
+                    unstyled,
+                    "window.getComputedStyle(document.body).backgroundColor"
+                ),
+                JSValue::String(ref color) if color == "rgb(28, 27, 34)"
+            )
+        });
+
+        let explicit = TabId::new();
+        engine
+            .create_tab(
+                explicit,
+                &format!("{base}explicit-white.html"),
+                PhysicalSize::new(640, 480),
+                1.0,
+            )
+            .expect("create explicit-white tab");
+        wait_for_complete(&mut engine, explicit);
+        for _ in 0..40 {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let explicit_color = evaluate(
+            &mut engine,
+            explicit,
+            "window.getComputedStyle(document.body).backgroundColor",
+        );
+        assert!(
+            matches!(explicit_color, JSValue::String(ref color) if color == "rgb(255, 255, 255)"),
+            "explicit author background was overridden: {explicit_color:?}"
+        );
+        engine.close_tab(explicit);
+        engine.close_tab(unstyled);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }

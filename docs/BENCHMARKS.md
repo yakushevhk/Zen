@@ -1,29 +1,54 @@
 # Benchmarks
 
-## Visual-reset repeated measurement: `ZEN-VISUAL-RESET-1227` / edge gate
+## Owner-audit repeated measurement: `OWNER-FULL-AUDIT-ZEN-1227-1751`
 
-Measured after the visual/edge implementation on the same VM and fixture server with three independent runs per row. Candidate release binary sha256 `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2`; baseline remains the preserved initial-main release binary `2462c92fdd1cb721921dd508471fe9b27a42aa69`. Raw aggregate data with per-run arrays: `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`.
+Measured after the owner-audit corrections on the same VM and loopback fixture server with three independent runs per row. Candidate release binary sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`; baseline remains the preserved initial-main release binary `2462c92fdd1cb721921dd508471fe9b27a42aa69`. Raw aggregate data with per-run arrays: `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`.
 
-Method corrections in `scripts/benchmark.py`: failed runs are excluded from aggregates but separately reported; p95 is nearest-rank for these small samples; startup memory/CPU rows use a bounded quiet-period settle because a visible window is not load completion at 50 tabs. There were zero failed runs in either final file. Scroll CPU is percent of one logical core during synthetic wheel input and is highly variable; it is not a frame-time measurement. No winner is claimed.
+Method corrections in `scripts/benchmark.py`: failed runs are excluded from aggregates but separately reported; p95 is nearest-rank for these small samples; startup memory/CPU rows use a bounded sustained-quiet settle because a visible window is not load completion at 50 tabs. Browser cleanup targets the launched process group so interrupted multiprocess children cannot contaminate later runs. There were zero failed runs in either final file. Scroll CPU is percent of one logical core during synthetic wheel input and is highly variable; it is not a frame-time measurement. No winner is claimed.
 
 Startup table values are median/p95/variance milliseconds.
 
 | Metric | Baseline median/p95/variance | Candidate median/p95/variance |
 |---|---:|---:|
-| Cold startup | 230.3/245.7/2123.9 | 152.9/166.5/230.3 |
-| Warm startup | 157.8/208.6/923.6 | 154.6/206.3/1627.7 |
-| Cold render beacon | 421.7/495.9/2525.0 | 320.9/380.1/2681.8 |
-| Warm render beacon | 349.2/376.6/391.1 | 321.3/486.1/9347.7 |
+| Cold startup | 152.8/165.7/278.3 | 140.7/145.3/123.1 |
+| Warm startup | 172.2/176.5/418.8 | 140.6/146.8/16.7 |
+| Cold render beacon | 298.9/356.9/1577.3 | 416.9/425.6/6792.4 |
+| Warm render beacon | 389.9/407.2/1099.7 | 343.2/400.1/2035.5 |
 
-Memory table values are median MiB or median percent of one logical core; all nine runs per row succeeded.
+Memory/CPU table values are median/p95/variance MiB or percent of one logical core; all nine runs per row succeeded.
 
-| Tabs | Baseline peak RSS | Candidate peak RSS | Baseline peak PSS | Candidate peak PSS | Baseline idle CPU | Candidate idle CPU | Baseline scroll CPU | Candidate scroll CPU |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 468.6 | 475.3 | 364.8 | 371.5 | 0.33 | 0.33 | 53.77 | 55.62 |
-| 10 | 1884.3 | 1893.1 | 914.6 | 921.4 | 0.66 | 0.66 | 49.16 | 58.70 |
-| 50 | 8149.5 | 8208.6 | 3297.5 | 3322.1 | 0.32 | 0.96 | 53.85 | 57.16 |
+| Tabs | Metric | Baseline median/p95/variance | Candidate median/p95/variance |
+|---:|---|---:|---:|
+| 1 | peak RSS MiB | 472.0/475.9/24.9 | 468.4/469.5/14.6 |
+| 1 | peak PSS MiB | 387.0/391.4/26.2 | 383.8/384.8/13.1 |
+| 1 | settled RSS MiB | 440.7/443.4/3.0 | 446.3/449.5/13.4 |
+| 1 | settled PSS MiB | 355.9/358.4/2.2 | 361.6/364.9/11.9 |
+| 1 | idle CPU % | 0.33/0.33/0.04 | 0.33/0.66/0.04 |
+| 1 | scroll CPU % | 49.52/50.82/1.00 | 57.75/59.08/2.83 |
+| 10 | peak RSS MiB | 1874.6/1891.1/94.8 | 1880.3/1889.5/45.2 |
+| 10 | peak PSS MiB | 927.7/940.4/61.9 | 927.5/939.3/48.0 |
+| 10 | settled RSS MiB | 1849.3/1859.5/52.4 | 1855.2/1862.4/23.8 |
+| 10 | settled PSS MiB | 902.4/909.0/32.2 | 904.3/912.2/28.2 |
+| 10 | idle CPU % | 0.33/0.33/0.00 | 0.98/0.98/0.04 |
+| 10 | scroll CPU % | 50.79/51.74/1.69 | 56.15/61.50/11.39 |
+| 50 | peak RSS MiB | 8158.4/8161.3/25.9 | 8171.8/8180.6/31.8 |
+| 50 | peak PSS MiB | 3323.7/3324.2/17.1 | 3327.6/3331.6/9.9 |
+| 50 | settled RSS MiB | 8122.4/8123.0/2.2 | 8137.1/8140.2/5.5 |
+| 50 | settled PSS MiB | 3285.6/3288.4/2.8 | 3291.5/3292.5/0.4 |
+| 50 | idle CPU % | 0.64/0.96/0.10 | 0.63/0.96/0.10 |
+| 50 | scroll CPU % | 45.38/49.48/6.93 | 54.56/56.96/7.24 |
 
-Candidate idle CPU stayed near baseline in these rows. Memory and scroll CPU differences are small relative to run-to-run spread, so these data do not support a regression or improvement conclusion without profiling.
+Process shape at the same settled measurement point:
+
+| Tabs | Baseline processes | Candidate processes | Baseline FDs | Candidate FDs |
+|---:|---:|---:|---:|---:|
+| 1 | 2 | 2 | 162 | 162 |
+| 10 | 11 | 11 | 729 | 730 |
+| 50 | 51 | 51 | 3252 | 3250 |
+
+The 50-tab median peak differences are `+13.4` MiB RSS and `+3.9` MiB PSS for the candidate. The original visual-reset observation was `+59.1/+24.6` MiB; after removing the extra page-realm script and caching redundant visibility notifications, peak PSS is close while RSS remains only slightly higher. Given cross-run variance, shared-memory attribution and identical process/FD shape, the honest conclusion is **no meaningful retained-surface/process-count regression detected**. Candidate idle/scroll CPU is not better and must not be presented as a win; scroll CPU in particular is noisy and was higher in this exact candidate run set.
+
+Earlier process-lifecycle evidence files: `evidence/visual-reset-1227/process-lifecycle-50tabs.json` and `process-watch-candidate-50tabs.json`. At 50 live controlled tabs both binaries keep one main browser process plus 50 content processes. Hidden webviews are throttled/resized by the UI, but they are not discarded in this default benchmark mode; opt-in hibernation remains a separate feature because it reloads pages and cannot preserve unsaved state. SIGTERM externally kills the parent but can leave content children running in both baseline and candidate; benchmark scripts therefore clean the whole process group. This is an engine/embedder lifecycle limitation, not a candidate regression.
 
 ## Historical closure measurement: `ZEN-PARITY-CLOSURE-2304`
 

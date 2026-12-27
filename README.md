@@ -20,7 +20,7 @@ The browser remains experimental. Do not use it for credentials, payments, perso
 - Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, x86_64, X11
 - `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0`
 - Servo 0.9 with the repository's documented narrow vendored patches
-- Candidate release binary size about 154 MiB; exact visual-reset candidate binary sha256 `2ddc450689b8e04777c93dae103ce1aed10fb77183f717f6ab84d2376cb3d2c2`. The package archive checksum is generated beside the artifact and mirrored to `docs/evidence/visual-reset-1227/package-sha256.txt`; embedding the archive hash inside packaged documentation would be self-referential
+- Candidate release binary size about 154 MiB; exact owner-audit candidate binary sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`. The package archive checksum is generated beside the artifact and mirrored to `docs/evidence/visual-reset-1227/package-sha256.txt`; embedding the archive hash inside packaged documentation would be self-referential
 
 System packages used on the verified VM include clang/lld, pkg-config, CMake/ninja, X11/Wayland development libraries, OpenGL/EGL development libraries, fontconfig, dbus, openssl, sqlite and GStreamer development packages. Consult <https://book.servo.org/building.html> when bootstrapping another machine.
 
@@ -66,7 +66,7 @@ cargo test --workspace
 scripts/test-engine.sh
 ```
 
-`cargo test --workspace` currently passes 98 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 14 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
+`cargo test --workspace` currently passes 98 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 16 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
 
 Package:
 
@@ -87,6 +87,7 @@ Same-VM controlled-loopback measurements compare the initial baseline, this cand
 - [Readiness summary](docs/READINESS.md)
 - [Security model and limitations](docs/SECURITY.md)
 - [Manual/automated test evidence](docs/TESTING.md)
+- [Owner full audit](docs/AUDIT-1227.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Design notes](docs/DESIGN.md)

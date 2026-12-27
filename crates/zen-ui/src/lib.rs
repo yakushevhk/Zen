@@ -562,6 +562,7 @@ struct SidebarWidthDrag {
 enum ConnectionSecurity {
     HttpsUnknown,
     HttpInsecure,
+    HttpLoopback,
     NonNetwork,
 }
 
@@ -569,7 +570,29 @@ fn connection_security(url: &str) -> ConnectionSecurity {
     if url.starts_with("https://") {
         ConnectionSecurity::HttpsUnknown
     } else if url.starts_with("http://") {
-        ConnectionSecurity::HttpInsecure
+        let loopback = servo::ServoUrl::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_owned))
+            .is_some_and(|host| {
+                let host = host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                host == "localhost"
+                    || host.ends_with(".localhost")
+                    || host
+                        .parse::<std::net::Ipv4Addr>()
+                        .is_ok_and(|ip| ip.octets()[0] == 127)
+                    || host
+                        .parse::<std::net::Ipv6Addr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+        if loopback {
+            ConnectionSecurity::HttpLoopback
+        } else {
+            ConnectionSecurity::HttpInsecure
+        }
     } else {
         ConnectionSecurity::NonNetwork
     }
@@ -579,6 +602,7 @@ fn security_icon(security: ConnectionSecurity) -> IconName {
     match security {
         ConnectionSecurity::HttpsUnknown => IconName::Shield,
         ConnectionSecurity::HttpInsecure => IconName::TriangleAlert,
+        ConnectionSecurity::HttpLoopback => IconName::Info,
         ConnectionSecurity::NonNetwork => IconName::Globe,
     }
 }
@@ -881,6 +905,7 @@ pub struct BrowserView {
     viewport_width: f32,
     viewport_height: f32,
     pane_sizes: HashMap<TabId, (u32, u32, u32)>,
+    pane_visibility: HashMap<TabId, bool>,
     panes: Vec<Pane>,
     _glance: Option<TabId>,
     glance_url: Option<String>,
@@ -1335,6 +1360,7 @@ impl BrowserView {
             viewport_width: 1200.0,
             viewport_height: 820.0,
             pane_sizes: HashMap::new(),
+            pane_visibility: HashMap::new(),
             panes: Vec::new(),
             _glance: None,
             glance_url: None,
@@ -2281,6 +2307,7 @@ impl BrowserView {
         self.navigation_history.remove(&id);
         self.pending_history_traversal.remove(&id);
         self.pane_sizes.remove(&id);
+        self.pane_visibility.remove(&id);
         self.embedder_controls.remove(&id);
         if self.presented_control.is_some_and(|(_, owner)| owner == id) {
             self.presented_control = None;
@@ -2609,6 +2636,7 @@ impl BrowserView {
         self.navigation_history.remove(&id);
         self.pending_history_traversal.remove(&id);
         self.pane_sizes.remove(&id);
+        self.pane_visibility.remove(&id);
         self.embedder_controls.remove(&id);
         if self.presented_control.is_some_and(|(_, owner)| owner == id) {
             self.presented_control = None;
@@ -4468,7 +4496,10 @@ impl BrowserView {
             // here would otherwise leave a newly split tab permanently blank.
             for tab in &self.state.tabs {
                 let visible = panes.iter().any(|pane| pane.tab == tab.id);
-                engine.set_visible(tab.id, visible);
+                if self.pane_visibility.get(&tab.id) != Some(&visible) {
+                    self.pane_visibility.insert(tab.id, visible);
+                    engine.set_visible(tab.id, visible);
+                }
                 if !visible {
                     let hidden_key = (1, 1, scale_key);
                     if self.pane_sizes.get(&tab.id) != Some(&hidden_key) {
@@ -5139,6 +5170,7 @@ impl BrowserView {
                         match security {
                             ConnectionSecurity::HttpsUnknown => colors.fg_muted,
                             ConnectionSecurity::HttpInsecure => colors.warning,
+                            ConnectionSecurity::HttpLoopback => colors.fg_muted,
                             ConnectionSecurity::NonNetwork => colors.fg_muted,
                         },
                     ))
@@ -5389,12 +5421,6 @@ impl BrowserView {
             viewport_w
         };
         let show_integrated_actions = toolbar_w >= 420.0;
-        let reserved = if show_integrated_actions {
-            286.0
-        } else {
-            138.0
-        };
-        let input_width = (toolbar_w - reserved).clamp(72.0, 760.0);
         div()
             .id("integrated-toolbar")
             .h(px(design::SINGLE_TOOLBAR_HEIGHT + 8.0))
@@ -5404,7 +5430,7 @@ impl BrowserView {
             .items_center()
             .gap_2()
             .px_2()
-            .bg(Self::tint(colors.sunken, workspace_color, 0.075))
+            .bg(Self::tint(colors.surface, workspace_color, 0.06))
             .border_b_1()
             .border_color(colors.border.opacity(0.34))
             .child(
@@ -5415,13 +5441,13 @@ impl BrowserView {
                         window.start_window_move();
                     }),
             )
-            .child(div().flex_1())
             .child(
                 div()
-                    .w(px(input_width))
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(860.0))
                     .child(self.render_address_input(security, false, cx)),
             )
-            .child(div().flex_1())
             .when(show_integrated_actions, |el| {
                 el.child(
                     Self::button(
@@ -5519,6 +5545,8 @@ impl BrowserView {
         let sidebar_owner = cx.entity_id();
         let collapsed =
             (self.compact_sidebar_hidden() || self.adaptive_sidebar_collapsed()) && !force_expanded;
+        let toolbar_overlay_revealed =
+            force_expanded && matches!(self.state.settings.compact, CompactMode::HideBoth);
         let width = if collapsed {
             design::COMPACT_RAIL_WIDTH
         } else {
@@ -5822,115 +5850,118 @@ impl BrowserView {
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 this.set_compact_hover(*hovered, cx);
             }))
-            .when(!self.horizontal_toolbar_visible() && !collapsed, |el| {
-                el.child(
-                    div()
-                        .px_2()
-                        .pb_2()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .h(px(design::SINGLE_TOOLBAR_HEIGHT))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Self::button(
-                                        "sidebar-browser-menu",
-                                        IconName::Ellipsis,
-                                        "Settings and browser menu",
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.show_menu = !this.show_menu;
-                                            this.tab_menu = None;
-                                            cx.notify();
-                                        }),
+            .when(
+                !self.horizontal_toolbar_visible() && !collapsed && !toolbar_overlay_revealed,
+                |el| {
+                    el.child(
+                        div()
+                            .px_2()
+                            .pb_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .h(px(design::SINGLE_TOOLBAR_HEIGHT))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Self::button(
+                                            "sidebar-browser-menu",
+                                            IconName::Ellipsis,
+                                            "Settings and browser menu",
+                                            false,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.show_menu = !this.show_menu;
+                                                this.tab_menu = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .size(ControlSize::Sm),
                                     )
-                                    .size(ControlSize::Sm),
-                                )
-                                .child(
-                                    Self::button(
-                                        "sidebar-back",
-                                        IconName::ArrowLeft,
-                                        "Back",
-                                        !can_back,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.navigate_active_history(true);
-                                            cx.notify();
-                                        }),
+                                    .child(
+                                        Self::button(
+                                            "sidebar-back",
+                                            IconName::ArrowLeft,
+                                            "Back",
+                                            !can_back,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.navigate_active_history(true);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .size(ControlSize::Sm),
                                     )
-                                    .size(ControlSize::Sm),
-                                )
-                                .child(
-                                    Self::button(
-                                        "sidebar-forward",
-                                        IconName::ArrowRight,
-                                        "Forward",
-                                        !can_forward,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.navigate_active_history(false);
-                                            cx.notify();
-                                        }),
+                                    .child(
+                                        Self::button(
+                                            "sidebar-forward",
+                                            IconName::ArrowRight,
+                                            "Forward",
+                                            !can_forward,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.navigate_active_history(false);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .size(ControlSize::Sm),
                                     )
-                                    .size(ControlSize::Sm),
-                                )
-                                .child(
-                                    Self::button(
-                                        "sidebar-reload-stop",
-                                        if loading {
-                                            IconName::X
-                                        } else {
-                                            IconName::RotateCw
-                                        },
-                                        if loading { "Stop" } else { "Reload" },
-                                        false,
-                                        cx.listener(move |this, _, _, cx| {
+                                    .child(
+                                        Self::button(
+                                            "sidebar-reload-stop",
                                             if loading {
-                                                this.active_engine_call(|engine, id| {
-                                                    engine.stop(id);
-                                                });
+                                                IconName::X
                                             } else {
-                                                this.reload_active_engine_tab();
-                                            }
-                                            cx.notify();
-                                        }),
+                                                IconName::RotateCw
+                                            },
+                                            if loading { "Stop" } else { "Reload" },
+                                            false,
+                                            cx.listener(move |this, _, _, cx| {
+                                                if loading {
+                                                    this.active_engine_call(|engine, id| {
+                                                        engine.stop(id);
+                                                    });
+                                                } else {
+                                                    this.reload_active_engine_tab();
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .size(ControlSize::Sm),
                                     )
-                                    .size(ControlSize::Sm),
-                                )
-                                .child(div().flex_1()),
-                        )
-                        .child(
-                            div()
-                                .h(px(30.0))
-                                .px_2()
-                                .rounded(px(design::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(colors.border.opacity(0.48))
-                                .bg(colors.surface.opacity(0.72))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(security_icon(connection_security(&active_url)))
-                                        .size(IconSize::Sm)
-                                        .color(colors.fg_muted),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(colors.fg_muted)
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(display_url_host(&active_url)),
-                                ),
-                        ),
-                )
-            })
+                                    .child(div().flex_1()),
+                            )
+                            .child(
+                                div()
+                                    .h(px(30.0))
+                                    .px_2()
+                                    .rounded(px(design::CONTROL_RADIUS))
+                                    .border_1()
+                                    .border_color(colors.border.opacity(0.48))
+                                    .bg(colors.surface.opacity(0.72))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(security_icon(connection_security(&active_url)))
+                                            .size(IconSize::Sm)
+                                            .color(colors.fg_muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(colors.fg_muted)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(display_url_host(&active_url)),
+                                    ),
+                            ),
+                    )
+                },
+            )
             .child(
                 div().px_2().pb_2().child(div()).child(
                     div()
@@ -6921,17 +6952,17 @@ impl BrowserView {
                     this.wake_engine();
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, _| {
                 if Self::modifier_key(&event.keystroke) {
                     this.track_modifier_key(&event.keystroke, true);
-                } else {
+                } else if this.web_focus.is_focused(window) {
                     this.forward_key(&event.keystroke, true);
                 }
             }))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, _| {
                 if Self::modifier_key(&event.keystroke) {
                     this.track_modifier_key(&event.keystroke, false);
-                } else {
+                } else if this.web_focus.is_focused(window) {
                     this.forward_key(&event.keystroke, false);
                 }
             }))
@@ -9591,6 +9622,7 @@ impl BrowserView {
             self.navigation_history.clear();
             self.pending_history_traversal.clear();
             self.pane_sizes.clear();
+            self.pane_visibility.clear();
             self.embedder_controls.clear();
             self.pending_mouse_inputs.clear();
             let tab = self.state.new_tab("about:blank", self.private);
@@ -12583,6 +12615,18 @@ mod tests {
         assert_eq!(
             connection_security("http://example.test"),
             ConnectionSecurity::HttpInsecure
+        );
+        assert_eq!(
+            connection_security("http://127.0.0.1:8123/fixture.html"),
+            ConnectionSecurity::HttpLoopback
+        );
+        assert_eq!(
+            connection_security("http://localhost:8123/fixture.html"),
+            ConnectionSecurity::HttpLoopback
+        );
+        assert_eq!(
+            connection_security("http://[::1]:8123/fixture.html"),
+            ConnectionSecurity::HttpLoopback
         );
         assert_eq!(
             connection_security("about:blank"),

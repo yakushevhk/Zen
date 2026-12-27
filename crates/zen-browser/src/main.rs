@@ -184,7 +184,7 @@ fn open_window(
             app_id: Some("dev.zenrust.browser".into()),
             window_background: WindowBackgroundAppearance::Opaque,
             window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(760.0), px(500.0))),
+            window_min_size: Some(size(px(320.0), px(240.0))),
             inactive_frame_interval: None,
             ..Default::default()
         },

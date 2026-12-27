@@ -12,7 +12,7 @@ Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPP
 | Window and chrome | Expanded vertical tab sidebar | PASS | Interactive release run; same-fixture capture. |
 | Window and chrome | Sidebar resize and optional right side | PARTIAL | Resize exists; upstream layout presets and per-control polish are incomplete. |
 | Window and chrome | Compact mode Ctrl+S and Ctrl+Alt+S floating sidebar | PASS | Exact Linux bindings implemented; compact hover overlay verified interactively. |
-| Window and chrome | Horizontal single-toolbar omnibox layout | PASS | Back/forward/reload, security icon, centered omnibox and window controls are in the horizontal toolbar. |
+| Window and chrome | Horizontal/integrated single-toolbar omnibox layout | PASS | Back/forward/reload, security state, flexible omnibox and window controls are integrated in the upstream-style single-toolbar layout; expanded horizontal mode remains optional. |
 | Window and chrome | Upstream visual/animation parity | PARTIAL | Layout is recognizably close, but gradients, mods, animation timing, density and upstream-specific polish are not pixel-identical. |
 | Window and chrome | Responsive narrow/medium/wide windows | PARTIAL | Fresh 3-resolution capture set is in the evidence index; extreme widths remain less polished. |
 | Tabs | New tab Ctrl+T with immediate empty focused omnibox | PASS | Regression fixed and verified on release: typing immediately navigates, no `about:blank` prefix. |
@@ -36,7 +36,7 @@ Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPP
 | Workspaces | Delete workspace with confirmation | PASS | Native confirmation names the workspace and tab count; last workspace is protected. |
 | Workspaces | Per-workspace active tab memory | PASS | Runtime/session state preserves last active tab per workspace. |
 | Workspaces | Workspace creation modal/custom icon/color parity | PASS | Real create/edit dialog supports typed name, bounded icon/color choices, live preview and cancel invariant; values persist across restart. Exact upstream unlimited asset/icon breadth remains outside scope but the visible customization workflow is real. |
-| Workspaces | Containers/contextual identities | FAIL | No isolated container implementation; the model field is not a security boundary. |
+| Workspaces | Containers/contextual identities | FAIL | Repro `servo_container_field_does_not_isolate_storage_repro` proves same-origin tabs share the engine public cookie/localStorage bucket. Servo 0.9 exposes only binary public/private resource/storage buckets and no arbitrary per-webview user-context partition, so the model field remains cosmetic and no fake UI/isolation claim was added. |
 | Navigation and windows | Back/forward/reload/stop buttons and shortcuts | PASS | Real Servo session-history traversal is used; toolbar and Alt shortcuts were interactively verified, and unique form text survived Back (`evidence/closure-2304/final-navigation-back-state-preserved.png`). |
 | Navigation and windows | Force reload Ctrl+Shift+R/Ctrl+F5 | PARTIAL | Reload occurs, but Servo 0.9 exposes no real cache-bypass reload control; UI discloses this. |
 | Navigation and windows | Omnibox typed navigation | PASS | Ctrl+L replacement and typed loopback navigation verified. |
@@ -80,7 +80,7 @@ Current counts: **PASS 48**, **PARTIAL 29**, **FAIL 1**, **BLOCKED 7**, **UNSUPP
 | Settings and appearance | Toolbar layout presets | PARTIAL | Single-toolbar layout now resembles upstream; multiple-toolbar/collapsed presets are not equivalent. |
 | Settings and appearance | Mods/themes/gradient customization | UNSUPPORTED | Upstream-specific appearance system is outside legitimate quick parity and not cloned. |
 | Settings and appearance | Language/translation/spellcheck settings | UNSUPPORTED | No local translation/spellcheck implementation or external service use is claimed. |
-| Security and recovery | Loopback controlled navigation/forms/JS/cookies | PASS | 14 selected ignored engine integration tests pass in `scripts/test-engine.sh`; loopback neterror contrast is explicit in the vendored error page. |
+| Security and recovery | Loopback controlled navigation/forms/JS/cookies | PASS | 16 selected ignored engine integration tests pass in `scripts/test-engine.sh`; loopback neterror contrast is explicit in the vendored error page and loopback HTTP uses a neutral local indicator rather than the remote-network insecure warning. |
 | Security and recovery | External network fail-closed by default | PASS | Navigation/redirect/WebSocket gates are integration-tested; explicit unsafe opt-in is required. |
 | Security and recovery | Invalid TLS | PASS | Loopback invalid TLS is rejected fail-closed without override. |
 | Security and recovery | file/data/privileged scheme boundaries | PASS | Content file/data/privileged navigations are denied; embedder cases remain controlled. |

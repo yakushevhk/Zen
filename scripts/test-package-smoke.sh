@@ -8,7 +8,9 @@ xvfb_pid=""
 app_pid=""
 server_pid=""
 cleanup() {
-  [[ -n "$app_pid" ]] && kill "$app_pid" 2>/dev/null || true
+  if [[ -n "$app_pid" ]]; then
+    kill -- "-$app_pid" 2>/dev/null || kill "$app_pid" 2>/dev/null || true
+  fi
   [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null || true
   [[ -n "$xvfb_pid" ]] && kill "$xvfb_pid" 2>/dev/null || true
   rm -rf "$work"
@@ -24,7 +26,7 @@ server_pid=$!
 Xvfb "$display" -screen 0 1200x820x24 >"$work/xvfb.log" 2>&1 &
 xvfb_pid=$!
 sleep 1
-DISPLAY="$display" ZEN_BROWSER_PROFILE_ROOT="$work/profile" "$binary" \
+DISPLAY="$display" ZEN_BROWSER_PROFILE_ROOT="$work/profile" setsid "$binary" \
   "http://127.0.0.1:8173/visual-dashboard.html" >"$work/app.log" 2>&1 &
 app_pid=$!
 window=""
