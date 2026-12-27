@@ -1,1 +1,1 @@
-bbbf63de15562580af1a630228b21ca4665f2af72c1464eacc7bd6abd0947d92  zen-rust-linux-x86_64.tar.xz
+ec4f79260c2a0a60630562d10e14eadf260956dc720fa5700ea3692637f535e1  zen-rust-linux-x86_64.tar.xz

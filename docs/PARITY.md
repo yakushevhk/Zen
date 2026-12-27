@@ -4,7 +4,7 @@ Closure audit: `ZEN-PARITY-CLOSURE-2304`, performed in this session against upst
 
 Statuses: **PASS** means the core visible behavior was exercised in the candidate or a controlled integration test; **PARTIAL** means real functionality exists but upstream behavior/UX or edge cases are incomplete; **FAIL** means a legitimate reproducible feature is absent or currently broken; **BLOCKED** means an external engine/platform limitation prevents honest completion/verification; **UNSUPPORTED** means out of scope or not legitimately reproducible here.
 
-Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPPORTED 6** across **91** rows.
+Current counts: **PASS 44**, **PARTIAL 32**, **FAIL 2**, **BLOCKED 7**, **UNSUPPORTED 6** across **91** rows.
 
 | Area | Feature/control | Status | Independently observed candidate result and evidence |
 |---|---|---|---|
@@ -53,7 +53,7 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 | Split view and Glance | Split 3/4 panes and grid | PASS | Four live panes verified; capture `evidence/closure-2304/final-split-grid-four-dark.png`. |
 | Split view and Glance | Split resizing | PASS | Horizontal/vertical/grid dragging implemented and previously evidenced. |
 | Split view and Glance | Unsplit Ctrl+Alt+U | PASS | Exact binding implemented. |
-| Split view and Glance | New empty split Ctrl+Shift+* | FAIL | No empty-split creation flow. |
+| Split view and Glance | New empty split Ctrl+Shift+* | PARTIAL | Real same-workspace/private-context blank-pane creation is implemented and was interactively exercised through the physical upstream chord Ctrl+Shift+8/`*`, browser menu, tab context menu and command palette (`evidence/closure-2304/empty-split-final-exact-keyboard-empty-split.png`, `empty-split-final-exact-split-second-beside-original.png`). GPUI/Linux removes Shift from single-character symbol keystrokes, so the internal GPUI binding is `ctrl-*` for the same physical chord; no shortcut conflict exists. Blank-pane navigation, independent history, resizing, four-pane cap, unsplit cleanup, workspace restoration and private mode were verified. Upstream's richer temporary empty-tab/pick-existing-tab replacement semantics remain absent. |
 | Split view and Glance | Glance open with configurable modifier click | PASS | Shift+Click opened a live engine-backed overlay on the exact candidate; close and popout were exercised (`evidence/closure-2304/final-glance-overlay-open.png`). |
 | Split view and Glance | Glance popout/expand Ctrl+O and close | PARTIAL | Expand/close paths work and the former stale-omnibox regression is fixed (`evidence/closure-2304/final-glance-popout-close-omnibox-correct.png`); interaction inside the preview remains limited. |
 | Split view and Glance | Interactive Glance preview content | PARTIAL | Candidate preview is effectively read-only; upstream supports richer interaction. |
@@ -110,6 +110,7 @@ Current counts: **PASS 44**, **PARTIAL 31**, **FAIL 3**, **BLOCKED 7**, **UNSUPP
 - `evidence/closure-2304/final-neterror-dark-readable.png`, `final-remote-fail-closed.png`, `final-download-consent-dark.png`, `final-tab-muted-dark.png`, `final-crash-recovery-prompt-dark.png`, `final-session-restored-dark.png` — error/security/download/truthful partial/recovery evidence.
 - `evidence/closure-2304/gui-demo.mp4` — recorded genuine interaction with controlled fixtures on the exact final candidate.
 - `evidence/closure-2304/final-navigation-back-state-preserved.png`, `final-glance-overlay-open.png`, `final-glance-popout-close-omnibox-correct.png`, `final-split-pinned-custom-label-no-blank.png`, `final-select-popup-attached.png`, `final-prompt-immediate-focus.png`, `final-theme-dynamic-light.png`, `final-theme-dynamic-dark.png`, `final-neterror-dark-readable.png`, `final-remote-fail-closed.png` — post-fix exact-candidate validation evidence.
+- `evidence/closure-2304/empty-split-*.png` and `empty-split-keyboard-demo.mp4` — bounded New Empty Split interactive evidence: physical keyboard chord, menu/palette/context-menu entry, independent history, resize, cap, unsplit cleanup, workspace restoration and private context.
 - `evidence/closure-2304/benchmark-*.json`, `interaction-*.json`, `hibernation-benchmark-final.json`, `benchmark-memory-rss.svg`, `benchmark-startup.svg` — raw benchmark evidence and graphs.
 - The complete annotated index is `docs/TESTING.md`; benchmark methodology/caveats are in `docs/BENCHMARKS.md`.
 

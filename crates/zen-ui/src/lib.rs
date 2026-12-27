@@ -63,6 +63,7 @@ actions!(
         SplitHorizontal,
         SplitVertical,
         SplitGrid,
+        NewEmptySplit,
         Unsplit,
         CloseOverlays,
         AddressSuggestionUp,
@@ -827,6 +828,7 @@ pub struct BrowserView {
     keyboard_control_pressed: bool,
     keyboard_alt_pressed: bool,
     prompt_focus_pending: Option<u64>,
+    empty_split_focus_pending: Option<TabId>,
     /// Tabs whose sleep was explicitly confirmed by the user after being told
     /// page state would be lost; their beforeunload is the user's leave decision.
     force_sleep: HashSet<TabId>,
@@ -1206,6 +1208,7 @@ impl BrowserView {
             keyboard_control_pressed: false,
             keyboard_alt_pressed: false,
             prompt_focus_pending: None,
+            empty_split_focus_pending: None,
             force_sleep: HashSet::new(),
             sleep_confirmation: None,
             sleep_confirmation_scroll: None,
@@ -3334,6 +3337,19 @@ impl BrowserView {
 
     fn execute_palette_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let query_lower = query.to_lowercase();
+        if matches!(
+            query_lower.as_str(),
+            "new split"
+                | "new split view"
+                | "new empty split"
+                | "new empty split view"
+                | "empty split"
+        ) {
+            self.new_empty_split(cx);
+            self.show_palette = false;
+            cx.notify();
+            return;
+        }
         if query_lower == "ungroup" || query_lower.starts_with("group") {
             self.run_group_command(query.trim(), cx);
             self.show_palette = false;
@@ -3482,6 +3498,63 @@ impl BrowserView {
         }
         self.status =
             "Commands: group [new] <name>, group rename <name>, group remove, ungroup".into();
+    }
+
+    fn new_empty_split(&mut self, cx: &mut Context<Self>) {
+        self.visibility_epoch += 1;
+        let Some(active) = self.state.active_tab else {
+            self.status = "New empty split needs an active tab".into();
+            cx.notify();
+            return;
+        };
+        if self
+            .state
+            .tab(active)
+            .is_none_or(|tab| tab.workspace != self.state.active_workspace)
+        {
+            self.status = "Active tab is outside the current workspace".into();
+            cx.notify();
+            return;
+        }
+        if self
+            .state
+            .split_for_tab(active)
+            .is_some_and(|group| group.tabs.len() >= 4)
+        {
+            self.status = "Split view already has four panes".into();
+            cx.notify();
+            return;
+        }
+        let Some((blank, group_id)) = self
+            .state
+            .new_empty_split_tab(active, SplitLayout::Horizontal)
+        else {
+            self.status = "Could not create empty split".into();
+            cx.notify();
+            return;
+        };
+        if let Some(group) = self
+            .state
+            .split_groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .cloned()
+        {
+            for id in group.tabs {
+                if let Some(tab) = self.state.tab(id) {
+                    let url = tab.url.clone();
+                    self.create_engine_tab(id, &url);
+                }
+                self.state.ensure_group_expanded_for_tab(id);
+            }
+        }
+        self.split_selection.clear();
+        self.select_tab(blank, cx);
+        self.address.update(cx, |input, cx| input.set_text("", cx));
+        self.empty_split_focus_pending = Some(blank);
+        self.status = "New empty split created".into();
+        self.mark_state_dirty();
+        cx.notify();
     }
 
     fn split_active_with_recent(&mut self, layout: SplitLayout, cx: &mut Context<Self>) {
@@ -6257,7 +6330,7 @@ impl BrowserView {
             .filter(|item| item.id != tab_id && item.url == url)
             .count();
         let width = 250.0;
-        let height = 372.0;
+        let height = 402.0;
         let viewport = window.viewport_size();
         let left = (menu.x - 8.0).clamp(4.0, (f32::from(viewport.width) - width - 8.0).max(4.0));
         let top = (menu.y - 4.0).clamp(4.0, (f32::from(viewport.height) - height - 8.0).max(4.0));
@@ -6303,6 +6376,20 @@ impl BrowserView {
                     move |this, _, cx| {
                         this.select_tab(tab_id, cx);
                         this.split_active_with_recent(SplitLayout::Horizontal, cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
+                    "tab-menu-new-empty-split",
+                    IconName::Columns2,
+                    "New Empty Split",
+                    false,
+                    cx,
+                    move |this, _, cx| {
+                        this.select_tab(tab_id, cx);
+                        this.new_empty_split(cx);
                     },
                 )
                 .into_any_element(),
@@ -6969,6 +7056,19 @@ impl BrowserView {
             .child(div().h(px(1.0)).mx_2().my_1().bg(colors.border))
             .child(
                 self.menu_row(
+                    "menu-new-empty-split",
+                    IconName::Columns2,
+                    "New empty split",
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.new_empty_split(cx);
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(
+                self.menu_row(
                     "menu-split-h",
                     IconName::Columns2,
                     "Split horizontally",
@@ -7229,9 +7329,9 @@ impl BrowserView {
                             .text_xs()
                             .text_color(theme.colors.fg_muted)
                             .child(if result_count == 0 {
-                                "No open tab matches. Enter navigates or searches; group commands: group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
+                                "No open tab matches. Enter navigates or searches. Commands: new empty split; group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
                             } else {
-                                "Up/Down choose, Enter opens the selected tab, Escape closes. Commands: group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
+                                "Up/Down choose, Enter opens the selected tab, Escape closes. Commands: new empty split; group [new] <name>, group rename <name>, group remove, ungroup.".to_string()
                             }),
                     ),
             )
@@ -9379,6 +9479,19 @@ impl Render for BrowserView {
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
+        if let Some(blank) = self.empty_split_focus_pending.take()
+            && self.state.active_tab == Some(blank)
+            && self
+                .state
+                .tab(blank)
+                .is_some_and(|tab| tab.url == "about:blank")
+        {
+            self.address.update(cx, |input, cx| input.set_text("", cx));
+            let focus = self.address.read(cx).focus().clone();
+            window.defer(cx, move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
         let (colors, font_family) = {
             let theme = cx.theme();
             (theme.colors.clone(), theme.font_family.clone())
@@ -9532,6 +9645,9 @@ impl Render for BrowserView {
             }))
             .on_action(cx.listener(|this, _: &SplitGrid, _, cx| {
                 this.split_active_with_recent(SplitLayout::Grid, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewEmptySplit, _, cx| {
+                this.new_empty_split(cx)
             }))
             .on_action(cx.listener(|this, _: &Unsplit, _, cx| this.unsplit_active(cx)))
             .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin_active(cx)))
@@ -10005,6 +10121,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-ctrl-h", SplitHorizontal, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-v", SplitVertical, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-g", SplitGrid, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-*", NewEmptySplit, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-u", Unsplit, Some("ZenBrowser")),
         KeyBinding::new("ctrl-alt-right", NextWorkspace, Some("ZenBrowser")),
         KeyBinding::new("ctrl-alt-left", PreviousWorkspace, Some("ZenBrowser")),

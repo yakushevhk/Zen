@@ -16,6 +16,8 @@ The intentional boundary is `zen-engine`: GPUI never writes HTML/JS/TLS behavior
 
 Back/forward is bounded by a browser-owned per-tab session stack because Servo 0.9's embedder-side history mirror can be stale in multiprocess use. URL commits update that stack; toolbar/menu/keyboard traversal sends a real Servo session-history traversal to the constellation (which owns authoritative history) and `UrlChanged` reconciles the browser-owned index rather than creating a duplicate commit. Ordinary link or omnibox navigation truncates forward entries. This preserves page state in controlled traversal tests. A document-start cosmetic fallback also compensates for Servo 0.9's incomplete dark default-canvas repaint only while html/body backgrounds are transparent; page-provided colors take precedence in the initial check.
 
+Empty-split creation is owned by `zen-state`: it creates a real blank tab in the active tab's workspace and privacy context, pairs it beside that active tab, and when the active tab is already split inserts the blank next to it while halving that pane's ratio. The same four-pane split invariant applies, so a full group fails before any tab is created. The GPUI action focuses only the new blank tab's omnibox; existing panes are not navigated or reloaded. Upstream Zen's temporary empty-tab/pick-existing-tab replacement flow is deliberately documented as remaining partial rather than mimicked.
+
 ## Rendering pipeline
 
 1. `zen-engine` creates a Servo `WebView` for a browser tab.

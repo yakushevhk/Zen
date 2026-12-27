@@ -645,6 +645,52 @@ impl BrowserState {
         Some(id)
     }
 
+    /// Creates a blank tab beside `active`, inheriting the active tab's workspace
+    /// and privacy context. When `active` is already split the blank pane is inserted
+    /// next to it and shares half of its ratio, up to the four-pane split limit.
+    pub fn new_empty_split_tab(
+        &mut self,
+        active: TabId,
+        layout: SplitLayout,
+    ) -> Option<(TabId, String)> {
+        let active_tab = self.tab(active)?;
+        if active_tab.workspace != self.active_workspace {
+            return None;
+        }
+        let private = active_tab.private;
+        let existing = self.split_for_tab(active).cloned();
+        if existing.as_ref().is_some_and(|group| group.tabs.len() >= 4) {
+            return None;
+        }
+        let blank = self.new_tab("about:blank", private);
+        if let Some(existing) = existing {
+            let group = self
+                .split_groups
+                .iter_mut()
+                .find(|group| group.id == existing.id)?;
+            let index = group.tabs.iter().position(|tab| *tab == active)?;
+            if group.ratios.len() != group.tabs.len() {
+                normalize_split_ratios(group);
+            }
+            let insert = index + 1;
+            let active_ratio = group
+                .ratios
+                .get(index)
+                .copied()
+                .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+                .unwrap_or(1.0 / group.tabs.len() as f32);
+            if let Some(ratio) = group.ratios.get_mut(index) {
+                *ratio = active_ratio / 2.0;
+            }
+            group.tabs.insert(insert, blank);
+            group.ratios.insert(insert, active_ratio / 2.0);
+            normalize_split_ratios(group);
+            return Some((blank, existing.id));
+        }
+        let group = self.split_tabs(vec![active, blank], layout)?;
+        Some((blank, group))
+    }
+
     pub fn set_split_layout(&mut self, tab: TabId, layout: SplitLayout) -> bool {
         let Some(group) = self
             .split_groups
@@ -1137,6 +1183,87 @@ mod tests {
                 .split_tabs(vec![first, second], SplitLayout::Horizontal)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn new_empty_split_tab_pairs_blank_with_active_in_private_context() {
+        let mut state = BrowserState::default();
+        let active = state.new_tab("http://fixture.test/one", true);
+        let (blank, group) = state
+            .new_empty_split_tab(active, SplitLayout::Horizontal)
+            .expect("empty split created");
+        let blank_tab = state.tab(blank).expect("blank tab exists");
+        assert_eq!(blank_tab.url, "about:blank");
+        assert!(blank_tab.private);
+        assert_eq!(blank_tab.workspace, state.tab(active).unwrap().workspace);
+        assert_eq!(state.active_tab, Some(blank));
+        let group = state
+            .split_groups
+            .iter()
+            .find(|item| item.id == group)
+            .expect("split group exists");
+        assert_eq!(group.tabs, vec![active, blank]);
+        assert_eq!(group.layout, SplitLayout::Horizontal);
+    }
+
+    #[test]
+    fn new_empty_split_tab_extends_existing_group_to_four_without_ghosts() {
+        let mut state = BrowserState::default();
+        let active = state.new_tab("http://fixture.test/active", false);
+        let other = state.new_tab("http://fixture.test/other", false);
+        state
+            .split_tabs(vec![active, other], SplitLayout::Vertical)
+            .expect("initial split created");
+        assert!(state.update_split_ratios(&state.split_groups[0].id.clone(), vec![3.0, 1.0]));
+
+        let (first_blank, group) = state
+            .new_empty_split_tab(active, SplitLayout::Horizontal)
+            .expect("first empty pane created");
+        assert_eq!(state.split_groups.len(), 1);
+        let group_ref = state
+            .split_groups
+            .iter()
+            .find(|item| item.id == group)
+            .expect("split group exists");
+        assert_eq!(group_ref.tabs, vec![active, first_blank, other]);
+        assert_eq!(group_ref.layout, SplitLayout::Vertical);
+        assert!((group_ref.ratios[0] - 0.375).abs() < 0.001);
+        assert!((group_ref.ratios[1] - 0.375).abs() < 0.001);
+        assert!((group_ref.ratios[2] - 0.25).abs() < 0.001);
+
+        let (_second_blank, _) = state
+            .new_empty_split_tab(active, SplitLayout::Horizontal)
+            .expect("fourth empty pane created");
+        assert_eq!(state.split_groups[0].tabs.len(), 4);
+        let tab_count = state.tabs.len();
+        assert!(
+            state
+                .new_empty_split_tab(active, SplitLayout::Horizontal)
+                .is_none()
+        );
+        assert_eq!(state.tabs.len(), tab_count);
+        assert_eq!(state.split_groups[0].tabs.len(), 4);
+    }
+
+    #[test]
+    fn new_empty_split_tab_rejects_missing_or_cross_workspace_active_without_tab() {
+        let mut state = BrowserState::default();
+        let active = state.new_tab("http://fixture.test/active", false);
+        assert!(
+            state
+                .new_empty_split_tab(TabId::new(), SplitLayout::Horizontal)
+                .is_none()
+        );
+        let other_workspace = state.add_workspace("Other", "#888888", "folder");
+        assert_eq!(state.active_workspace, other_workspace);
+        let tab_count = state.tabs.len();
+        assert!(
+            state
+                .new_empty_split_tab(active, SplitLayout::Horizontal)
+                .is_none()
+        );
+        assert_eq!(state.tabs.len(), tab_count);
+        assert!(state.split_groups.is_empty());
     }
 
     #[test]

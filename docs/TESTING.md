@@ -16,7 +16,7 @@ scripts/package-linux.sh
 (cd target/artifacts && sha256sum -c zen-rust-linux-x86_64.tar.xz.sha256)
 ```
 
-Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 90 ordinary workspace tests passed; 14 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
+Current post-fix candidate results before the final commit: formatting passed; clippy passed with warnings denied; 93 ordinary workspace tests passed; 14 selected ignored Servo integration tests passed in isolated processes; the release build completed; `scripts/package-linux.sh` completed and the generated archive checksum verified with `sha256sum -c`; the extracted packaged executable was byte-identical to the verified release binary and launched successfully on Xvfb. Final interactive-validation results are recorded below with the exact final binary hash.
 
 Engine integration coverage includes JavaScript, CSS, input, resize, multiple tabs, private storage isolation, a WPT DOM smoke subset, remote-access denial, invalid TLS, WebSocket gating, beforeunload, fullscreen, theme/zoom, real session-history traversal with page-state preservation, find, file protocol, protocol boundary and persistent storage. The script runs a selected regression suite, not every ignored helper/soak test in the crate.
 
@@ -54,6 +54,41 @@ The first post-fix validation round found one residual chrome defect: after clos
 
 Fresh final evidence files are named `final-*.png` in `docs/evidence/closure-2304/`; the full validation recording replaced the older `gui-demo.mp4`. The prior stale-omnibox defect is not hidden: it is documented here as fixed, with `final-glance-popout-close-omnibox-correct.png` proving the corrected state.
 
+## Bounded New Empty Split validation
+
+The broader follow-up empty-split matrix was first validated on release binary sha256 `a481426da1bd244c6e24d57fd5ba77cdde6906b4690df58d03f2f7aa799d193a` with disposable normal/private profiles and loopback fixtures only. The first interactive round exposed a real shortcut defect: upstream's physical Ctrl+Shift+8/`*` chord produced no action because GPUI/Linux removes the Shift modifier from single-character symbol keystrokes. The binding was corrected to GPUI's `ctrl-*` representation of the same physical chord and retested successfully. A later clippy-only collapse of nested `if` syntax required a final rebuild; the final exact binary sha256 `322412f9c1fae4a2ddaf03e541b23decf6fe7227b40330197a6e2fc65c32adf9` then passed a focused fresh-profile keyboard/navigation smoke with no behavioral difference. This is documented as a platform key-normalization detail, not a shortcut conflict.
+
+The validated controlled sequence covered:
+
+- exactly one populated `browser-test.html` fixture tab, physical Ctrl+Shift+8/`*` creating a two-pane split with the original page unchanged and the new blank tab active with an empty focused omnibox;
+- typing `second.html` into that blank omnibox, navigating only the blank/right pane while the original/left fixture remained unchanged;
+- independent right-pane Back history after onward navigation to `theme-probe.html`;
+- live divider resize without blanking either page;
+- browser-menu, tab-context-menu and command-palette (`new empty split`) entry points;
+- repeated creation up to four panes, deterministic rejection of a fifth pane, no ghost tab, Ctrl+Alt+U unsplit cleanup and real closable blank tabs;
+- workspace switching away/back with the split restored in its original workspace and no cross-workspace movement;
+- the same physical keyboard creation and split navigation in a disposable `--private` window/context.
+
+Key fresh evidence:
+
+- [Final exact-binary keyboard-created blank split](evidence/closure-2304/empty-split-final-exact-keyboard-empty-split.png)
+- [Final exact-binary second fixture beside unchanged original](evidence/closure-2304/empty-split-final-exact-split-second-beside-original.png)
+- [Earlier full-matrix keyboard-created blank split with focused empty omnibox](evidence/closure-2304/empty-split-keyboard-created-empty-split-focused-blank.png)
+- [Earlier full-matrix second fixture beside unchanged original](evidence/closure-2304/empty-split-keyboard-split-second-beside-original.png)
+- [Menu-created blank split](evidence/closure-2304/empty-split-menu-created-empty-split-focused-blank.png)
+- [Command-palette query](evidence/closure-2304/empty-split-command-palette-new-empty-split-query.png)
+- [Independent history](evidence/closure-2304/empty-split-independent-history-back.png)
+- [Resized panes](evidence/closure-2304/empty-split-resized-panes-after-release.png)
+- [Four panes](evidence/closure-2304/empty-split-context-menu-created-four-panes.png)
+- [Cap rejects fifth pane](evidence/closure-2304/empty-split-cap-no-fifth-pane-status.png)
+- [Unsplit cleanup](evidence/closure-2304/empty-split-unsplit-cleanup-real-tabs.png)
+- [Workspace split restored](evidence/closure-2304/empty-split-workspace1-split-restored.png)
+- [Private keyboard-created split](evidence/closure-2304/empty-split-private-keyboard-created-empty-split.png)
+- [Private second fixture beside original](evidence/closure-2304/empty-split-private-split-second-beside-original.png)
+- [Recorded keyboard validation](evidence/closure-2304/empty-split-keyboard-demo.mp4)
+
+The implementation intentionally creates a real blank tab. Upstream Zen additionally stages a temporary empty tab that can be replaced by picking an existing tab; that richer replacement flow is not implemented and the parity row therefore remains PARTIAL rather than PASS.
+
 ## Fresh visual evidence
 
 - [Composed upstream/final-candidate same-fixture comparison](evidence/closure-2304/upstream-candidate-side-by-side.png)
@@ -90,6 +125,9 @@ Fresh final evidence files are named `final-*.png` in `docs/evidence/closure-230
 - [Final download saved status](evidence/closure-2304/final-download-saved-dark.png)
 - [Upstream appearance reference](evidence/closure-2304/upstream-settings-appearance-light.png)
 - [Recorded genuine interaction video](evidence/closure-2304/gui-demo.mp4)
+- [Final exact New Empty Split keyboard smoke](evidence/closure-2304/empty-split-final-exact-keyboard-empty-split.png)
+- [Final exact New Empty Split independent navigation](evidence/closure-2304/empty-split-final-exact-split-second-beside-original.png)
+- [Recorded New Empty Split keyboard validation](evidence/closure-2304/empty-split-keyboard-demo.mp4)
 
 ## Benchmark evidence
 
