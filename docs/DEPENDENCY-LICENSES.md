@@ -39,7 +39,7 @@ Generated from `cargo metadata --locked`. Exact license texts remain in the upst
 - `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)`: 1 package(s)
 - `MIT`: 211 package(s)
 - `MIT / Apache-2.0`: 2 package(s)
-- `MIT OR Apache-2.0`: 463 package(s)
+- `MIT OR Apache-2.0`: 462 package(s)
 - `MIT OR Apache-2.0 OR BSD-1-Clause`: 1 package(s)
 - `MIT OR Apache-2.0 OR LGPL-2.1-or-later`: 2 package(s)
 - `MIT OR Apache-2.0 OR MPL-2.0`: 1 package(s)
@@ -201,7 +201,6 @@ Generated from `cargo metadata --locked`. Exact license texts remain in the upst
 | `const-random-macro` | `0.1.18` | `MIT OR Apache-2.0` | no |
 | `content-security-policy` | `0.9.0` | `MIT OR Apache-2.0` | no |
 | `convert_case` | `0.10.0` | `MIT` | no |
-| `cookie` | `0.16.2` | `MIT OR Apache-2.0` | no |
 | `cookie` | `0.18.4` | `MIT OR Apache-2.0` | no |
 | `core-foundation` | `0.10.1` | `MIT OR Apache-2.0` | no |
 | `core-foundation` | `0.9.4` | `MIT OR Apache-2.0` | no |
@@ -533,7 +532,7 @@ Generated from `cargo metadata --locked`. Exact license texts remain in the upst
 | `libloading` | `0.9.1` | `ISC` | no |
 | `libm` | `0.2.16` | `MIT` | no |
 | `libredox` | `0.1.25` | `MIT` | no |
-| `libsqlite3-sys` | `0.36.0` | `MIT` | no |
+| `libsqlite3-sys` | `0.41.0` | `MIT` | no |
 | `libz-sys` | `1.1.33` | `MIT OR Apache-2.0` | no |
 | `linebender_resource_handle` | `0.1.1` | `Apache-2.0 OR MIT` | no |
 | `link-section` | `0.19.5` | `Apache-2.0 OR MIT` | no |
@@ -1184,11 +1183,11 @@ Generated from `cargo metadata --locked`. Exact license texts remain in the upst
 | `yoke-derive` | `0.8.4` | `Unicode-3.0` | no |
 | `yuv` | `0.8.23` | `BSD-3-Clause OR Apache-2.0` | no |
 | `zbus` | `5.19.0` | `MIT` | no |
-| `zbus` | `6.8.0` | `MIT` | no |
+| `zbus` | `6.9.0` | `MIT` | no |
 | `zbus-lockstep` | `0.5.2` | `MIT` | no |
 | `zbus-lockstep-macros` | `0.5.2` | `MIT` | no |
 | `zbus_macros` | `5.19.0` | `MIT` | no |
-| `zbus_macros` | `6.8.0` | `MIT` | no |
+| `zbus_macros` | `6.9.0` | `MIT` | no |
 | `zbus_names` | `4.3.5` | `MIT` | no |
 | `zbus_utils` | `6.2.0` | `MIT` | no |
 | `zbus_xml` | `5.2.1` | `MIT` | no |

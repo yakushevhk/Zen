@@ -498,7 +498,7 @@ pub unsafe fn to_sqlite_error(e: &Error, err_msg: *mut *mut c_char) -> c_int {
             if let Some(s) = s {
                 *err_msg = alloc(s);
             }
-            err.extended_code
+            err.extended_code.into()
         }
         err => {
             *err_msg = alloc(&err.to_string());

@@ -41,6 +41,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 # Ely requires these exact patched GPUI crates; a patch does not propagate through a dependency.
 [patch.crates-io]
+webdriver = { path = "vendor/webdriver" }
+rusqlite = { path = "vendor/rusqlite" }
 servo = { path = "vendor/servo" }
 servo-script = { path = "vendor/servo-script" }
 servo-constellation-traits = { path = "vendor/servo-constellation-traits" }

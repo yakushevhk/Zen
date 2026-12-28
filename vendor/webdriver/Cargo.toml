@@ -52,10 +52,6 @@ version = "0.22"
 [dependencies.bytes]
 version = "1.0"
 
-[dependencies.cookie]
-version = "0.16"
-default-features = false
-
 [dependencies.http]
 version = "1.4"
 
