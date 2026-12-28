@@ -93,3 +93,35 @@ cargo tree --locked -i zbus@5.19.0
 cargo tree --locked -i libsqlite3-sys   # 0.41.0 only
 cargo tree --locked -i zbus@6.9.0       # notify-rust path
 ```
+
+## Update 2026-12-28: zbus 5.19.1 backport applied (`OWNER-SECURITY-BACKPORT-1228-0600-ZEN`)
+
+Upstream published `zbus 5.19.1` + `zbus_macros 5.19.1` on crates.io at
+2026-12-28 ~01:00 UTC (non-yanked; crate sha256
+`2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b` verified
+against the crates.io API metadata before use). Verified evidence:
+
+- Official changelog at tag `zbus-5.19.1` (release commit
+  `b3af732dcebcdb42deac9574013059d6bfe3adff`, confirmed via GitHub API)
+  explicitly lists the security fixes: ignore header fields with unknown codes
+  as the D-Bus specification requires (RUSTSEC-2026-0724, #2264) and ignore
+  unknown message flags.
+- The published 5.19.0→5.19.1 source diff was inspected directly: `FieldCode`
+  gains `#[serde(other)] Unknown` (code 0 remains an error), message flags
+  deserialize with `BitFlags::from_bits_truncate`, and upstream added the
+  regression tests `unknown_field_and_early_fds` and `unknown_flags`.
+
+The lockfile now resolves `zbus 5.19.1` / `zbus_macros 5.19.1` with no other
+dependency changes (`cargo update -p zbus@5.19.0 --precise 5.19.1`; caret
+constraints in `accesskit_unix`/`atspi`/`ashpd`/`oo7`/Servo all accept 5.19.1).
+Accessibility, portals, secret-service and Servo geolocation are untouched.
+
+**Residual scanner blocker, stated exactly:** `cargo audit` (RustSec database
+as of 2026-12-28) still flags RUSTSEC-2026-0724 for `zbus 5.19.1`, because the
+advisory metadata currently names only `>= 6.9.0` as patched — the database has
+not yet been updated for the official 5.19.1 backport. The code-level fix is
+verifiably present in the tree; the scanner flag is a metadata lag, but it is
+**not** hidden, ignored or overridden here: no `audit.toml` ignore was added.
+Per the owner's instruction, main integration is not performed while the
+scanner still reports the advisory; the exact upstream fix evidence above is
+the input for an explicit human security-review decision.
