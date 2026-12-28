@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Synthetic lifecycle matrix for the Zen browser (display :98, loopback only)."""
 import json, os, shutil, signal, subprocess, sys, time, uuid
+from pathlib import Path
 
-DISPLAY = ':98'
-BIN = '/home/ubuntu/repos/Zen/target/release/zen'
+DISPLAY = os.environ.get('ZEN_DISPLAY', ':98')
+BIN = os.environ.get('ZEN_BIN', str(Path(__file__).resolve().parent.parent / 'target/release/zen'))
 FIX = 'http://127.0.0.1:8123'
 results = []
 

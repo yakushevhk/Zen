@@ -9,9 +9,10 @@ Verifies the fail-closed process model:
    when a new content process cannot be spawned, instead of hanging silently.
 """
 import os, shutil, signal, subprocess, sys, time
+from pathlib import Path
 
 DISPLAY = os.environ.get('ZEN_DISPLAY', ':98')
-BIN = '/home/ubuntu/repos/Zen/target/release/zen'
+BIN = os.environ.get('ZEN_BIN', str(Path(__file__).resolve().parent.parent / 'target/release/zen'))
 FIX = 'http://127.0.0.1:8123'
 results = []
 
