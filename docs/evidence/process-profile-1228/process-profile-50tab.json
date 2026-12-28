@@ -1,0 +1,574 @@
+{
+  "schema": 1,
+  "method": "user+network namespace loopback only; psutil per-process memory_full_info after settle; 50 fixture tabs",
+  "settle_seconds": 25.0,
+  "results": [
+    {
+      "kind": "candidate",
+      "processes": [
+        {
+          "pid": 847763,
+          "role": "main",
+          "rss_mib": 1504.9,
+          "pss_mib": 1438.7,
+          "threads": 1207,
+          "fds": 449,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 847848,
+          "role": "content",
+          "rss_mib": 133.8,
+          "pss_mib": 37.8,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 847889,
+          "role": "content",
+          "rss_mib": 133.4,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 847935,
+          "role": "content",
+          "rss_mib": 133.0,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 847980,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848027,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848073,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848119,
+          "role": "content",
+          "rss_mib": 132.7,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848168,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848217,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848264,
+          "role": "content",
+          "rss_mib": 132.9,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848314,
+          "role": "content",
+          "rss_mib": 133.8,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 57,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848379,
+          "role": "content",
+          "rss_mib": 133.7,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848430,
+          "role": "content",
+          "rss_mib": 132.9,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848474,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848521,
+          "role": "content",
+          "rss_mib": 133.7,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848575,
+          "role": "content",
+          "rss_mib": 133.0,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 57,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848619,
+          "role": "content",
+          "rss_mib": 133.6,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848662,
+          "role": "content",
+          "rss_mib": 132.8,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848709,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848774,
+          "role": "content",
+          "rss_mib": 133.6,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848810,
+          "role": "content",
+          "rss_mib": 133.5,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848856,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848918,
+          "role": "content",
+          "rss_mib": 133.8,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 848963,
+          "role": "content",
+          "rss_mib": 133.4,
+          "pss_mib": 37.4,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849009,
+          "role": "content",
+          "rss_mib": 132.9,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849060,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849113,
+          "role": "content",
+          "rss_mib": 133.9,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849157,
+          "role": "content",
+          "rss_mib": 132.9,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849211,
+          "role": "content",
+          "rss_mib": 132.9,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849255,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 57,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849314,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849369,
+          "role": "content",
+          "rss_mib": 133.3,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849412,
+          "role": "content",
+          "rss_mib": 133.6,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849453,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849499,
+          "role": "content",
+          "rss_mib": 133.6,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849544,
+          "role": "content",
+          "rss_mib": 133.0,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849590,
+          "role": "content",
+          "rss_mib": 133.0,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849646,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.4,
+          "threads": 38,
+          "fds": 57,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849684,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849729,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849775,
+          "role": "content",
+          "rss_mib": 133.3,
+          "pss_mib": 37.7,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849830,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849868,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849921,
+          "role": "content",
+          "rss_mib": 133.3,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849942,
+          "role": "content",
+          "rss_mib": 132.8,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 57,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 849989,
+          "role": "content",
+          "rss_mib": 133.0,
+          "pss_mib": 37.4,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 850028,
+          "role": "content",
+          "rss_mib": 133.1,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 850057,
+          "role": "content",
+          "rss_mib": 133.5,
+          "pss_mib": 37.5,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 850082,
+          "role": "content",
+          "rss_mib": 133.2,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        },
+        {
+          "pid": 850104,
+          "role": "content",
+          "rss_mib": 133.3,
+          "pss_mib": 37.6,
+          "threads": 38,
+          "fds": 56,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/repos/Zen/target/release/zen"
+        }
+      ],
+      "by_role": {
+        "main": {
+          "count": 1,
+          "rss_mib": 1504.9,
+          "pss_mib": 1438.7,
+          "threads": 1207,
+          "max_rss_mib": 1504.9
+        },
+        "content": {
+          "count": 50,
+          "rss_mib": 6661.8,
+          "pss_mib": 1876.6,
+          "threads": 1900,
+          "max_rss_mib": 133.9
+        }
+      },
+      "totals": {
+        "count": 51,
+        "rss_mib": 8166.7,
+        "pss_mib": 3315.3,
+        "threads": 3107
+      }
+    },
+    {
+      "kind": "upstream",
+      "processes": [
+        {
+          "pid": 851201,
+          "role": "main",
+          "rss_mib": 204.5,
+          "pss_mib": 157.6,
+          "threads": 56,
+          "fds": 50,
+          "cpu_percent": 0.0,
+          "cmdline_head": "/home/ubuntu/zen-upstream/stable-1.28b/zen/zen"
+        }
+      ],
+      "by_role": {
+        "main": {
+          "count": 1,
+          "rss_mib": 204.5,
+          "pss_mib": 157.6,
+          "threads": 56,
+          "max_rss_mib": 204.5
+        }
+      },
+      "totals": {
+        "count": 1,
+        "rss_mib": 204.5,
+        "pss_mib": 157.6,
+        "threads": 56
+      }
+    }
+  ]
+}

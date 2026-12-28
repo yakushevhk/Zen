@@ -1,0 +1,267 @@
+{
+  "binary": "/home/ubuntu/repos/Zen/target/release/zen",
+  "binary_sha256": "9f3485fc0e7369f2f8fceb9e83e4591afb1225e9730e27520cda1746feea00ad",
+  "display": ":163",
+  "fixture_url": "http://127.0.0.1:41383/visual-dashboard.html",
+  "seed": {
+    "returncode": 0,
+    "session_status": "ok",
+    "seed_summary": {
+      "tabs": [
+        "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical"
+      ],
+      "bookmarks": [
+        "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical"
+      ],
+      "history": [
+        "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical"
+      ],
+      "workspaces": [
+        "Space"
+      ],
+      "tab_ids": [
+        "dd9f0a27-b125-4b6e-9b23-47686cc38162"
+      ],
+      "duplicate_tab_ids": 0
+    },
+    "seeded": true
+  },
+  "cases": [
+    {
+      "case": "rr-ab",
+      "close_order": "ab",
+      "profile_root": "/tmp/zen-multi-rr-ab-hy08yvrb",
+      "returncodes": {
+        "a": 0,
+        "b": 0
+      },
+      "captures": {
+        "initial_a": true,
+        "initial_b": true,
+        "after_interaction_a": true,
+        "after_interaction_b": true
+      },
+      "interacted": {
+        "a": "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ab-a",
+        "b": "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ab-b"
+      },
+      "canonical_status": "ok",
+      "instance_status": "missing",
+      "canonical_summary": {
+        "tabs": [
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ab-a",
+          "about:blank"
+        ],
+        "bookmarks": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ab-a"
+        ],
+        "history": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ab-a"
+        ],
+        "workspaces": [
+          "Space",
+          "Workspace-rr-ab-a"
+        ],
+        "tab_ids": [
+          "dd9f0a27-b125-4b6e-9b23-47686cc38162",
+          "67f1d5f8-b524-4e69-9425-b30fdf2319d0"
+        ],
+        "duplicate_tab_ids": 0
+      },
+      "instance_summary": {
+        "tabs": [],
+        "bookmarks": [],
+        "history": [],
+        "workspaces": [],
+        "tab_ids": [],
+        "duplicate_tab_ids": 0
+      },
+      "canonical_contains_a_bookmark": true,
+      "canonical_contains_b_bookmark": false,
+      "canonical_contains_a_history": true,
+      "canonical_contains_b_history": false,
+      "canonical_contains_a_workspace": true,
+      "canonical_contains_b_workspace": false,
+      "instance_contains_b_bookmark": false,
+      "instance_contains_b_history": false,
+      "leftover_scratch_dirs": [],
+      "duplicate_tab_ids": 0,
+      "divergent_hidden_instance_state": false
+    },
+    {
+      "case": "rr-ba",
+      "close_order": "ba",
+      "profile_root": "/tmp/zen-multi-rr-ba-j8zkzre0",
+      "returncodes": {
+        "b": 0,
+        "a": 0
+      },
+      "captures": {
+        "initial_a": true,
+        "initial_b": true,
+        "after_interaction_a": true,
+        "after_interaction_b": true
+      },
+      "interacted": {
+        "a": "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ba-a",
+        "b": "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ba-b"
+      },
+      "canonical_status": "ok",
+      "instance_status": "missing",
+      "canonical_summary": {
+        "tabs": [
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ba-a",
+          "about:blank"
+        ],
+        "bookmarks": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ba-a"
+        ],
+        "history": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rr-ba-a"
+        ],
+        "workspaces": [
+          "Space",
+          "Workspace-rr-ba-a"
+        ],
+        "tab_ids": [
+          "dd9f0a27-b125-4b6e-9b23-47686cc38162",
+          "55dbf230-16c6-45b7-a56f-9b68f9ea69a4"
+        ],
+        "duplicate_tab_ids": 0
+      },
+      "instance_summary": {
+        "tabs": [],
+        "bookmarks": [],
+        "history": [],
+        "workspaces": [],
+        "tab_ids": [],
+        "duplicate_tab_ids": 0
+      },
+      "canonical_contains_a_bookmark": true,
+      "canonical_contains_b_bookmark": false,
+      "canonical_contains_a_history": true,
+      "canonical_contains_b_history": false,
+      "canonical_contains_a_workspace": true,
+      "canonical_contains_b_workspace": false,
+      "instance_contains_b_bookmark": false,
+      "instance_contains_b_history": false,
+      "leftover_scratch_dirs": [],
+      "duplicate_tab_ids": 0,
+      "divergent_hidden_instance_state": false
+    },
+    {
+      "case": "regular-private",
+      "returncodes": {
+        "private": 0,
+        "regular": 0
+      },
+      "captures": {
+        "regular": true,
+        "private": true
+      },
+      "regular_url": "http://127.0.0.1:41383/visual-dashboard.html?window=rp-regular",
+      "private_url": "http://127.0.0.1:41383/visual-dashboard.html?window=rp-private",
+      "canonical_status": "ok",
+      "canonical_summary": {
+        "tabs": [
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rp-regular",
+          "about:blank"
+        ],
+        "bookmarks": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rp-regular"
+        ],
+        "history": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=rp-regular"
+        ],
+        "workspaces": [
+          "Space",
+          "Workspace-rp-regular"
+        ],
+        "tab_ids": [
+          "dd9f0a27-b125-4b6e-9b23-47686cc38162",
+          "08ab0a42-3a74-49a2-aae3-e19218fcaa0d"
+        ],
+        "duplicate_tab_ids": 0
+      },
+      "private_url_leaked_to_regular_profile": false,
+      "new_private_dirs_remaining": []
+    },
+    {
+      "case": "crash-primary",
+      "primary_url": "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a",
+      "secondary_url": "http://127.0.0.1:41383/visual-dashboard.html?window=crash-b",
+      "primary_killed": true,
+      "restart_primary_owner": true,
+      "secondary_active_when_restart_started": true,
+      "secondary_returncode": 0,
+      "restart_returncode": 0,
+      "status_after_close": "ok",
+      "status_final": "ok",
+      "after_close_summary": {
+        "tabs": [
+          "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a",
+          "about:blank"
+        ],
+        "bookmarks": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a"
+        ],
+        "history": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a"
+        ],
+        "workspaces": [
+          "Space",
+          "Workspace-crash-a"
+        ],
+        "tab_ids": [
+          "dd9f0a27-b125-4b6e-9b23-47686cc38162",
+          "9389ec4e-824d-41b4-a0ca-918715974f55"
+        ],
+        "duplicate_tab_ids": 0
+      },
+      "final_summary": {
+        "tabs": [
+          "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a",
+          "about:blank"
+        ],
+        "bookmarks": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a"
+        ],
+        "history": [
+          "http://127.0.0.1:41383/visual-dashboard.html?seed=canonical",
+          "http://127.0.0.1:41383/visual-dashboard.html?window=crash-a"
+        ],
+        "workspaces": [
+          "Space",
+          "Workspace-crash-a"
+        ],
+        "tab_ids": [
+          "dd9f0a27-b125-4b6e-9b23-47686cc38162",
+          "9389ec4e-824d-41b4-a0ca-918715974f55"
+        ],
+        "duplicate_tab_ids": 0
+      },
+      "final_contains_primary_bookmark": true,
+      "final_contains_secondary_bookmark": false,
+      "final_contains_primary_history": true,
+      "final_contains_secondary_history": false,
+      "duplicate_tab_ids": 0
+    }
+  ],
+  "seed_visible_in_canonical": true,
+  "json_valid": true,
+  "duplicate_ids": 0,
+  "private_leaks": false,
+  "missing_fixture_hits": [],
+  "hidden_divergent_instances": [],
+  "protected_read_only_fallback_passed": true,
+  "passed": true
+}

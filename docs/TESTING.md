@@ -244,6 +244,14 @@ The same exact candidate binary then passed a focused interaction matrix with re
 
 No touch-digitizer hardware or supported touch injection API was available on the X11 test VM. Pointer/mouse interaction was real, but touch-specific gestures are not evidenced and must not be claimed.
 
+## Local validation round (`OWNER-LOCAL-VALIDATION-1228-0334`)
+
+Executed locally on 2026-12-28 per the owner's instruction not to depend on hosted CI. Exact commands, exit codes and raw logs are machine-local under `target/local-validation-1228/`; committed evidence is referenced here. Summary doc: [LOCAL-VALIDATION-1228.md](LOCAL-VALIDATION-1228.md).
+
+- Glance interaction: `python3 scripts/test-glance-interaction.py` re-enters a user+network namespace, drives the exact release binary with real xdotool X11 input and verifies with window captures. 4/4 checks passed: shift+click opens the preview, typing reached the in-preview page input, wheel scroll moved the striped content, and a link click navigated the preview itself to `second.html` (`evidence/glance-interaction-1228/glance-interaction-report.json` plus ordered captures `01`..`05`). The first harness run exposed a fixture bug (the scroll-band fixture painted over the fixed input/link after scrolling because of z-index order); the fixture was fixed and the passing run is the one committed.
+- 50-tab per-process memory/CPU profile: `python3 scripts/profile-50tab-processes.py` (`evidence/process-profile-1228/process-profile-50tab.json`); interpretation in [BENCHMARKS.md](BENCHMARKS.md).
+- Regression suites re-run on the exact new binary: context isolation, same-profile multiwindow matrix and the 12-case lifecycle matrix — results recorded in [LOCAL-VALIDATION-1228.md](LOCAL-VALIDATION-1228.md).
+
 ## Known evidence gaps
 
 Accessibility-tree validation, screen-reader behavior, complete reduced-motion audit, touch gestures, DRM, extensions, DevTools, true browser-audio-session mute, binary download attribution, macOS, Windows and Wayland are not evidenced because they are unsupported or externally blocked; see [PARITY.md](PARITY.md) and [SECURITY.md](SECURITY.md).

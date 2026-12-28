@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "passed": true,
+  "method": "user+network namespace loopback only; exact release binary; xdotool X11 input; window captures",
+  "window": [
+    1200,
+    820
+  ],
+  "glance_content_origin": [
+    120.0,
+    136.8
+  ],
+  "checks": [
+    {
+      "name": "glance opens on shift+click",
+      "passed": true,
+      "detail": {
+        "diff_fraction": 0.6872
+      }
+    },
+    {
+      "name": "keyboard typing reaches glance input",
+      "passed": true,
+      "detail": {
+        "before": {
+          "dark_pixels": 0,
+          "mean_rgb": [
+            255.0,
+            255.0,
+            255.0
+          ]
+        },
+        "after": {
+          "dark_pixels": 85,
+          "mean_rgb": [
+            249.5,
+            249.5,
+            249.5
+          ]
+        }
+      }
+    },
+    {
+      "name": "wheel scroll moves glance content",
+      "passed": true,
+      "detail": {
+        "diff_fraction": 0.3733
+      }
+    },
+    {
+      "name": "link click navigates inside glance",
+      "passed": true,
+      "detail": {
+        "diff_fraction": 1.0,
+        "before": {
+          "dark_pixels": 0,
+          "mean_rgb": [
+            153.0,
+            213.0,
+            207.5
+          ]
+        },
+        "after": {
+          "dark_pixels": 240000,
+          "mean_rgb": [
+            28.0,
+            27.0,
+            34.0
+          ]
+        }
+      }
+    }
+  ]
+}

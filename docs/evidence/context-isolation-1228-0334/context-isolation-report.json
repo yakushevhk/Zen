@@ -1,0 +1,181 @@
+{
+  "binary": "/home/ubuntu/repos/Zen/target/release/zen",
+  "binary_sha256": "9f3485fc0e7369f2f8fceb9e83e4591afb1225e9730e27520cda1746feea00ad",
+  "display": ":182",
+  "fixture_base": "http://127.0.0.1:54983",
+  "profile_root_transient": "/tmp/zen-context-profiles-gyao_zry",
+  "checks": {
+    "alpha_write_sentinel": true,
+    "default_write_sentinel": true,
+    "alpha_restart_persistence": true,
+    "default_restart_persistence": true,
+    "no_cross_context_localstorage": true,
+    "no_cross_context_cookie_auth": true,
+    "cache_not_shared_between_process_profiles": true,
+    "simultaneous_independent_processes": true,
+    "owner_locks": true,
+    "delete_context_scoped_reset": true,
+    "delete_context_preserves_default": true,
+    "ui_menu_capture": true,
+    "ui_keyboard_entrypoint": true,
+    "context_new_window_stays_in_context_readonly": true,
+    "private_isolated_action_blocked": true,
+    "private_write_worked_in_memory": true,
+    "private_restart_nonpersistence": true,
+    "private_dirs_removed": true,
+    "graceful_returncodes": true,
+    "captures_present": true,
+    "indexeddb_boundary_reported": true
+  },
+  "write_urls": {
+    "alpha": "http://127.0.0.1:54983/context-write.html?context=alpha",
+    "default": "http://127.0.0.1:54983/context-write.html?context=default"
+  },
+  "read_urls": {
+    "alpha": "http://127.0.0.1:54983/context-read.html?context=alpha",
+    "default": "http://127.0.0.1:54983/context-read.html?context=default"
+  },
+  "captures": {
+    "alpha_write": true,
+    "alpha_warning_expanded": true,
+    "default_write": true,
+    "alpha_restart": true,
+    "default_simultaneous": true,
+    "alpha_deleted": true,
+    "default_after_delete": true,
+    "menu_open": true,
+    "ui_isolated_prototype": true,
+    "ui_isolated_secondary_readonly": true,
+    "private_write": true,
+    "private_read": true
+  },
+  "returncodes": {
+    "alpha_write": 0,
+    "default_write": 0,
+    "alpha_read": 0,
+    "default_read": 0,
+    "alpha_deleted": 0,
+    "default_post_delete": 0,
+    "ui_isolated_secondary_lock_removed": true,
+    "ui_isolated_secondary_exited": true,
+    "ui_isolated_lock_removed": true,
+    "ui_isolated_exited": true,
+    "ui_parent": 0,
+    "private_write": 0,
+    "private_read": 0
+  },
+  "beacons": {
+    "alpha_write": {
+      "cache": "cache-token-1",
+      "context": "alpha",
+      "cookie": "zen_context_server=alpha",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "alpha",
+      "mode": "write",
+      "path": "/context-beacon",
+      "time": 1798419639.5465083
+    },
+    "default_write": {
+      "cache": "cache-token-2",
+      "context": "default",
+      "cookie": "zen_context_server=default",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "default",
+      "mode": "write",
+      "path": "/context-beacon",
+      "time": 1798419640.480217
+    },
+    "alpha_restart": {
+      "cache": "cache-token-3",
+      "context": "alpha",
+      "cookie": "zen_context_server=alpha",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "alpha",
+      "mode": "read",
+      "path": "/context-beacon",
+      "time": 1798419640.884977
+    },
+    "default_simultaneous": {
+      "cache": "cache-token-4",
+      "context": "default",
+      "cookie": "zen_context_server=default",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "default",
+      "mode": "read",
+      "path": "/context-beacon",
+      "time": 1798419641.3313982
+    },
+    "alpha_deleted": {
+      "cache": "cache-token-5",
+      "context": "alpha",
+      "cookie": "",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "null",
+      "mode": "read",
+      "path": "/context-beacon",
+      "time": 1798419641.9218094
+    },
+    "default_post_delete": {
+      "cache": "cache-token-6",
+      "context": "default",
+      "cookie": "zen_context_server=default",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "default",
+      "mode": "read",
+      "path": "/context-beacon",
+      "time": 1798419642.4406753
+    },
+    "private_write": {
+      "cache": "cache-token-7",
+      "context": "private",
+      "cookie": "zen_context_server=private",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "private",
+      "mode": "write",
+      "path": "/context-beacon",
+      "time": 1798419644.947954
+    },
+    "private_read": {
+      "cache": "cache-token-8",
+      "context": "private",
+      "cookie": "",
+      "event": "beacon",
+      "idb": "unsupported",
+      "local": "null",
+      "mode": "read",
+      "path": "/context-beacon",
+      "time": 1798419646.537503
+    }
+  },
+  "ui_window_pids": {
+    "ui_parent_expected": 856062,
+    "ui_parent_actual": 856062,
+    "isolated_expected": 856198,
+    "isolated_actual": 856198,
+    "secondary_expected": 856324,
+    "secondary_actual": 856324
+  },
+  "owner_locks_seen": {
+    "alpha_write": true,
+    "default_write": true
+  },
+  "alpha_active_during_default_launch": true,
+  "simultaneous_read_processes_active": true,
+  "cache_hits_after_simultaneous": 4,
+  "new_private_dirs_remaining": [],
+  "write_snapshots": [
+    "context-after-alpha-write-context-alpha-cookie_jar.json",
+    "context-after-alpha-write-context-alpha-localstorage.json",
+    "context-after-alpha-write-context-alpha-auth_cache.json",
+    "context-after-alpha-write-context-alpha-hsts_list.json"
+  ],
+  "indexeddb_unsupported_observed": true,
+  "passed": true
+}

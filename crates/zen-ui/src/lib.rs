@@ -154,6 +154,10 @@ fn glance_overlay_size(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
     (width, height)
 }
 
+fn keyboard_input_target(glance: Option<TabId>, active: Option<TabId>) -> Option<TabId> {
+    glance.or(active)
+}
+
 fn find_bar_width(viewport_w: f32) -> f32 {
     (viewport_w - 48.0).clamp(180.0, 420.0)
 }
@@ -4715,7 +4719,7 @@ impl BrowserView {
 
     fn forward_key(&mut self, key: &gpui::Keystroke, down: bool) {
         self.track_modifier_key(key, down);
-        let Some(active) = self.state.active_tab else {
+        let Some(target) = keyboard_input_target(self._glance, self.state.active_tab) else {
             return;
         };
         let key_text = key.key_char.as_deref().unwrap_or(&key.key);
@@ -4770,7 +4774,7 @@ impl BrowserView {
             false,
         );
         if let Some(engine) = &self.engine {
-            engine.input(active, servo::InputEvent::Keyboard(event));
+            engine.input(target, servo::InputEvent::Keyboard(event));
             self.wake_engine();
         }
     }
@@ -11205,6 +11209,7 @@ impl BrowserView {
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     if let Some(id) = glance {
+                                        window.focus(&this.web_focus.clone(), cx);
                                         let point =
                                             servo::WebViewPoint::Page(euclid::Point2D::new(
                                                 f32::from(event.position.x) - origin_x,
@@ -11248,7 +11253,117 @@ impl BrowserView {
                                         );
                                     }
                                 }),
-                            ),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    if let Some(id) = glance {
+                                        let point =
+                                            servo::WebViewPoint::Page(euclid::Point2D::new(
+                                                f32::from(event.position.x) - origin_x,
+                                                f32::from(event.position.y) - origin_y - 44.0,
+                                            ));
+                                        this.queue_mouse_input_and_flush(
+                                            id,
+                                            servo::InputEvent::MouseButton(
+                                                servo::MouseButtonEvent::new(
+                                                    servo::MouseButtonAction::Down,
+                                                    servo::MouseButton::Secondary,
+                                                    point,
+                                                ),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                    if let Some(id) = glance {
+                                        let point =
+                                            servo::WebViewPoint::Page(euclid::Point2D::new(
+                                                f32::from(event.position.x) - origin_x,
+                                                f32::from(event.position.y) - origin_y - 44.0,
+                                            ));
+                                        this.queue_mouse_input_and_flush(
+                                            id,
+                                            servo::InputEvent::MouseButton(
+                                                servo::MouseButtonEvent::new(
+                                                    servo::MouseButtonAction::Up,
+                                                    servo::MouseButton::Secondary,
+                                                    point,
+                                                ),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                move |this, event: &MouseMoveEvent, window, cx| {
+                                    if let Some(id) = glance {
+                                        let point =
+                                            servo::WebViewPoint::Page(euclid::Point2D::new(
+                                                f32::from(event.position.x) - origin_x,
+                                                f32::from(event.position.y) - origin_y - 44.0,
+                                            ));
+                                        this.queue_mouse_input_and_flush(
+                                            id,
+                                            servo::InputEvent::MouseMove(
+                                                servo::MouseMoveEvent::new(point),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, _| {
+                                let Some(id) = glance else {
+                                    return;
+                                };
+                                let point = servo::WebViewPoint::Page(euclid::Point2D::new(
+                                    f32::from(event.position.x) - origin_x,
+                                    f32::from(event.position.y) - origin_y - 44.0,
+                                ));
+                                let (x, y) = match event.delta {
+                                    ScrollDelta::Pixels(delta) => {
+                                        (f32::from(delta.x) as f64, f32::from(delta.y) as f64)
+                                    }
+                                    ScrollDelta::Lines(delta) => {
+                                        (delta.x as f64 * 48.0, delta.y as f64 * 48.0)
+                                    }
+                                };
+                                let mut modifiers = servo::Modifiers::empty();
+                                if event.modifiers.shift {
+                                    modifiers |= servo::Modifiers::SHIFT;
+                                }
+                                if event.modifiers.control {
+                                    modifiers |= servo::Modifiers::CONTROL;
+                                }
+                                if event.modifiers.alt {
+                                    modifiers |= servo::Modifiers::ALT;
+                                }
+                                if let Some(engine) = &this.engine {
+                                    engine.input(
+                                        id,
+                                        servo::InputEvent::Wheel(servo::WheelEvent::new(
+                                            servo::WheelDelta {
+                                                x,
+                                                y,
+                                                z: 0.0,
+                                                mode: servo::WheelMode::DeltaPixel,
+                                            },
+                                            point,
+                                            modifiers,
+                                        )),
+                                    );
+                                    this.wake_engine();
+                                }
+                            })),
                     ),
             )
     }
@@ -12817,10 +12932,10 @@ mod tests {
         base64_decode, choose_hibernation_candidates, clamped_menu_x, connection_security,
         download_content_type_is_browser_renderable, download_content_type_is_saveable_text,
         download_file_name, drain_coalesced_mouse_inputs, find_bar_width, find_response_applies,
-        glance_overlay_size, history_is_private, inherited_private, palette_layout,
-        parse_download_chunk_response, push_bounded_mouse_input, record_navigation_history,
-        scroll_offset_for_url, shifted_split_ratios, suspension_check_is_stale,
-        unload_request_outcome, write_unique_download_atomic,
+        glance_overlay_size, history_is_private, inherited_private, keyboard_input_target,
+        palette_layout, parse_download_chunk_response, push_bounded_mouse_input,
+        record_navigation_history, scroll_offset_for_url, shifted_split_ratios,
+        suspension_check_is_stale, unload_request_outcome, write_unique_download_atomic,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -12990,6 +13105,19 @@ mod tests {
         let clamped = shifted_split_ratios(&[0.25, 0.25], 0, 1, 1.0, 0.1);
         assert!((clamped[0] - 0.4).abs() < 0.0001);
         assert!((clamped[1] - 0.1).abs() < 0.0001);
+    }
+
+    #[test]
+    fn keyboard_input_prefers_open_glance_over_opener_tab() {
+        let opener = zen_state::TabId::new();
+        let glance = zen_state::TabId::new();
+        assert_eq!(
+            keyboard_input_target(Some(glance), Some(opener)),
+            Some(glance)
+        );
+        assert_eq!(keyboard_input_target(None, Some(opener)), Some(opener));
+        assert_eq!(keyboard_input_target(Some(glance), None), Some(glance));
+        assert_eq!(keyboard_input_target(None, None), None);
     }
 
     #[test]

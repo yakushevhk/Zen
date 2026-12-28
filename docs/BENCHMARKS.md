@@ -48,6 +48,18 @@ Memory is MiB process-tree RSS/PSS; CPU is percent of one logical core. Processe
 Interpretation is deliberately narrow: the candidate uses one content process per live controlled tab in default mode (2/11/51 processes at 1/10/50 tabs), while upstream Firefox/Zen pools/unloads processes (13/22/22). The candidate's 50-tab peak RSS was higher in this exact run set while upstream retained much higher idle CPU after the bounded settle; these are different memory/scheduler tradeoffs, not a winner. The candidate's default 50-tab scale is realistic but memory-heavy on this 32 GiB VM; opt-in hibernation remains a separate state-lossy feature documented below. Upstream direct command-line launching and process pooling are not implementation-normalized with the candidate.
 
 
+## Per-process 50-tab profile: `OWNER-LOCAL-VALIDATION-1228-0334`
+
+Measured on 2026-12-28 on the same VM inside a user+network namespace with only loopback, exact release binary sha256 `9f3485fc0e7369f2f8fceb9e83e4591afb1225e9730e27520cda1746feea00ad`, 50 owned `browser-test.html` fixture tabs, sampled with psutil `memory_full_info` after a 25 s settle. Raw JSON: `evidence/process-profile-1228/process-profile-50tab.json` (committed copy). One profiling pass, not a repeated median — the repeated medians above remain the comparative evidence.
+
+| Role | Processes | RSS MiB total | PSS MiB total | Threads | Max per-process RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| main | 1 | 1504.9 | 1438.7 | 1207 | 1504.9 |
+| content | 50 | 6661.8 | 1876.6 | 1900 | 133.9 |
+| **total** | 51 | 8166.7 | 3315.3 | 3107 | — |
+
+Per-content-process RSS is uniform (mean/median/max 133.2/133.2/133.9 MiB, 38 threads each): memory scales linearly with live tab count, and no single content process dominates. The main process concentrates shared UI/engine memory (1.5 GiB RSS) and threads (1207); this is the Servo/GPUI process architecture, consistent with the baseline measurements above, not a leak regression — the 12/12 lifecycle matrix still passes with zero orphaned processes. An upstream profile pass was attempted in the same harness but upstream did not launch its full tab set inside the namespace in this quick single-shot configuration (single process, 204.5 MiB — invalid sample, discarded); the repeated upstream comparison above remains the valid same-machine upstream evidence. No memory winner is claimed.
+
 ## Owner-audit repeated measurement: `OWNER-FULL-AUDIT-ZEN-1227-1751`
 
 Measured after the owner-audit corrections on the same VM and loopback fixture server with three independent runs per row. Candidate release binary sha256 `ba490950f4abe010cfdcee9df981732c65b4964a704ab5b9ee76146a01f71a6e`; baseline remains the preserved initial-main release binary `2462c92fdd1cb721921dd508471fe9b27a42aa69`. Raw aggregate data with per-run arrays: `evidence/visual-reset-1227/benchmark-baseline-3run.json` and `benchmark-candidate-3run.json`.
