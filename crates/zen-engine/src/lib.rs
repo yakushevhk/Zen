@@ -226,6 +226,12 @@ impl RenderPerfStats {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlancePendingMode {
+    Explicit,
+    PinnedLink,
+}
+
 #[derive(Default)]
 pub struct SharedEngineState {
     events: RefCell<VecDeque<EngineEvent>>,
@@ -239,7 +245,7 @@ pub struct SharedEngineState {
     permission_requests: RefCell<VecDeque<(TabId, String, String, PermissionRequest)>>,
     dark_theme: std::cell::Cell<bool>,
     unload_requests: RefCell<VecDeque<(TabId, AllowOrDenyRequest)>>,
-    glance_pending: RefCell<Option<(TabId, Instant)>>,
+    glance_pending: RefCell<Option<(TabId, Instant, GlancePendingMode)>>,
     render_perf: RefCell<RenderPerfStats>,
     allow_remote_unsandboxed: std::cell::Cell<bool>,
 }
@@ -417,27 +423,45 @@ impl SharedEngineState {
     }
 
     pub fn set_glance_pending(&self, tab: TabId) {
-        *self.glance_pending.borrow_mut() = Some((tab, Instant::now()));
+        *self.glance_pending.borrow_mut() =
+            Some((tab, Instant::now(), GlancePendingMode::Explicit));
+    }
+
+    pub fn set_auto_glance_pending(&self, tab: TabId) {
+        *self.glance_pending.borrow_mut() =
+            Some((tab, Instant::now(), GlancePendingMode::PinnedLink));
     }
 
     pub fn clear_glance_pending(&self, tab: TabId) {
         if self
             .glance_pending
             .borrow()
-            .is_some_and(|(pending, _)| pending == tab)
+            .is_some_and(|(pending, _, _)| pending == tab)
         {
             *self.glance_pending.borrow_mut() = None;
         }
     }
 
-    fn consume_glance_pending(&self, tab: TabId) -> bool {
-        let consume = self.glance_pending.borrow().is_some_and(|(pending, when)| {
-            pending == tab && when.elapsed() < Duration::from_millis(1200)
-        });
-        if consume {
-            *self.glance_pending.borrow_mut() = None;
+    fn consume_glance_pending(&self, tab: TabId, target: &Url, current: Option<&Url>) -> bool {
+        let pending = *self.glance_pending.borrow();
+        let Some((pending_tab, when, mode)) = pending else {
+            return false;
+        };
+        if pending_tab != tab {
+            return false;
         }
-        consume
+        *self.glance_pending.borrow_mut() = None;
+        if when.elapsed() >= Duration::from_millis(1200) {
+            return false;
+        }
+        match mode {
+            GlancePendingMode::Explicit => true,
+            GlancePendingMode::PinnedLink => {
+                let target_origin = origin_string(target);
+                let current_origin = current.and_then(origin_string);
+                target_origin.is_some() && target_origin != current_origin
+            }
+        }
     }
 
     pub fn take_permission_request(&self) -> Option<(TabId, String, String, PermissionRequest)> {
@@ -1217,7 +1241,10 @@ impl WebViewDelegate for ZenWebViewDelegate {
                 url: url.to_string(),
             });
             navigation_request.deny();
-        } else if self.shared.consume_glance_pending(self.tab) {
+        } else if self
+            .shared
+            .consume_glance_pending(self.tab, &url, _webview.url().as_ref())
+        {
             self.shared.push(EngineEvent::GlanceRequested {
                 tab: self.tab,
                 url: url.to_string(),
@@ -1367,6 +1394,22 @@ impl WebViewDelegate for ZenWebViewDelegate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_link_auto_glance_only_opens_for_cross_origin_targets() {
+        let shared = SharedEngineState::default();
+        let tab = TabId::new();
+        let current = Url::parse("http://127.0.0.1:8123/host.html").unwrap();
+        let same_origin = Url::parse("http://127.0.0.1:8123/second.html").unwrap();
+        let cross_origin = Url::parse("http://localhost:8123/second.html").unwrap();
+        shared.set_auto_glance_pending(tab);
+        assert!(!shared.consume_glance_pending(tab, &same_origin, Some(&current)));
+        shared.set_auto_glance_pending(tab);
+        assert!(shared.consume_glance_pending(tab, &cross_origin, Some(&current)));
+        shared.set_glance_pending(tab);
+        assert!(shared.consume_glance_pending(tab, &same_origin, Some(&current)));
+        assert!(!shared.consume_glance_pending(tab, &same_origin, Some(&current)));
+    }
 
     #[test]
     fn config_default_is_fail_closed_unsandboxed() {

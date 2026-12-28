@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ely_core::buttons::{ButtonVariant, IconButton};
 use ely_core::forms::{Checkbox, Choice, Input, InputEvent, Select, TextInput};
@@ -55,6 +55,7 @@ actions!(
         ToggleCompact,
         ToggleTheme,
         ToggleBookmark,
+        MuteTabMedia,
         ShowHistory,
         ShowDownloads,
         FindInPage,
@@ -118,21 +119,132 @@ pub const SIDEBAR_MAX_WIDTH: f32 = design::RAIL_WIDTH_MAX;
 pub const CONTENT_MARGIN: f32 = design::CONTENT_SEPARATION;
 const WARNING_STRIP_HEIGHT: f32 = 30.0;
 const TOOLBAR_HEIGHT: f32 = design::EXPANDED_TOOLBAR_HEIGHT;
+const WORKSPACE_CREATE_COLORS: [&str; 5] = ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
+const WORKSPACE_CREATE_ICONS: [&str; 6] = ["folder", "layers", "rocket", "book", "code", "home"];
+
+fn file_signature(path: &std::path::Path) -> Option<(u128, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((modified, metadata.len()))
+}
+
+fn readonly_state_fingerprint(state: &BrowserState) -> String {
+    let tabs: Vec<_> = state
+        .tabs
+        .iter()
+        .map(|tab| {
+            (
+                tab.id,
+                tab.url.clone(),
+                tab.workspace,
+                tab.pinned,
+                tab.essential,
+                tab.group.clone(),
+                tab.custom_label.clone(),
+            )
+        })
+        .collect();
+    let workspaces: Vec<_> = state
+        .workspaces
+        .iter()
+        .map(|workspace| {
+            (
+                workspace.id,
+                workspace.name.clone(),
+                workspace.color.clone(),
+                workspace.icon.clone(),
+            )
+        })
+        .collect();
+    let bookmarks: Vec<_> = state
+        .bookmarks
+        .iter()
+        .map(|bookmark| {
+            (
+                bookmark.id.clone(),
+                bookmark.url.clone(),
+                bookmark.title.clone(),
+                bookmark.folder.clone(),
+            )
+        })
+        .collect();
+    let history: Vec<_> = state
+        .history
+        .iter()
+        .map(|entry| (entry.url.clone(), entry.private))
+        .collect();
+    let settings = serde_json::to_string(&state.settings).unwrap_or_default();
+    serde_json::to_string(&(
+        state.active_tab,
+        state.active_workspace,
+        tabs,
+        workspaces,
+        bookmarks,
+        history,
+        settings,
+    ))
+    .unwrap_or_default()
+}
+
+fn reduced_motion_from_signals(
+    env_value: Option<&str>,
+    gsettings_animations: Option<&str>,
+) -> bool {
+    env_value == Some("1") || gsettings_animations.is_some_and(|value| value.trim() == "false")
+}
 
 pub fn detect_reduced_motion() -> bool {
-    if std::env::var("ZEN_REDUCED_MOTION").is_ok_and(|value| value == "1") {
-        return true;
-    }
+    let env_value = std::env::var("ZEN_REDUCED_MOTION").ok();
     // GNOME/GTK expose reduced motion as disabled interface animations.
-    if let Ok(output) = std::process::Command::new("gsettings")
+    let gsettings = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "enable-animations"])
         .output()
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return stdout.trim() == "false";
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+    reduced_motion_from_signals(env_value.as_deref(), gsettings.as_deref())
+}
+
+fn address_matches_entries(
+    query: &str,
+    tabs: &[Tab],
+    bookmarks: &[zen_state::Bookmark],
+    history: &[zen_state::HistoryEntry],
+) -> Vec<(String, String)> {
+    let query = query.trim().to_lowercase();
+    if query.len() < 2 {
+        return Vec::new();
     }
-    false
+    let mut matches: Vec<(String, String)> = Vec::new();
+    for tab in tabs {
+        let title = tab.display_title().to_string();
+        if title.to_lowercase().contains(&query) || tab.url.to_lowercase().contains(&query) {
+            matches.push((title, tab.url.clone()));
+        }
+    }
+    for bookmark in bookmarks.iter().rev() {
+        if bookmark.title.to_lowercase().contains(&query)
+            || bookmark.url.to_lowercase().contains(&query)
+        {
+            matches.push((bookmark.title.clone(), bookmark.url.clone()));
+        }
+    }
+    for entry in history.iter().rev() {
+        if entry.title.to_lowercase().contains(&query) || entry.url.to_lowercase().contains(&query)
+        {
+            matches.push((entry.title.clone(), entry.url.clone()));
+        }
+    }
+    matches.sort_by_key(|(_, url)| !url.starts_with("https://"));
+    let mut seen = HashSet::new();
+    matches.retain(|(_, url)| seen.insert(url.clone()));
+    matches.truncate(7);
+    matches
 }
 
 fn palette_layout(viewport_h: f32) -> (f32, f32) {
@@ -1018,6 +1130,7 @@ pub struct BrowserView {
     library_open_last: bool,
     settings_open_last: bool,
     bookmark_editing: Option<String>,
+    bookmark_focus_pending: bool,
     history_delete_confirmation: Option<HistoryDeleteRequest>,
     show_history: bool,
     show_downloads: bool,
@@ -1048,6 +1161,7 @@ pub struct BrowserView {
     clear_confirmation: Option<ClearDataRequest>,
     import_confirmation: Option<ImportConfirmation>,
     download_confirmation: Option<DownloadRequest>,
+    saveable_text_download: Option<DownloadRequest>,
     download_probes: HashMap<TabId, DownloadProbeEntry>,
     active_download: Option<ActiveDownload>,
     address_query: String,
@@ -1091,6 +1205,11 @@ pub struct BrowserView {
     sleep_confirmation_scroll: Option<(f64, f64)>,
     state_dirty: bool,
     state_save_scheduled: bool,
+    readonly_snapshot_signature: Option<(u128, u64)>,
+    readonly_snapshot_checked: Option<Instant>,
+    readonly_local_mutations: bool,
+    readonly_baseline_fingerprint: Option<String>,
+    readonly_poll_scheduled: bool,
     save_failure_count: u32,
     web_notifications: std::collections::VecDeque<(String, String)>,
     web_fullscreen: bool,
@@ -1127,12 +1246,14 @@ fn resize_handle(
 }
 
 impl BrowserView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         profile: Profile,
         mut state: BrowserState,
         private: bool,
         preload_tabs: bool,
         crashed: bool,
+        startup_notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1384,8 +1505,12 @@ impl BrowserView {
                 if *event == InputEvent::Changed {
                     cx.notify();
                 } else if *event == InputEvent::Submit {
-                    let name = input.read(cx).text().to_string();
-                    this.confirm_workspace_rename(&name, cx);
+                    if this.workspace_create_open {
+                        this.submit_workspace_create(cx);
+                    } else if this.workspace_editing.is_some() {
+                        let name = input.read(cx).text().to_string();
+                        this.confirm_workspace_rename(&name, cx);
+                    }
                 }
             },
         ));
@@ -1430,6 +1555,16 @@ impl BrowserView {
                 recency
             });
         let engine_present = engine.is_some();
+        let initial_snapshot_signature = if profile.state_read_only {
+            file_signature(&profile.session_path())
+        } else {
+            None
+        };
+        let initial_readonly_baseline = if profile.state_read_only {
+            Some(readonly_state_fingerprint(&state))
+        } else {
+            None
+        };
         let mut view = Self {
             profile,
             state,
@@ -1477,6 +1612,7 @@ impl BrowserView {
             library_open_last: false,
             settings_open_last: false,
             bookmark_editing: None,
+            bookmark_focus_pending: false,
             history_delete_confirmation: None,
             show_history: false,
             show_downloads: false,
@@ -1491,7 +1627,7 @@ impl BrowserView {
             reader_document: None,
             reader_result: Rc::new(RefCell::new(None)),
             reader_generation: 0,
-            status: String::new(),
+            status: startup_notice.unwrap_or_default(),
             status_clear_scheduled_for: None,
             content_size: (1024, 768),
             viewport_width: 1200.0,
@@ -1507,6 +1643,7 @@ impl BrowserView {
             clear_confirmation: None,
             import_confirmation: None,
             download_confirmation: None,
+            saveable_text_download: None,
             download_probes: HashMap::new(),
             active_download: None,
             address_query: String::new(),
@@ -1540,6 +1677,11 @@ impl BrowserView {
             state_dirty: false,
             save_failure_count: 0,
             state_save_scheduled: false,
+            readonly_snapshot_signature: initial_snapshot_signature,
+            readonly_snapshot_checked: None,
+            readonly_local_mutations: false,
+            readonly_baseline_fingerprint: initial_readonly_baseline,
+            readonly_poll_scheduled: false,
             web_notifications: std::collections::VecDeque::new(),
             web_fullscreen: false,
             compact_hover: false,
@@ -1607,6 +1749,9 @@ impl BrowserView {
     }
 
     fn mark_state_dirty(&mut self) {
+        if self.profile.state_read_only {
+            self.readonly_local_mutations = true;
+        }
         let was_dirty = self.state_dirty;
         self.state_dirty = true;
         if !was_dirty {
@@ -1658,6 +1803,144 @@ impl BrowserView {
                     format!("Session could not be saved ({error:#}); retrying automatically");
             }
         }
+    }
+
+    fn ensure_readonly_snapshot_poll(&mut self, cx: &mut Context<Self>) {
+        if !self.profile.state_read_only || self.private || self.readonly_poll_scheduled {
+            return;
+        }
+        self.readonly_poll_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update(cx, |view, cx| view.pump_engine(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_readonly_snapshot(&mut self, cx: &mut Context<Self>, force: bool) -> bool {
+        if !self.profile.state_read_only || self.private {
+            return false;
+        }
+        let now = Instant::now();
+        if !force
+            && self
+                .readonly_snapshot_checked
+                .is_some_and(|checked| now.duration_since(checked) < Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.readonly_snapshot_checked = Some(now);
+        let signature = file_signature(&self.profile.session_path());
+        let baseline_matches = self
+            .readonly_baseline_fingerprint
+            .as_deref()
+            .is_none_or(|baseline| baseline == readonly_state_fingerprint(&self.state));
+        if !force
+            && (signature.is_none()
+                || signature == self.readonly_snapshot_signature
+                || !baseline_matches)
+        {
+            return false;
+        }
+        let Ok(Some(mut snapshot)) = self.profile.load_session() else {
+            return false;
+        };
+        snapshot.normalize();
+        if snapshot.tabs.is_empty() {
+            return false;
+        }
+        self.readonly_snapshot_signature = signature;
+        self.readonly_local_mutations = false;
+        let previous_urls: HashMap<TabId, String> = self
+            .state
+            .tabs
+            .iter()
+            .map(|tab| (tab.id, tab.url.clone()))
+            .collect();
+        let previous_ids: HashSet<TabId> = previous_urls.keys().copied().collect();
+        let next_ids: HashSet<TabId> = snapshot.tabs.iter().map(|tab| tab.id).collect();
+        let initially_live: HashSet<TabId> = snapshot
+            .active_tab
+            .into_iter()
+            .flat_map(|active| {
+                let split = snapshot
+                    .split_for_tab(active)
+                    .map(|group| group.tabs.clone())
+                    .unwrap_or_default();
+                std::iter::once(active).chain(split)
+            })
+            .collect();
+        for tab in &mut snapshot.tabs {
+            if !initially_live.contains(&tab.id) && tab.lifecycle != TabLifecycle::Crashed {
+                tab.lifecycle = TabLifecycle::Suspended;
+            }
+        }
+        for (id, old_url) in previous_urls {
+            let new_url = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.url.as_str());
+            let keep_live = initially_live.contains(&id);
+            if new_url != Some(old_url.as_str()) || !keep_live {
+                if let Some(engine) = &mut self.engine {
+                    engine.close_tab(id);
+                }
+                self.frame_cache.remove(&id);
+                self.favicon_cache.remove(&id);
+                self.navigation_history.remove(&id);
+                self.pending_history_traversal.remove(&id);
+                self.pending_navigation_rollback.remove(&id);
+                self.embedder_controls.remove(&id);
+                if self.presented_control.is_some_and(|(_, owner)| owner == id) {
+                    self.presented_control = None;
+                }
+            }
+        }
+        for id in next_ids {
+            if initially_live.contains(&id)
+                && (!previous_ids.contains(&id)
+                    || self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|engine| engine.tab(id).is_none()))
+                && let Some(url) = snapshot
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| tab.url.clone())
+            {
+                self.create_engine_tab(id, &url);
+            }
+        }
+        self.state = snapshot;
+        self.readonly_baseline_fingerprint = Some(readonly_state_fingerprint(&self.state));
+        if let Some(engine) = &self.engine {
+            for tab in &self.state.tabs {
+                engine.set_focused(tab.id, self.state.active_tab == Some(tab.id));
+            }
+        }
+        let active_text = self
+            .state
+            .active_tab
+            .and_then(|id| self.state.tab(id))
+            .map(|tab| {
+                if tab.url == "about:blank" {
+                    String::new()
+                } else {
+                    tab.url.clone()
+                }
+            })
+            .unwrap_or_default();
+        self.address
+            .update(cx, |input, cx| input.set_text(active_text, cx));
+        self.status = "Synchronized read-only snapshot from primary window".into();
+        cx.notify();
+        true
     }
 
     fn queue_mouse_input(&mut self, tab: TabId, event: servo::InputEvent) {
@@ -1937,6 +2220,9 @@ impl BrowserView {
         if self.process_active_download() {
             changed = true;
         }
+        if self.refresh_readonly_snapshot(cx, false) {
+            changed = true;
+        }
         self.process_suspension_checks();
         self.enforce_hibernation_policy();
         if !self.animating_tabs.is_empty() || !self.suspension_checks.is_empty() {
@@ -1992,6 +2278,14 @@ impl BrowserView {
                 let private = history_is_private(&self.state, tab, self.private);
                 if let Some(item) = self.state.tab_mut(tab) {
                     item.url = url.clone();
+                }
+                self.deny_stale_permission_for_tab(tab, Some(&url));
+                if self
+                    .saveable_text_download
+                    .as_ref()
+                    .is_some_and(|request| request.tab == tab)
+                {
+                    self.saveable_text_download = None;
                 }
                 if self.state.active_tab == Some(tab) {
                     let editor_text = if url == "about:blank" {
@@ -2833,6 +3127,22 @@ impl BrowserView {
         self.tab_recency.retain(|tab| *tab != id);
         self.suspension_checks.remove(&id);
         self.download_probes.remove(&id);
+        if self
+            .saveable_text_download
+            .as_ref()
+            .is_some_and(|request| request.tab == id)
+        {
+            self.saveable_text_download = None;
+        }
+        if self
+            .permission_request
+            .as_ref()
+            .is_some_and(|(owner, _, _, _)| *owner == id)
+            && let Some((_, feature, origin, request)) = self.permission_request.take()
+        {
+            request.deny();
+            self.status = format!("Permission denied for {origin}: {feature} (tab closed)");
+        }
         self.suspension_blocked.remove(&id);
         self.state.scroll_offsets.remove(&id);
         self.suspending_tabs.remove(&id);
@@ -2930,6 +3240,15 @@ impl BrowserView {
         let selection_changed = self.state.select_tab(id);
         if selection_changed {
             self.mark_state_dirty();
+        }
+        if self
+            .permission_request
+            .as_ref()
+            .is_some_and(|(owner, _, _, _)| *owner != id)
+            && let Some((_, feature, origin, request)) = self.permission_request.take()
+        {
+            request.deny();
+            self.status = format!("Permission denied for {origin}: {feature} (switched tab)");
         }
         let url = self
             .state
@@ -3141,14 +3460,15 @@ impl BrowserView {
             {
                 continue;
             }
-            self.download_confirmation = Some(DownloadRequest {
+            // Plain text is rendered inline by Servo. Never interrupt reading with a
+            // download modal; keep an explicit save offer in the browser menu instead.
+            self.saveable_text_download = Some(DownloadRequest {
                 tab,
                 url: url.clone(),
                 content_type,
                 file_name: download_file_name(&url),
                 generation,
             });
-            self.status = "Text document can be saved explicitly; Servo exposes no download-attribute attribution".into();
         }
         true
     }
@@ -3451,29 +3771,12 @@ impl BrowserView {
     }
 
     fn address_matches(&self, query: &str) -> Vec<(String, String)> {
-        let query = query.trim().to_lowercase();
-        let mut matches: Vec<(String, String)> = Vec::new();
-        for bookmark in self.state.bookmarks.iter().rev() {
-            if query.len() < 2
-                || bookmark.title.to_lowercase().contains(&query)
-                || bookmark.url.to_lowercase().contains(&query)
-            {
-                matches.push((bookmark.title.clone(), bookmark.url.clone()));
-            }
-        }
-        for entry in self.state.history.iter().rev() {
-            if query.len() < 2
-                || entry.title.to_lowercase().contains(&query)
-                || entry.url.to_lowercase().contains(&query)
-            {
-                matches.push((entry.title.clone(), entry.url.clone()));
-            }
-        }
-        matches.sort_by_key(|(_, url)| !url.starts_with("https://"));
-        let mut seen = HashSet::new();
-        matches.retain(|(_, url)| seen.insert(url.clone()));
-        matches.truncate(7);
-        matches
+        address_matches_entries(
+            query,
+            &self.state.tabs,
+            &self.state.bookmarks,
+            &self.state.history,
+        )
     }
 
     /// Single shared open/close path for the command palette: opening always starts
@@ -3755,6 +4058,39 @@ impl BrowserView {
         cx.notify();
     }
 
+    fn submit_workspace_create(&mut self, cx: &mut Context<Self>) -> bool {
+        let color_index = self
+            .workspace_create_color_index
+            .min(WORKSPACE_CREATE_COLORS.len() - 1);
+        let icon_index = self
+            .workspace_create_icon_index
+            .min(WORKSPACE_CREATE_ICONS.len() - 1);
+        let selected_color = WORKSPACE_CREATE_COLORS[color_index];
+        let selected_icon = WORKSPACE_CREATE_ICONS[icon_index];
+        let name = self.workspace_name_input.read(cx).text().to_string();
+        let updated = if let Some(editing) = self.workspace_create_editing {
+            self.state
+                .update_workspace(editing, name, selected_color, selected_icon)
+        } else {
+            self.state
+                .create_workspace_validated(name, selected_color, selected_icon)
+                .is_some()
+        };
+        if updated {
+            self.workspace_create_open = false;
+            self.workspace_create_editing = None;
+            self.status = "Workspace saved".into();
+            self.mark_state_dirty();
+            if self.state.active_tab.is_none() {
+                self.new_tab("about:blank", false, cx);
+            }
+        } else {
+            self.status = "Workspace name, icon and color must be valid".into();
+        }
+        cx.notify();
+        updated
+    }
+
     fn confirm_workspace_delete(&mut self, cx: &mut Context<Self>) {
         if let Some(workspace) = self.workspace_delete_confirmation.take() {
             if self.state.delete_workspace_close_tabs(workspace) {
@@ -3918,6 +4254,7 @@ impl BrowserView {
             return;
         };
         self.bookmark_editing = Some(id.to_string());
+        self.bookmark_focus_pending = true;
         self.bookmark_title_input.update(cx, |input, cx| {
             input.set_text(bookmark.title, cx);
         });
@@ -3928,6 +4265,34 @@ impl BrowserView {
             input.set_text(bookmark.folder, cx);
         });
         cx.notify();
+    }
+
+    /// Zen-style Ctrl+D/bookmark action: create the bookmark once, then open a
+    /// focused name/folder/URL editor instead of silently toggling it away. The
+    /// Library row and delete controls remain the explicit removal path.
+    fn open_bookmark_editor_for_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some(item) = self.state.tab(tab).cloned() else {
+            self.status = "Tab no longer exists".into();
+            cx.notify();
+            return;
+        };
+        let existing = self
+            .state
+            .bookmarks
+            .iter()
+            .find(|bookmark| bookmark.url == item.url)
+            .map(|bookmark| bookmark.id.clone());
+        let id = existing.or_else(|| {
+            self.state
+                .add_bookmark(item.url.clone(), item.display_title(), "Bookmarks")
+        });
+        if let Some(id) = id {
+            self.mark_state_dirty();
+            self.open_bookmark_edit(&id, cx);
+        } else {
+            self.status = "This page cannot be bookmarked".into();
+            cx.notify();
+        }
     }
 
     fn confirm_bookmark_edit(&mut self, cx: &mut Context<Self>) {
@@ -4628,6 +4993,26 @@ impl BrowserView {
         (self.viewport_width - 32.0).clamp(180.0, max_width)
     }
 
+    fn dialog_max_height(&self) -> f32 {
+        (self.viewport_height - 32.0).max(120.0)
+    }
+
+    fn deny_stale_permission_for_tab(&mut self, tab: TabId, _current_url: Option<&str>) {
+        // A permission prompt belongs to the document that requested it. Any
+        // committed navigation (even same-origin) invalidates that document.
+        if self
+            .permission_request
+            .as_ref()
+            .is_some_and(|(owner, _, _, _)| *owner == tab)
+            && let Some((_, feature, origin, request)) = self.permission_request.take()
+        {
+            request.deny();
+            self.status = format!(
+                "Denied stale permission request for {origin}: {feature} after navigation or tab switch"
+            );
+        }
+    }
+
     fn compact_sidebar_hidden(&self) -> bool {
         matches!(
             self.state.settings.compact,
@@ -4636,7 +5021,7 @@ impl BrowserView {
     }
 
     fn sidebar_layout_visible(&self) -> bool {
-        !self.web_fullscreen
+        !self.web_fullscreen && !self.compact_sidebar_hidden()
     }
 
     fn sidebar_overlay_visible(&self) -> bool {
@@ -4644,7 +5029,7 @@ impl BrowserView {
     }
 
     fn compact_edge_visible(&self) -> bool {
-        false
+        self.compact_sidebar_hidden() && !self.compact_hover && !self.web_fullscreen
     }
 
     fn set_compact_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -5135,6 +5520,15 @@ impl BrowserView {
         let ungroup_id = group.id.clone();
         div()
             .id(("tab-group", string_key(&group_id)))
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "{} group, {member_count} tabs, {}",
+                group.name,
+                if collapsed { "collapsed" } else { "expanded" }
+            ))
+            .aria_expanded(!collapsed)
+            .tab_index(0)
+            .focus_visible(|el| el.bg(colors.hover))
             .group("tab-group-header")
             .flex()
             .items_center()
@@ -5166,14 +5560,11 @@ impl BrowserView {
                     }
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.state.toggle_group_collapsed(&toggle_id);
-                    this.mark_state_dirty();
-                    cx.notify();
-                }),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.toggle_group_collapsed(&toggle_id);
+                this.mark_state_dirty();
+                cx.notify();
+            }))
             .child(
                 Icon::new(if collapsed {
                     IconName::ChevronRight
@@ -5256,6 +5647,11 @@ impl BrowserView {
         let icon = self.tab_icon(tab, colors.fg_muted);
         div()
             .id(("tab", uuid_key(&id.0)))
+            .role(gpui::Role::Tab)
+            .aria_label(format!("{title} — {subtitle}"))
+            .aria_selected(active)
+            .tab_index(0)
+            .focus_visible(|el| el.bg(colors.hover))
             .group("tab-row")
             .flex()
             .items_center()
@@ -5301,22 +5697,19 @@ impl BrowserView {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if event.modifiers.shift {
-                        if this.split_selection.contains(&id) {
-                            this.split_selection.retain(|item| *item != id);
-                        } else if this.split_selection.len() < 4 {
-                            this.split_selection.push(id);
-                        }
-                    } else {
-                        this.split_selection.clear();
-                        this.select_tab(id, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.modifiers().shift {
+                    if this.split_selection.contains(&id) {
+                        this.split_selection.retain(|item| *item != id);
+                    } else if this.split_selection.len() < 4 {
+                        this.split_selection.push(id);
                     }
-                    cx.notify();
-                }),
-            )
+                } else {
+                    this.split_selection.clear();
+                    this.select_tab(id, cx);
+                }
+                cx.notify();
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -5465,7 +5858,7 @@ impl BrowserView {
                 if key == "escape" {
                     if let Some(entity) = key_entity.upgrade() {
                         entity.update(app, |this, cx| {
-                            this.cancel_address_input(window, cx);
+                            this.handle_escape_key(window, cx);
                         });
                     }
                     window.prevent_default();
@@ -5489,7 +5882,7 @@ impl BrowserView {
             .capture_action(move |_: &ely_core::forms::Cancel, window, app| {
                 if let Some(entity) = escape_entity.upgrade() {
                     entity.update(app, |this, cx| {
-                        this.cancel_address_input(window, cx);
+                        this.handle_escape_key(window, cx);
                     });
                 }
                 window.prevent_default();
@@ -5670,10 +6063,8 @@ impl BrowserView {
                     false,
                     cx.listener(|this, _, _, cx| {
                         if let Some(active) = this.state.active_tab {
-                            this.state.toggle_bookmark(active);
-                            this.mark_state_dirty();
+                            this.open_bookmark_editor_for_tab(active, cx);
                         }
-                        cx.notify();
                     }),
                 )
                 .size(ControlSize::Md),
@@ -5799,10 +6190,8 @@ impl BrowserView {
                         false,
                         cx.listener(|this, _, _, cx| {
                             if let Some(active) = this.state.active_tab {
-                                this.state.toggle_bookmark(active);
-                                this.mark_state_dirty();
+                                this.open_bookmark_editor_for_tab(active, cx);
                             }
-                            cx.notify();
                         }),
                     )
                     .size(ControlSize::Md),
@@ -5963,6 +6352,11 @@ impl BrowserView {
                 let split_selected = self.split_selection.contains(&id);
                 div()
                     .id(("essential-tile", uuid_key(&id.0)))
+                    .role(gpui::Role::Tab)
+                    .aria_label(format!("Essential tab {ghost_title}"))
+                    .aria_selected(active)
+                    .tab_index(0)
+                    .focus_visible(|el| el.bg(colors.hover))
                     .group("essential-tile")
                     .size(px(46.0))
                     .rounded(px(design::CONTROL_RADIUS))
@@ -6004,22 +6398,19 @@ impl BrowserView {
                             cx.notify();
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            if event.modifiers.shift {
-                                if this.split_selection.contains(&id) {
-                                    this.split_selection.retain(|item| *item != id);
-                                } else if this.split_selection.len() < 4 {
-                                    this.split_selection.push(id);
-                                }
-                            } else {
-                                this.split_selection.clear();
-                                this.select_tab(id, cx);
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.modifiers().shift {
+                            if this.split_selection.contains(&id) {
+                                this.split_selection.retain(|item| *item != id);
+                            } else if this.split_selection.len() < 4 {
+                                this.split_selection.push(id);
                             }
-                            cx.notify();
-                        }),
-                    )
+                        } else {
+                            this.split_selection.clear();
+                            this.select_tab(id, cx);
+                        }
+                        cx.notify();
+                    }))
                     .child(div().size(px(20.0)).child(icon))
                     .child(
                         div()
@@ -6114,6 +6505,15 @@ impl BrowserView {
                 let color = Self::color_from_hex(&workspace.color, colors.accent);
                 div()
                     .id(("workspace", uuid_key(&workspace.id.0)))
+                    .role(gpui::Role::Tab)
+                    .aria_label(format!(
+                        "Workspace {}{}",
+                        workspace.name,
+                        if active { ", active" } else { "" }
+                    ))
+                    .aria_selected(active)
+                    .tab_index(0)
+                    .focus_visible(|el| el.bg(colors.hover))
                     .size(px(22.0))
                     .rounded_full()
                     .flex()
@@ -6136,15 +6536,12 @@ impl BrowserView {
                             }
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let id = workspace.id;
-                            move |this, _, _, cx| {
-                                this.select_workspace(id, cx);
-                            }
-                        }),
-                    )
+                    .on_click(cx.listener({
+                        let id = workspace.id;
+                        move |this, _, _, cx| {
+                            this.select_workspace(id, cx);
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener({
@@ -6383,6 +6780,10 @@ impl BrowserView {
                     .child(
                         div()
                             .id("new-tab-row")
+                            .role(gpui::Role::Button)
+                            .aria_label("New Tab")
+                            .tab_index(0)
+                            .focus_visible(|el| el.bg(colors.hover.opacity(0.62)))
                             .mx_1()
                             .my_1()
                             .h(px(32.0))
@@ -6394,12 +6795,9 @@ impl BrowserView {
                             .text_sm()
                             .text_color(colors.fg_muted)
                             .hover(|el| el.bg(colors.hover.opacity(0.62)).text_color(colors.fg))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.new_tab_and_focus_address(window, cx);
-                                }),
-                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_tab_and_focus_address(window, cx);
+                            }))
                             .child(
                                 Icon::new(IconName::Plus)
                                     .size(IconSize::Md)
@@ -6473,7 +6871,7 @@ impl BrowserView {
                                 IconName::Plus,
                                 "New workspace",
                                 false,
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
                                     this.workspace_create_open = true;
                                     this.workspace_create_editing = None;
                                     this.workspace_create_color_index = 0;
@@ -6481,6 +6879,9 @@ impl BrowserView {
                                     this.workspace_name_input.update(cx, |input, cx| {
                                         input.set_text("", cx);
                                     });
+                                    let input_focus =
+                                        this.workspace_name_input.read(cx).focus().clone();
+                                    window.focus(&input_focus, cx);
                                     cx.notify();
                                 }),
                             )
@@ -7170,9 +7571,15 @@ impl BrowserView {
                                 event.modifiers.shift || this.keyboard_shift_pressed
                             }
                         };
+                        let auto_glance_target = this
+                            .state
+                            .tab(target)
+                            .is_some_and(|tab| tab.pinned || tab.essential);
                         if let Some(engine) = &this.engine {
                             if glance_click {
                                 engine.shared().set_glance_pending(target);
+                            } else if auto_glance_target {
+                                engine.shared().set_auto_glance_pending(target);
                             } else {
                                 engine.shared().clear_glance_pending(target);
                             }
@@ -7569,7 +7976,12 @@ impl BrowserView {
             .justify_center()
             .child(
                 div()
+                    .id("bookmark-edit-dialog")
+                    .role(gpui::Role::Dialog)
+                    .aria_label("Edit bookmark")
                     .w(px(self.dialog_width(430.0)))
+                    .max_h(px(self.dialog_max_height()))
+                    .overflow_y_scroll()
                     .rounded_xl()
                     .border_1()
                     .border_color(colors.border)
@@ -7599,16 +8011,20 @@ impl BrowserView {
                             .justify_end()
                             .child(
                                 ely_core::buttons::Button::new("bookmark-edit-cancel", "Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.bookmark_editing = None;
+                                        window.focus(&this.web_focus.clone(), cx);
                                         cx.notify();
                                     })),
                             )
                             .child(
                                 ely_core::buttons::Button::new("bookmark-edit-save", "Save")
                                     .variant(ButtonVariant::Primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_bookmark_edit(cx)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_bookmark_edit(cx);
+                                        if this.bookmark_editing.is_none() {
+                                            window.focus(&this.web_focus.clone(), cx);
+                                        }
                                     })),
                             ),
                     ),
@@ -7737,21 +8153,23 @@ impl BrowserView {
                     content.push(
                         div()
                             .id(("library-bookmark-row", key))
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("{} — {}", bookmark.title, url))
+                            .tab_index(0)
+                            .focus_visible(|el| el.bg(colors.hover.opacity(0.72)))
                             .p_2()
                             .rounded_lg()
                             .hover(|el| el.bg(colors.hover.opacity(0.72)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener({
-                                    let url = url.clone();
-                                    move |this, _, _, cx| {
-                                        this.navigate_active(&url, cx);
-                                        this.show_history = false;
-                                        this.show_downloads = false;
-                                        this.show_bookmarks = false;
-                                    }
-                                }),
-                            )
+                            .on_click(cx.listener({
+                                let url = url.clone();
+                                move |this, _, _, cx| {
+                                    this.navigate_active(&url, cx);
+                                    this.show_history = false;
+                                    this.show_downloads = false;
+                                    this.show_bookmarks = false;
+                                    cx.notify();
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -7950,21 +8368,31 @@ impl BrowserView {
                     content.push(
                         div()
                             .id(("library-history-row", key))
+                            .role(gpui::Role::Button)
+                            .aria_label(format!(
+                                "{} — {}",
+                                if entry.title.trim().is_empty() {
+                                    url.as_str()
+                                } else {
+                                    entry.title.as_str()
+                                },
+                                url
+                            ))
+                            .tab_index(0)
+                            .focus_visible(|el| el.bg(colors.hover.opacity(0.72)))
                             .p_2()
                             .rounded_lg()
                             .hover(|el| el.bg(colors.hover.opacity(0.72)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener({
-                                    let url = url.clone();
-                                    move |this, _, _, cx| {
-                                        this.navigate_active(&url, cx);
-                                        this.show_history = false;
-                                        this.show_downloads = false;
-                                        this.show_bookmarks = false;
-                                    }
-                                }),
-                            )
+                            .on_click(cx.listener({
+                                let url = url.clone();
+                                move |this, _, _, cx| {
+                                    this.navigate_active(&url, cx);
+                                    this.show_history = false;
+                                    this.show_downloads = false;
+                                    this.show_bookmarks = false;
+                                    cx.notify();
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -8314,8 +8742,8 @@ impl BrowserView {
             )
     }
 
-    fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let had_overlay = self.show_palette
+    fn has_open_overlay(&self) -> bool {
+        self.show_palette
             || self.show_menu
             || self.tab_menu.is_some()
             || self.workspace_menu.is_some()
@@ -8335,7 +8763,28 @@ impl BrowserView {
             || self.clear_confirmation.is_some()
             || self.import_confirmation.is_some()
             || self.reader_document.is_some()
-            || self.unload_dialog.is_some();
+            || self.unload_dialog.is_some()
+            || self.permission_request.is_some()
+            || self._glance.is_some()
+    }
+
+    /// Escape is captured by the address input subtree before the root key
+    /// binding when the omnibox still holds focus after navigation. Route it by
+    /// priority instead of always just blurring the address field.
+    fn handle_escape_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let loading = self
+            .state
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.load, Some(LoadState::Loading)));
+        if self.has_open_overlay() || self.web_fullscreen || loading {
+            self.close_overlays(window, cx);
+        } else {
+            self.cancel_address_input(window, cx);
+        }
+    }
+
+    fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_overlay = self.has_open_overlay();
         self.show_palette = false;
         self.show_menu = false;
         self.tab_menu = None;
@@ -8367,6 +8816,10 @@ impl BrowserView {
             // explicit Leave click.
             request.deny();
         }
+        if let Some((_, feature, origin, request)) = self.permission_request.take() {
+            request.deny();
+            self.status = format!("Permission denied for {origin}: {feature}");
+        }
         self.split_selection.clear();
         self.embedder_controls.clear();
         if self._glance.is_some() {
@@ -8377,6 +8830,17 @@ impl BrowserView {
             && let (Some(active), Some(engine)) = (self.state.active_tab, &self.engine)
         {
             engine.exit_fullscreen(active);
+        }
+        if !had_overlay
+            && self
+                .state
+                .active_tab()
+                .is_some_and(|tab| matches!(tab.load, Some(LoadState::Loading)))
+        {
+            self.active_engine_call(|engine, id| {
+                engine.stop(id);
+            });
+            self.status = "Stopped loading".into();
         }
         if had_overlay {
             window.focus(&self.web_focus.clone(), cx);
@@ -8396,6 +8860,8 @@ impl BrowserView {
         let colors = cx.theme().colors.clone();
         div()
             .id(id)
+            .role(gpui::Role::MenuItem)
+            .aria_label(label)
             .h(px(34.0))
             .px_2()
             .rounded_md()
@@ -8409,16 +8875,16 @@ impl BrowserView {
                 colors.fg
             })
             .when(!disabled, |el| {
-                el.hover(|el| el.bg(colors.hover)).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
+                el.tab_index(0)
+                    .focus_visible(|el| el.bg(colors.hover))
+                    .hover(|el| el.bg(colors.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         action(this, window, cx);
                         this.show_menu = false;
                         this.tab_menu = None;
                         this.workspace_menu = None;
                         cx.notify();
-                    }),
-                )
+                    }))
             })
             .child(Icon::new(icon).size(IconSize::Md).color(if disabled {
                 colors.fg_disabled
@@ -8453,16 +8919,22 @@ impl BrowserView {
             .iter()
             .filter(|item| item.id != tab_id && item.url == url)
             .count();
-        let width = 250.0;
-        let height = 402.0;
         let viewport = window.viewport_size();
+        let width = 250.0_f32.min((f32::from(viewport.width) - 8.0).max(120.0));
+        let max_height = (f32::from(viewport.height) - 8.0).clamp(120.0, 620.0);
         let left = (menu.x - 8.0).clamp(4.0, (f32::from(viewport.width) - width - 8.0).max(4.0));
-        let top = (menu.y - 4.0).clamp(4.0, (f32::from(viewport.height) - height - 8.0).max(4.0));
+        let top = (menu.y - 4.0).clamp(
+            4.0,
+            (f32::from(viewport.height) - max_height - 4.0).max(4.0),
+        );
         div()
             .absolute()
             .left(px(left))
             .top(px(top))
             .w(px(width))
+            .max_h(px(max_height))
+            .id("tab-context-menu-scroll")
+            .overflow_y_scroll()
             .rounded_lg()
             .border_1()
             .border_color(colors.border)
@@ -8620,9 +9092,7 @@ impl BrowserView {
                     false,
                     cx,
                     move |this, _, cx| {
-                        this.state.toggle_bookmark(tab_id);
-                        this.mark_state_dirty();
-                        cx.notify();
+                        this.open_bookmark_editor_for_tab(tab_id, cx);
                     },
                 )
                 .into_any_element(),
@@ -8819,6 +9289,9 @@ impl BrowserView {
             .child(
                 div()
                     .w(px(self.dialog_width(360.0)))
+                    .max_h(px(self.dialog_max_height()))
+                    .id("tab-rename-dialog")
+                    .overflow_y_scroll()
                     .rounded_lg()
                     .border_1()
                     .border_color(colors.border)
@@ -8883,6 +9356,9 @@ impl BrowserView {
             .child(
                 div()
                     .w(px(self.dialog_width(360.0)))
+                    .max_h(px(self.dialog_max_height()))
+                    .id("workspace-rename-dialog")
+                    .overflow_y_scroll()
                     .rounded_lg()
                     .border_1()
                     .border_color(colors.border)
@@ -8931,16 +9407,14 @@ impl BrowserView {
         if !self.workspace_create_open {
             return div().into_any_element();
         }
-        const WORKSPACE_COLORS: [&str; 5] = ["#8b8b93", "#7990aa", "#7f9f88", "#a58a79", "#987f9f"];
-        const WORKSPACE_ICONS: [&str; 6] = ["folder", "layers", "rocket", "book", "code", "home"];
         let color_index = self
             .workspace_create_color_index
-            .min(WORKSPACE_COLORS.len() - 1);
+            .min(WORKSPACE_CREATE_COLORS.len() - 1);
         let icon_index = self
             .workspace_create_icon_index
-            .min(WORKSPACE_ICONS.len() - 1);
-        let selected_color = WORKSPACE_COLORS[color_index];
-        let selected_icon = WORKSPACE_ICONS[icon_index];
+            .min(WORKSPACE_CREATE_ICONS.len() - 1);
+        let selected_color = WORKSPACE_CREATE_COLORS[color_index];
+        let selected_icon = WORKSPACE_CREATE_ICONS[icon_index];
         let preview_color = Self::color_from_hex(selected_color, colors.accent);
         let preview_icon = Self::workspace_icon_named(selected_icon);
         div()
@@ -8954,6 +9428,9 @@ impl BrowserView {
             .child(
                 div()
                     .w(px(self.dialog_width(390.0)))
+                    .max_h(px(self.dialog_max_height()))
+                    .id("workspace-create-dialog")
+                    .overflow_y_scroll()
                     .rounded_xl()
                     .border_1()
                     .border_color(colors.border)
@@ -9011,7 +9488,7 @@ impl BrowserView {
                             .child("Color"),
                     )
                     .child(
-                        div().flex().gap_2().children(WORKSPACE_COLORS.iter().enumerate().map(
+                        div().flex().gap_2().children(WORKSPACE_CREATE_COLORS.iter().enumerate().map(
                             |(index, value)| {
                                 let selected = index == color_index;
                                 let swatch = Self::color_from_hex(value, colors.accent);
@@ -9044,7 +9521,7 @@ impl BrowserView {
                             .child("Icon"),
                     )
                     .child(
-                        div().flex().gap_1().children(WORKSPACE_ICONS.iter().enumerate().map(
+                        div().flex().gap_1().children(WORKSPACE_CREATE_ICONS.iter().enumerate().map(
                             |(index, value)| {
                                 let selected = index == icon_index;
                                 Self::button(
@@ -9093,35 +9570,9 @@ impl BrowserView {
                                 )
                                     .variant(ButtonVariant::Primary)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        let name = this.workspace_name_input.read(cx).text().to_string();
-                                        let updated = if let Some(editing) = this.workspace_create_editing {
-                                            this.state.update_workspace(
-                                                editing,
-                                                name,
-                                                selected_color,
-                                                selected_icon,
-                                            )
-                                        } else {
-                                            this.state
-                                                .create_workspace_validated(
-                                                    name,
-                                                    selected_color,
-                                                    selected_icon,
-                                                )
-                                                .is_some()
-                                        };
-                                        if updated {
-                                            this.workspace_create_open = false;
-                                            this.workspace_create_editing = None;
-                                            this.mark_state_dirty();
-                                            if this.state.active_tab.is_none() {
-                                                this.new_tab("about:blank", false, cx);
-                                            }
+                                        if this.submit_workspace_create(cx) {
                                             window.focus(&this.web_focus.clone(), cx);
-                                        } else {
-                                            this.status = "Workspace name, icon and color must be valid".into();
                                         }
-                                        cx.notify();
                                     })),
                             ),
                     ),
@@ -9360,6 +9811,25 @@ impl BrowserView {
                 )
                 .into_any_element(),
             )
+            .when(self.profile.state_read_only, |el| {
+                el.child(
+                    self.menu_row(
+                        "menu-refresh-readonly-snapshot",
+                        IconName::RotateCw,
+                        "Refresh read-only snapshot from primary",
+                        false,
+                        cx,
+                        |this, _, cx| {
+                            this.readonly_local_mutations = false;
+                            this.readonly_snapshot_checked = None;
+                            if !this.refresh_readonly_snapshot(cx, true) {
+                                this.status = "Primary snapshot is unavailable or empty".into();
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                )
+            })
             .child(
                 self.menu_row(
                     "menu-copy-url",
@@ -9386,6 +9856,24 @@ impl BrowserView {
                 )
                 .into_any_element(),
             )
+            .when(self.saveable_text_download.is_some(), |el| {
+                el.child(
+                    self.menu_row(
+                        "menu-save-text",
+                        IconName::Download,
+                        "Save text document…",
+                        false,
+                        cx,
+                        |this, _, cx| {
+                            this.download_confirmation = this.saveable_text_download.take();
+                            this.status =
+                                "Review the explicit save confirmation for this text page".into();
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                )
+            })
             .child(div().h(px(1.0)).mx_2().my_1().bg(colors.border))
             .child(
                 self.menu_row(
@@ -9396,10 +9884,8 @@ impl BrowserView {
                     cx,
                     |this, _, cx| {
                         if let Some(active) = this.state.active_tab {
-                            this.state.toggle_bookmark(active);
-                            this.mark_state_dirty();
+                            this.open_bookmark_editor_for_tab(active, cx);
                         }
-                        cx.notify();
                     },
                 )
                 .into_any_element(),
@@ -9688,6 +10174,14 @@ impl BrowserView {
                                     || (selection == 0 && row == 0);
                                 div()
                                     .id(("palette-tab", uuid_key(&id.0)))
+                                    .role(gpui::Role::Button)
+                                    .aria_label(format!(
+                                        "{} — {}",
+                                        tab.display_title(),
+                                        tab.url
+                                    ))
+                                    .tab_index(0)
+                                    .focus_visible(|el| el.bg(theme.colors.hover))
                                     .px_3()
                                     .py_2()
                                     .min_h(px(45.0))
@@ -9698,13 +10192,11 @@ impl BrowserView {
                                     .overflow_hidden()
                                     .when(selected, |el| el.bg(theme.colors.selection))
                                     .hover(|el| el.bg(theme.colors.hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.select_tab(id, cx);
-                                            this.show_palette = false;
-                                        }),
-                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_tab(id, cx);
+                                        this.show_palette = false;
+                                        cx.notify();
+                                    }))
                                     .child(
                                         div()
                                             .text_sm()
@@ -10049,48 +10541,59 @@ impl BrowserView {
             .unwrap_or_default();
         div()
             .absolute()
-            .top(px(86.0))
-            .left_1_2()
-            .ml(px(-240.0))
-            .w(px(480.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.overlay)
-            .shadow_lg()
-            .p_4()
+            .size_full()
+            .occlude()
+            .bg(gpui::black().opacity(0.34))
             .flex()
-            .flex_col()
-            .gap_3()
+            .items_center()
+            .justify_center()
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("Allow {feature}?")),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.colors.fg_muted)
-                    .child(format!("Requested by {origin}")),
-            )
-            .child(div().text_xs().text_color(theme.colors.fg_muted).child(
-                "Servo 0.9 reports only the top-level origin; exact iframe origin is unavailable.",
-            ))
-            .child(
-                div()
+                    .id("permission-dialog")
+                    .role(gpui::Role::Dialog)
+                    .aria_label(format!("Allow {feature}?"))
+                    .w(px(self.dialog_width(480.0)))
+                    .max_h(px(self.dialog_max_height()))
+                    .overflow_y_scroll()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.overlay)
+                    .shadow_lg()
+                    .p_4()
                     .flex()
-                    .gap_2()
-                    .justify_end()
+                    .flex_col()
+                    .gap_3()
                     .child(
-                        ely_core::buttons::Button::new("permission-deny", "Deny").on_click(
-                            cx.listener(|this, _, _, cx| this.respond_permission(false, cx)),
-                        ),
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("Allow {feature}?")),
                     )
                     .child(
-                        ely_core::buttons::Button::new("permission-allow", "Allow")
-                            .variant(ButtonVariant::Primary)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.respond_permission(true, cx)),
+                        div()
+                            .text_sm()
+                            .text_color(theme.colors.fg_muted)
+                            .child(format!("Requested by {origin}")),
+                    )
+                    .child(div().text_xs().text_color(theme.colors.fg_muted).child(
+                        "Servo 0.9 reports only the top-level origin; exact iframe origin is unavailable. Escape or switching tabs denies the request.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                ely_core::buttons::Button::new("permission-deny", "Deny").on_click(
+                                    cx.listener(|this, _, _, cx| this.respond_permission(false, cx)),
+                                ),
+                            )
+                            .child(
+                                ely_core::buttons::Button::new("permission-allow", "Allow")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.respond_permission(true, cx)),
+                                    ),
                             ),
                     ),
             )
@@ -10682,23 +11185,27 @@ impl BrowserView {
                             let enabled = *enabled;
                             div()
                                 .id(("context-menu-item", index))
+                                .role(gpui::Role::MenuItem)
+                                .aria_label(label.clone())
+                                .when(enabled, |el| {
+                                    el.tab_index(0)
+                                        .focus_visible(|el| el.bg(colors.hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if enabled
+                                                && let Some(servo::EmbedderControl::ContextMenu(
+                                                    menu,
+                                                )) = this.take_presented_control()
+                                            {
+                                                menu.select(action);
+                                            }
+                                            cx.notify();
+                                        }))
+                                })
                                 .px_3()
                                 .py_2()
                                 .text_sm()
                                 .when(!enabled, |el| el.opacity(0.45))
                                 .hover(|el| el.bg(colors.hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if enabled
-                                            && let Some(servo::EmbedderControl::ContextMenu(menu)) =
-                                                this.take_presented_control()
-                                        {
-                                            menu.select(action);
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
                                 .child(label)
                                 .into_any_element()
                         }
@@ -10778,27 +11285,30 @@ impl BrowserView {
                                 rows.push(
                                     div()
                                         .id(("select-option", id))
+                                        .role(gpui::Role::ListBoxOption)
+                                        .aria_label(label.clone())
+                                        .when(!disabled, |el| {
+                                            el.tab_index(0)
+                                                .focus_visible(|el| el.bg(theme_colors.hover))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !disabled
+                                                        && let Some(
+                                                            servo::EmbedderControl::SelectElement(
+                                                                mut select,
+                                                            ),
+                                                        ) = this.take_presented_control()
+                                                    {
+                                                        select.select(vec![id]);
+                                                        select.submit();
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                        })
                                         .px_3()
                                         .py_2()
                                         .text_sm()
                                         .when(disabled, |el| el.opacity(0.45))
                                         .hover(|el| el.bg(theme_colors.hover))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                if !disabled
-                                                    && let Some(
-                                                        servo::EmbedderControl::SelectElement(
-                                                            mut select,
-                                                        ),
-                                                    ) = this.take_presented_control()
-                                                {
-                                                    select.select(vec![id]);
-                                                    select.submit();
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )
                                         .child(label)
                                         .into_any_element(),
                                 );
@@ -11116,6 +11626,19 @@ impl BrowserView {
             .occlude()
             .child(
                 div()
+                    .id("glance-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_glance();
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
                     .absolute()
                     .left(px(origin_x))
                     .top(px(origin_y))
@@ -11127,6 +11650,7 @@ impl BrowserView {
                     .bg(theme.colors.overlay)
                     .shadow_lg()
                     .overflow_hidden()
+                    .occlude()
                     .flex()
                     .flex_col()
                     .child(
@@ -11136,42 +11660,6 @@ impl BrowserView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(
-                                                self.glance_url
-                                                    .as_deref()
-                                                    .and_then(|url| {
-                                                        servo::ServoUrl::parse(url).ok()
-                                                    })
-                                                    .and_then(|url| {
-                                                        url.host_str().map(|host| host.to_string())
-                                                    })
-                                                    .unwrap_or_else(|| "Glance".into()),
-                                            ),
-                                    )
-                                    .when_some(self.glance_url.clone(), |el, url| {
-                                        el.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.colors.fg_muted)
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .child(url),
-                                        )
-                                    }),
-                            )
                             .child(
                                 div()
                                     .flex()
@@ -11235,6 +11723,44 @@ impl BrowserView {
                                             cx.notify();
                                         }),
                                     )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .items_end()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(
+                                                self.glance_url
+                                                    .as_deref()
+                                                    .and_then(|url| {
+                                                        servo::ServoUrl::parse(url).ok()
+                                                    })
+                                                    .and_then(|url| {
+                                                        url.host_str().map(|host| host.to_string())
+                                                    })
+                                                    .unwrap_or_else(|| "Glance".into()),
+                                            ),
+                                    )
+                                    .when_some(self.glance_url.clone(), |el, url| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.colors.fg_muted)
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(url),
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -11435,6 +11961,11 @@ impl BrowserView {
                 let selected_url = url.clone();
                 div()
                     .id(("address-suggestion", index))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(format!("{title} — {url}"))
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .focus_visible(|el| el.bg(theme.colors.hover))
                     .h(px(44.0))
                     .px_3()
                     .flex()
@@ -11446,16 +11977,13 @@ impl BrowserView {
                         gpui::transparent_black()
                     })
                     .hover(|el| el.bg(theme.colors.hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.address
-                                .update(cx, |input, cx| input.set_text(selected_url.clone(), cx));
-                            this.address_query.clear();
-                            this.address_selection = 0;
-                            this.navigate_active(&selected_url, cx);
-                        }),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.address
+                            .update(cx, |input, cx| input.set_text(selected_url.clone(), cx));
+                        this.address_query.clear();
+                        this.address_selection = 0;
+                        this.navigate_active(&selected_url, cx);
+                    }))
                     .child(
                         Icon::new(if url.starts_with("https://") {
                             IconName::Lock
@@ -11809,6 +12337,12 @@ impl BrowserView {
         };
         let settings_x = ((viewport_w - settings_w) / 2.0).max(12.0);
         let settings_y = ((viewport_h - settings_h) / 2.0).max(12.0);
+        let mut permission_entries: Vec<_> = settings
+            .permission_overrides
+            .iter()
+            .map(|(key, decision)| (key.clone(), *decision))
+            .collect();
+        permission_entries.sort_by(|a, b| a.0.cmp(&b.0));
         div()
             .absolute()
             .top(px(settings_y))
@@ -12097,10 +12631,79 @@ impl BrowserView {
                         div()
                             .text_sm()
                             .child(format!(
-                                "Permissions ask before use; {} per-site decisions are stored.",
+                                "Permissions ask before use; {} per-site decisions are stored. Each decision is scoped by feature and exact origin; remove one below to ask again.",
                                 settings.permission_overrides.len()
                             )),
                     )
+                    .when(!permission_entries.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .children(permission_entries.into_iter().take(50).map(
+                                    |(key, decision)| {
+                                        let target_key = key.clone();
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .px_2()
+                                            .py_1()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .text_xs()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(key),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div().text_xs().text_color(colors.fg_muted).child(
+                                                            match decision {
+                                                                PermissionDecision::Allow => "Allow",
+                                                                PermissionDecision::Deny => "Deny",
+                                                                PermissionDecision::Ask => "Ask",
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        ely_core::buttons::Button::new(
+                                                            ("forget-permission", string_key(&target_key)),
+                                                            "Forget",
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if this
+                                                                    .state
+                                                                    .settings
+                                                                    .permission_overrides
+                                                                    .remove(&target_key)
+                                                                    .is_some()
+                                                                {
+                                                                    this.status = format!(
+                                                                        "Forgot permission decision for {target_key}"
+                                                                    );
+                                                                    this.mark_state_dirty();
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
+                                            )
+                                    },
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -12188,6 +12791,7 @@ impl Focusable for BrowserView {
 
 impl Render for BrowserView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_readonly_snapshot_poll(cx);
         self.schedule_status_clear(cx);
         self.system_dark = matches!(
             window.appearance(),
@@ -12227,6 +12831,13 @@ impl Render for BrowserView {
             });
         }
         self.settings_open_last = self.show_settings;
+        if self.bookmark_editing.is_some() && self.bookmark_focus_pending {
+            self.bookmark_focus_pending = false;
+            let focus = self.bookmark_title_input.read(cx).focus().clone();
+            window.defer(cx, move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
         let sidebar_visible = self.sidebar_layout_visible();
         let compact_overlay = self.sidebar_overlay_visible();
         let compact_edge = self.compact_edge_visible();
@@ -12340,10 +12951,14 @@ impl Render for BrowserView {
                 .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
                 .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
                     if let Some(active) = this.state.active_tab {
-                        this.state.toggle_bookmark(active);
-                        this.mark_state_dirty();
+                        this.open_bookmark_editor_for_tab(active, cx);
                     }
-                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &MuteTabMedia, _, cx| {
+                    if let Some(active) = this.state.active_tab {
+                        let muted = this.state.tab(active).is_some_and(|tab| tab.muted);
+                        this.set_tab_muted(active, !muted, cx);
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &ShowHistory, _, cx| {
                     this.show_history = !this.show_history;
@@ -12885,9 +13500,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", ToggleCompact, Some("ZenBrowser")),
         KeyBinding::new("ctrl-alt-s", ToggleFloatingSidebar, Some("ZenBrowser")),
         KeyBinding::new("alt-ctrl-z", ToggleFloatingSidebar, Some("ZenBrowser")),
-        KeyBinding::new("ctrl-shift-d", TogglePin, Some("ZenBrowser")),
-        KeyBinding::new("ctrl-shift-k", CloseAllUnpinned, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-shift-d", ToggleBookmark, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-alt-p", TogglePin, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-m", MuteTabMedia, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-c", CopyUrl, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-shift-o", ShowBookmarks, Some("ZenBrowser")),
+        KeyBinding::new("alt-ctrl-c", ToggleCompact, Some("ZenBrowser")),
+        KeyBinding::new("ctrl-shift-k", CloseAllUnpinned, Some("ZenBrowser")),
         KeyBinding::new("ctrl-shift-alt-c", CopyMarkdownUrl, Some("ZenBrowser")),
         KeyBinding::new("ctrl-o", ExpandGlance, Some("ZenBrowser")),
         KeyBinding::new("ctrl-d", ToggleBookmark, Some("ZenBrowser")),
@@ -12948,20 +13567,58 @@ pub fn wake_channel() -> (
 mod tests {
     use super::{
         ConnectionSecurity, MAX_PENDING_MOUSE_INPUTS, PendingMouseInputs, UnloadOutcome,
-        base64_decode, choose_hibernation_candidates, clamped_menu_x, connection_security,
-        download_content_type_is_browser_renderable, download_content_type_is_saveable_text,
-        download_file_name, drain_coalesced_mouse_inputs, find_bar_width, find_response_applies,
-        glance_overlay_size, history_is_private, inherited_private, keyboard_input_target,
-        next_tab_candidate, palette_layout, parse_download_chunk_response,
-        push_bounded_mouse_input, recent_workspace_tab_order, record_navigation_history,
-        scroll_offset_for_url, search_engine_choice_id, search_engine_template,
-        shifted_split_ratios, suspension_check_is_stale, unload_request_outcome,
-        write_unique_download_atomic,
+        address_matches_entries, base64_decode, choose_hibernation_candidates, clamped_menu_x,
+        connection_security, download_content_type_is_browser_renderable,
+        download_content_type_is_saveable_text, download_file_name, drain_coalesced_mouse_inputs,
+        find_bar_width, find_response_applies, glance_overlay_size, history_is_private,
+        inherited_private, keyboard_input_target, next_tab_candidate, palette_layout,
+        parse_download_chunk_response, push_bounded_mouse_input, recent_workspace_tab_order,
+        record_navigation_history, reduced_motion_from_signals, scroll_offset_for_url,
+        search_engine_choice_id, search_engine_template, shifted_split_ratios,
+        suspension_check_is_stale, unload_request_outcome, write_unique_download_atomic,
     };
     use std::collections::{HashMap, HashSet};
 
     use zen_engine::servo;
     use zen_state::BrowserState;
+
+    #[test]
+    fn reduced_motion_honors_env_and_gsettings_signals() {
+        assert!(reduced_motion_from_signals(Some("1"), None));
+        assert!(reduced_motion_from_signals(None, Some("false")));
+        assert!(reduced_motion_from_signals(None, Some(" false\n")));
+        assert!(!reduced_motion_from_signals(Some("0"), Some("true")));
+        assert!(!reduced_motion_from_signals(None, None));
+    }
+
+    #[test]
+    fn address_suggestions_require_a_query_and_include_open_tabs() {
+        let mut state = BrowserState::default();
+        let tab = state.new_tab("https://alpha.example/guide", false);
+        if let Some(item) = state.tab_mut(tab) {
+            item.title = "Alpha Guide".into();
+        }
+        state.bookmarks.push(zen_state::Bookmark::new(
+            "https://beta.example/",
+            "Beta Bookmark",
+            "Bookmarks",
+        ));
+        assert!(
+            address_matches_entries("a", &state.tabs, &state.bookmarks, &state.history).is_empty()
+        );
+        let matches =
+            address_matches_entries("alpha", &state.tabs, &state.bookmarks, &state.history);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1, "https://alpha.example/guide");
+        let matches =
+            address_matches_entries("beta", &state.tabs, &state.bookmarks, &state.history);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1, "https://beta.example/");
+        assert!(
+            address_matches_entries("zzzz", &state.tabs, &state.bookmarks, &state.history)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn search_engine_choices_round_trip_without_corrupting_unknown_values() {

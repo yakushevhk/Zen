@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use zen_state::BrowserState;
 
 #[derive(Clone, Debug)]
@@ -61,6 +63,7 @@ impl Profile {
         let safe = sanitize_name(name);
         let root = Self::default_root().join(&safe);
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+        harden_dir_permissions(&root)?;
         let context = context_from_profile_name(&safe);
         Ok(Self {
             name: safe,
@@ -80,6 +83,7 @@ impl Profile {
         let safe = sanitize_name(name);
         let root = profiles_root.join(&safe);
         fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+        harden_dir_permissions(&root)?;
         let context = context_from_profile_name(&safe);
         let primary_lock = root.join("owner-primary.lock");
         if let Some(lock) = acquire_lock(&primary_lock)? {
@@ -99,10 +103,12 @@ impl Profile {
         let instances = root.join("instances");
         fs::create_dir_all(&instances)
             .with_context(|| format!("creating {}", instances.display()))?;
+        harden_dir_permissions(&instances)?;
         for slot in 1..64 {
             let instance_root = instances.join(format!("window-{slot}"));
             fs::create_dir_all(&instance_root)
                 .with_context(|| format!("creating {}", instance_root.display()))?;
+            harden_dir_permissions(&instance_root)?;
             let lock_path = instance_root.join("owner.lock");
             if let Some(mut lock) = acquire_lock(&lock_path)? {
                 cleanup_stale_instance_scratch(&instance_root);
@@ -113,6 +119,7 @@ impl Profile {
                 ));
                 fs::create_dir_all(&scratch_root)
                     .with_context(|| format!("creating {}", scratch_root.display()))?;
+                harden_dir_permissions(&scratch_root)?;
                 lock.cleanup_root = Some(scratch_root.clone());
                 return Ok((
                     Self {
@@ -185,6 +192,7 @@ impl Profile {
     pub fn prepare_engine_dir(&self) -> Result<PathBuf> {
         let dir = self.engine_config_dir();
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        harden_dir_permissions(&dir)?;
         Ok(dir)
     }
 
@@ -193,7 +201,7 @@ impl Profile {
             return Ok(false);
         }
         let crashed = self.clean_shutdown_path().exists();
-        fs::write(self.clean_shutdown_path(), b"running").context("marking browser startup")?;
+        write_atomic(&self.clean_shutdown_path(), b"running").context("marking browser startup")?;
         Ok(crashed)
     }
 
@@ -203,19 +211,98 @@ impl Profile {
         }
     }
 
-    pub fn load_session(&self) -> Result<Option<BrowserState>> {
+    fn session_backup_path(&self, slot: usize) -> PathBuf {
+        self.root.join(format!("session.backup-{slot}.json"))
+    }
+
+    /// Reads the session without failing startup on a damaged file. Invalid JSON is
+    /// quarantined next to the original and the newest valid rotating backup is used.
+    /// Returns the optional recovery notice for the caller to surface in the UI.
+    pub fn load_session_recovering(&self) -> Result<(Option<BrowserState>, Option<String>)> {
         if self.private {
-            return Ok(None);
+            return Ok((None, None));
         }
         let path = self.session_path();
         if !path.exists() {
-            return Ok(None);
+            return Ok((None, None));
         }
-        let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let mut state: BrowserState = serde_json::from_slice(&bytes)
-            .with_context(|| format!("decoding {}", path.display()))?;
-        state.normalize();
-        Ok(Some(state))
+        match read_session_file(&path) {
+            Ok(mut state) => {
+                state.normalize();
+                harden_file_permissions(&path);
+                Ok((Some(state), None))
+            }
+            Err(error) if error.kind() == ErrorKind::InvalidData => {
+                let quarantined = self.quarantine_corrupt_session(&path);
+                for slot in 1..=MAX_SESSION_BACKUPS {
+                    let backup = self.session_backup_path(slot);
+                    if let Ok(mut state) = read_session_file(&backup) {
+                        state.normalize();
+                        let location = quarantined
+                            .as_ref()
+                            .and_then(|path| path.file_name())
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("a quarantine file");
+                        return Ok((
+                            Some(state),
+                            Some(format!(
+                                "Session file was corrupt ({error}); restored backup {slot} and preserved the damaged file as {location}"
+                            )),
+                        ));
+                    }
+                }
+                let location = quarantined
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("quarantine");
+                Ok((
+                    None,
+                    Some(format!(
+                        "Session file was corrupt ({error}); no valid backup was available, so the browser started fresh. The damaged file is preserved as {location}"
+                    )),
+                ))
+            }
+            Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    pub fn load_session(&self) -> Result<Option<BrowserState>> {
+        Ok(self.load_session_recovering()?.0)
+    }
+
+    fn quarantine_corrupt_session(&self, path: &Path) -> Option<PathBuf> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        for attempt in 0..16 {
+            let candidate = self.root.join(format!(
+                "session.corrupt-{}-{stamp}-{attempt}.json",
+                std::process::id()
+            ));
+            if candidate.exists() {
+                continue;
+            }
+            if fs::rename(path, &candidate).is_ok() {
+                harden_file_permissions(&candidate);
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn rotate_session_backups(&self, bytes: &[u8]) -> Result<()> {
+        for slot in (1..MAX_SESSION_BACKUPS).rev() {
+            let from = self.session_backup_path(slot);
+            if from.exists() {
+                let to = self.session_backup_path(slot + 1);
+                let _ = fs::remove_file(&to);
+                let _ = fs::rename(&from, &to);
+                harden_file_permissions(&to);
+            }
+        }
+        write_atomic(&self.session_backup_path(1), bytes)
     }
 
     pub fn save_session(&self, state: &BrowserState) -> Result<()> {
@@ -232,7 +319,12 @@ impl Profile {
         // Private tabs are stripped above; make sure no scroll position or
         // workspace memory referencing them can leak into the on-disk session.
         state.purge_memory_for_missing_tabs();
-        write_atomic(&path, &serde_json::to_vec_pretty(&state)?)
+        let bytes = serde_json::to_vec_pretty(&state)?;
+        write_atomic(&path, &bytes)?;
+        // Best-effort rotation happens only after the canonical write succeeded so a
+        // failed save can never promote a bad payload into the backup ring.
+        let _ = self.rotate_session_backups(&bytes);
+        Ok(())
     }
 
     pub fn export_user_data(&self, state: &BrowserState, destination: &Path) -> Result<()> {
@@ -750,7 +842,11 @@ fn cleanup_stale_instance_scratch(instance_root: &Path) {
 
 fn acquire_lock(path: &Path) -> Result<Option<ProfileLock>> {
     for _ in 0..2 {
-        match OpenOptions::new().write(true).create_new(true).open(path) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(path) {
             Ok(mut file) => {
                 writeln!(file, "{}", std::process::id())
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -821,6 +917,32 @@ fn sanitize_name(name: &str) -> String {
     }
 }
 
+const MAX_SESSION_BACKUPS: usize = 5;
+
+fn read_session_file(path: &Path) -> std::io::Result<BrowserState> {
+    let bytes = fs::read(path)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))
+}
+
+fn harden_dir_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("securing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn harden_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -840,9 +962,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         WRITE_SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options
             .open(&temporary)
             .with_context(|| format!("creating {}", temporary.display()))?;
         file.write_all(bytes)
@@ -1715,5 +1839,94 @@ mod tests {
         assert!(!decoded.scroll_offsets.contains_key(&private));
         assert!(decoded.workspace_last_active.is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_session_is_quarantined_and_rotating_backup_is_restored() {
+        let root = test_root("session-backup-recovery");
+        let (profile, _lock) = Profile::open_owned_in("default", &root).unwrap();
+        let mut first = BrowserState::default();
+        first.new_tab("https://backup-one.test", false);
+        profile.save_session(&first).unwrap();
+        let mut second = BrowserState::default();
+        second.new_tab("https://backup-two.test", false);
+        profile.save_session(&second).unwrap();
+        fs::write(profile.session_path(), b"{ definitely not session json").unwrap();
+
+        let (loaded, notice) = profile.load_session_recovering().unwrap();
+        let loaded = loaded.expect("a valid backup must be restored");
+        assert_eq!(loaded.tabs[0].url, "https://backup-two.test");
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|text| text.contains("restored backup"))
+        );
+        let quarantined = fs::read_dir(&profile.root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("session.corrupt-")
+            })
+            .count();
+        assert_eq!(quarantined, 1);
+        assert!(!profile.session_path().exists());
+        assert!(profile.session_backup_path(1).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_session_without_backup_starts_fresh_with_notice() {
+        let root = test_root("session-no-backup");
+        fs::create_dir_all(&root).unwrap();
+        let profile = bare_test_profile(&root);
+        fs::write(profile.session_path(), b"not json at all").unwrap();
+        let (loaded, notice) = profile.load_session_recovering().unwrap();
+        assert!(loaded.is_none());
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|text| text.contains("started fresh"))
+        );
+        assert!(profile.load_session().unwrap().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_directories_and_session_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = test_root("owner-only-perms");
+        let (profile, _lock) = Profile::open_owned_in("default", &root).unwrap();
+        let mut state = BrowserState::default();
+        state.new_tab("about:blank", false);
+        profile.save_session(&state).unwrap();
+        assert_eq!(
+            profile.root.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            profile
+                .session_path()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            profile
+                .session_backup_path(1)
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

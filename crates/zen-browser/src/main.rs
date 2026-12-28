@@ -103,10 +103,11 @@ fn main() -> Result<()> {
         }
     );
     let crashed = profile.mark_started().unwrap_or(false);
-    let state = if !private {
-        profile.load_session()?.unwrap_or_default()
+    let (state, startup_notice) = if !private {
+        let (state, notice) = profile.load_session_recovering()?;
+        (state.unwrap_or_default(), notice)
     } else {
-        BrowserState::default()
+        (BrowserState::default(), None)
     };
     let mut state = prepare_launch_state(state, initial_url, private);
     if blank {
@@ -187,7 +188,16 @@ fn main() -> Result<()> {
                 }
             })
             .detach();
-            open_window(profile, state, private, preload_tabs, crashed, little, cx);
+            open_window(
+                profile,
+                state,
+                private,
+                preload_tabs,
+                crashed,
+                little,
+                startup_notice,
+                cx,
+            );
         });
     Ok(())
 }
@@ -350,6 +360,7 @@ fn prepare_launch_state(
     state
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_window(
     profile: Profile,
     state: BrowserState,
@@ -357,6 +368,7 @@ fn open_window(
     preload_tabs: bool,
     crashed: bool,
     little: bool,
+    startup_notice: Option<String>,
     cx: &mut App,
 ) {
     let bounds = Bounds::centered(
@@ -380,7 +392,16 @@ fn open_window(
         },
         move |window, cx| {
             cx.new(|cx| {
-                BrowserView::new(profile, state, private, preload_tabs, crashed, window, cx)
+                BrowserView::new(
+                    profile,
+                    state,
+                    private,
+                    preload_tabs,
+                    crashed,
+                    startup_notice,
+                    window,
+                    cx,
+                )
             })
         },
     );
