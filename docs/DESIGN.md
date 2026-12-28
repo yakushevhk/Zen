@@ -6,16 +6,30 @@ This is the browser chrome design implemented in native GPUI/Ely. It is inspired
 
 | Token | Dark | Light |
 | --- | --- | --- |
-| Window background | `#111113` | `#f2f2f3` |
-| Sunken sidebar | `#17171a` | `#ececee` |
-| Surface/input | `#1b1b1f` | `#ffffff` |
-| Hover layer | `#28282d` | `#e2e2e6` |
-| Active layer | `#323237` | `#d4d4da` |
-| Hairline border | `#303034` | `#d4d4da` |
-| Strong border | `#44444a` | `#aaaab2` |
-| Foreground | `#f1f1f3` | `#17171a` |
-| Muted foreground | `#9d9da6` | `#62626b` |
-| Accent | subdued neutral `#cfcfd6` | subdued neutral `#3d3d44` |
+| Window background (`bg`) | `#1b1b1b` | `#ebebeb` |
+| Sunken sidebar (`sunken`) | `#0e0e0e` | `#ededed` |
+| Surface/input (`surface`) | `#242424` | `#ffffff` |
+| Overlay (`overlay`) | `#262626` | `#f7f7f7` |
+| Hover layer (`hover`) | `#2c2c2c` | `#f1f1f1` |
+| Active layer (`active`) | `#343434` | `#fafafa` |
+| Hairline border (`border`) | `#353535` | `#d1d1d1` |
+| Strong border (`border_strong`) | `#4a4a4a` | `#b8b8b8` |
+| Foreground (`fg`) | `#f1f1f3` | `#19191c` |
+| Muted foreground (`fg_muted`) | `#9d9da6` | `#66666e` |
+| Subtle foreground (`fg_subtle`) | `#9898a1` | `#66666e` |
+| Disabled foreground (`fg_disabled`) | `#5c5c64` | `#aaaab0` |
+| Accent (`accent`) | `#cfcfd6` | `#28282d` |
+| Accent hover (`accent_hover`) | `#e1e1e6` | `#3a3a40` |
+| On accent (`on_accent`) | `#17171a` | `#ffffff` |
+| Focus (`focus`) | `#9a9aa3` | `#6a6a72` |
+| Link (`link`) | `#9db7d8` | `#315f91` |
+| Tooltip (`tooltip_bg` / `tooltip_fg`) | `#303034` / `#f1f1f3` | `#28282d` / `#f5f5f6` |
+| Warning text (`warning`) | `#e8b45e` | `#8a4f0a` |
+
+These values mirror `crates/zen-ui/src/design.rs`. The subtle foreground and warning tokens
+now meet WCAG 2.1 AA normal-text contrast (>= 4.5:1) on every chrome surface
+in both themes; the `zen-ui` unit test `subtle_text_tokens_meet_wcag_aa_on_all_chrome_surfaces`
+asserts the ratios.
 
 Spacing uses the GPUI/Ely rem scale, corresponding to the required 4/8/12/16/24 px rhythm. Browser chrome radii are 6-10 px; web panes use an 8 px outer margin and rounded clipping. Normal body text is 13-14 px; icons are 16-18 px inside 30-36 px hit targets. Ely provides focus rings, disabled/hover/pressed states, tooltips, reduced-motion handling, and native text controls.
 
@@ -26,16 +40,16 @@ The explicit browser light/dark setting changes only browser chrome. It does not
 | Area | Implementation |
 | --- | --- |
 | Window frame | GPUI client decorations, drag title strip, minimize/maximize/close, eight resize edges |
-| Sidebar | 208-320 px drag-resizable, default 244 px, compact edge-hover overlay, scrolling tab list |
+| Sidebar | 168-320 px drag-resizable, default 186 px, compact mode truly hides the rail and reveals it by hovering the 14 px edge sensor; scrolling tab list |
 | Navigation | Ely/Lucide menu, back, forward, reload/stop with real disabled state |
 | Address | domain + security display at rest, native Ely input when focused, Ctrl+L select-all |
-| Suggestions | centered Ctrl+L palette, bookmark/history matches, ArrowUp/ArrowDown selection, Enter opens selection |
+| Suggestions | centered Ctrl+L palette, tab/bookmark/history matches for queries of 2+ characters, ArrowUp/ArrowDown selection, Enter opens selection; open tabs are included |
 | Workspace | flattened space row, pinned/essentials section, bottom workspace switcher and add-workspace button |
 | Tabs | favicon/title, active/hover states, close-on-hover, drag reorder, workspace drop targets, shift multi-select |
 | Split view | 2-4 live Servo panes, per-pane active address/header, layout menu, close button, drag dividers with hover/active state |
-| Glance | dimmed backdrop, rounded live page panel, close/expand/split actions |
+| Glance | dimmed backdrop that closes on outside click, left-aligned close/expand/split actions, rounded live page panel, modifier trigger configurable in Settings, automatic cross-origin Glance for pinned/essential links |
 | Menus/dialogs | native GPUI panels, positioned Servo context menus, form/select/dialog embedder controls |
-| Settings | native Ely selects and buttons, appearance/browsing/privacy sections, honest sandbox/download limitations |
+| Settings | native Ely selects and buttons with real persisted values, appearance/browsing/privacy sections, per-site permission list with Forget actions, honest sandbox/download limitations |
 | Empty/error | icon tile, concise heading/detail, keyboard hint; no mock marketing content |
 
 ## Design review loops

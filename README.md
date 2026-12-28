@@ -11,7 +11,7 @@ A native Linux browser prototype written in Rust. Browser chrome uses GPUI/Ely; 
 
 `ZEN-PARITY-CLOSURE-2304` compared the candidate with upstream Zen Browser stable 1.28b on controlled loopback fixtures. The complete honest control matrix is in [docs/PARITY.md](docs/PARITY.md): **49 PASS, 30 PARTIAL, 0 FAIL, 7 BLOCKED, 6 UNSUPPORTED across 92 rows** at the time this file was written.
 
-Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with create/edit/delete confirmation, compact and floating sidebar modes, upstream-informed integrated single-toolbar omnibox, command palette, typed local history/bookmarks/downloads library, native Home/New Tab, 2/3/4-pane split view with explicit empty-split creation and pick-existing replacement, Shift+Click Glance, private windows, a clearly labelled application-level separate persistent profile/window prototype, session/crash recovery, light/dark themes, bounded local structured reader, zoom/find, permission mediation and explicit text-document saves.
+Implemented and interactively exercised features include vertical tabs, pinning, custom tab labels, media-element muting, duplicate/reopen/unload, workspaces with create/edit/delete confirmation (focused name field and bounded dialogs), compact mode that truly hides the sidebar until edge hover, a floating sidebar, upstream-informed integrated single-toolbar omnibox with two-character tab/bookmark/history suggestions, command palette, typed local history/bookmarks/downloads library, Ctrl+D bookmark name/folder editor, native Home/New Tab, 2/3/4-pane split view with explicit empty-split creation and pick-existing replacement, Shift/Ctrl/Alt-configurable Glance with backdrop-click close and automatic pinned/essential cross-origin links, private windows, a clearly labelled application-level separate persistent profile/window prototype, atomic session saves with owner-only permissions, rotating backups, corrupt-session quarantine/recovery and a visible recovery notice, one-way read-only secondary snapshot refresh, light/dark themes, bounded local structured reader, zoom/find, centered Escape/navigation-aware permission mediation with per-site Forget UI, inline plain-text rendering with explicit menu save, and WCAG-AA subtle-text contrast.
 
 The browser remains experimental. Do not use it for credentials, payments, personal data or hostile content.
 
@@ -67,7 +67,7 @@ cargo test --workspace
 scripts/test-engine.sh
 ```
 
-`cargo test --workspace` currently passes 104 ordinary tests across the workspace; the separate `scripts/test-engine.sh` run passes 17 selected ignored Servo integration tests in isolated processes. Fresh closure evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md).
+`cargo test --workspace --release --locked` builds 116 ordinary tests across seven executable targets (116 passed, 0 failed, 25 ignored in `zen-tests`); the separate selected ignored Servo engine suite passes 17/17 tests in isolated processes/display. The ordinary tests were executed as unprivileged user `hermes` so the permission-denial regression is meaningful. Fresh audit-fix evidence and exact command results are indexed in [docs/TESTING.md](docs/TESTING.md). The committed Python harnesses need optional `psutil`; see `scripts/requirements.txt` for a non-global venv install.
 
 Package:
 
@@ -101,7 +101,7 @@ Same-VM controlled-loopback measurements compare the initial baseline, this cand
 
 Content processes are separate OS processes but are **not meaningfully sandboxed** on Linux; remote network access is therefore fail-closed by default and restricted to loopback/local fixtures unless explicitly unlocked for a test launch. Invalid TLS is rejected without an override. Text-document saving requires explicit consent, is path-restricted and never executes downloaded content.
 
-Not claimed as working: OS sandboxing, DRM, WebExtensions, Firefox DevTools, per-tab container isolation, synchronized multi-window state, complete media/codec playback, full accessibility-tree integration, binary download attribution, upstream sync/account services, automatic updates, macOS, Windows or Wayland. See [docs/SECURITY.md](docs/SECURITY.md) before running anything beyond controlled fixtures.
+Not claimed as working: OS sandboxing, DRM, WebExtensions, Firefox DevTools, per-tab container isolation, bidirectional synchronized multi-window state/conflict merging (only one-way read-only secondary refresh is implemented), complete media/codec playback, Servo web-content accessibility-tree integration, binary download attribution, upstream sync/account services, automatic updates, macOS, Windows or Wayland. See [docs/SECURITY.md](docs/SECURITY.md) before running anything beyond controlled fixtures.
 
 ## License
 

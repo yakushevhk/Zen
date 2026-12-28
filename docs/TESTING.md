@@ -255,3 +255,54 @@ Executed locally on 2026-12-28 per the owner's instruction not to depend on host
 ## Known evidence gaps
 
 Accessibility-tree validation, screen-reader behavior, complete reduced-motion audit, touch gestures, DRM, extensions, DevTools, true browser-audio-session mute, binary download attribution, macOS, Windows and Wayland are not evidenced because they are unsupported or externally blocked; see [PARITY.md](PARITY.md) and [SECURITY.md](SECURITY.md).
+
+
+## Owner audit-fix round (2026-12-28, branch `audit-fixes/go-20261228-1751`)
+
+This follow-up fixes audit findings on a separate branch from exact base
+`e33133c496b283dcc6dfa34620dcac0d842aa5ac`; it does not push/merge/deploy or
+enable remote browsing. Curated external evidence (raw report, logs, before/
+after screenshots and the harness copy) is retained under
+`/var/tmp/opencode-go-fixes-20261228-1751/Zen-evidence/`.
+
+Exact local checks on the fix tree:
+
+- `cargo fmt --all -- --check`: PASS.
+- Locked release build `cargo build --release --locked -p zen-browser` with
+  `CARGO_BUILD_JOBS=2`, local extracted GStreamer pkg-config workaround, and an
+  external target: PASS (binary hash/size recorded in the external evidence
+  logs).
+- `cargo test --workspace --release --locked --no-run`, then each built test
+  executable run as unprivileged user `hermes` with isolated HOME/TMPDIR:
+  **116 passed, 0 failed, 25 ignored** across `zen-browser` (4), `zen-ui` (27),
+  `zen-engine` (11), `zen-profiles` (31), `zen-state` (42), `zen-platform` (1),
+  plus `zen-tests` (0 ordinary / 25 ignored) and `engine-bench` (0).
+- Selected ignored Servo engine suite (17 tests, same 17 names as
+  `scripts/test-engine.sh`) run as `hermes` on Xvfb: **17/17 passed**, 0 failed.
+  `setpriv` was used for the unprivileged launch because `runuser` cannot set
+  groups inside the outer user namespace.
+- `cargo audit --json`: exit 0, **0 vulnerabilities and 12 unmaintained
+  warnings**; no ignore file added.
+- Independent Xvfb/X11 harness (`harness_fixes.py`, synthetic loopback fixtures
+  only) with real xdotool mouse/keyboard and ImageMagick captures: final runtime
+  observations and screenshot count are recorded in the external fix report.
+
+Runtime fixes re-probed by real controls include Settings select persistence
+(search engine template, Glance trigger, toolbar layout, home page), true
+compact hide plus edge reveal, Escape stop-loading (including after navigation
+while the omnibox retains focus), Glance backdrop close and automatic
+pinned/essential cross-origin Glance, permission Escape/tab-switch/navigation
+denial and bounded small-window dialog, workspace autofocus + Enter create,
+bookmark Ctrl+D editor, inline plain-text rendering with explicit menu save,
+scrollable small-window tab menu, corrupt-session backup restore/quarantine
+notice, Ctrl+Tab recency order unit tests, accessible tab stops/roles on custom
+rows, subtle-text WCAG-AA contrast, and one-way read-only secondary snapshot
+refresh.
+
+Honest boundaries retained: Servo Linux OS sandboxing, per-tab containers,
+DRM/media codecs, extensions/DevTools, production security stack, binary
+download attribution, full Servo/platform accessibility-tree bridge,
+bidirectional live multi-window editing/conflict merging, full Settings or
+Library separate-window mimicry, floating URL-bar parity, nested Live Folders
+and process pooling remain BLOCKED/UNSUPPORTED or PARTIAL as itemized in the
+external 44-row updated audit matrix; they are not claimed fixed.

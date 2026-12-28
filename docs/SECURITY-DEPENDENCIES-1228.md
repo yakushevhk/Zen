@@ -125,3 +125,17 @@ verifiably present in the tree; the scanner flag is a metadata lag, but it is
 Per the owner's instruction, main integration is not performed while the
 scanner still reports the advisory; the exact upstream fix evidence above is
 the input for an explicit human security-review decision.
+
+
+## Update 2026-12-28: audit-fix re-scan (feature branch `audit-fixes/go-20261228-1751`)
+
+Re-running `cargo audit --json` on the unchanged lockfile during the owner
+audit-fix round, with a freshly fetched RustSec advisory DB, now exits **0**:
+**0 vulnerability advisories** and **12 unmaintained-crate warnings** remain.
+The earlier metadata lag for `zbus 5.19.1` is no longer reported by this
+advisory snapshot; no `audit.toml` ignore was added. Raw output and exit code
+are retained in the external fix evidence under `logs/cargo-audit.json` /
+`logs/cargo-audit.exit`. Unmaintained transitive crates (`bincode`, `chrono`,
+`paste`, `ttf-parser`, `unic-*`, zbus support crates) remain risk to replace as
+upstream allows; zero vulnerabilities does not make the unsandboxed preview
+production-safe.

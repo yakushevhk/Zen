@@ -27,7 +27,7 @@ referenced inline below.
 |---|---|---:|---|
 | fmt | `cargo fmt --all -- --check` | 0 | `fmt.log` |
 | clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | 0 | `clippy.log` |
-| workspace tests | `cargo test --workspace --locked` | 0 | `ws-test.log` — 105 passed, 0 failed (incl. new `keyboard_input_prefers_open_glance_over_opener_tab`) |
+| workspace tests | `cargo test --workspace --locked` | 0 | Historical run: 105 passed, 0 failed (incl. new `keyboard_input_prefers_open_glance_over_opener_tab`); current audit-fix count is 116 passed / 25 ignored |
 | cargo check workspace | `cargo check --workspace --locked` | 0 | `cargo-check-workspace-security-2.log` |
 | release build | `cargo build --release --locked -p zen-browser` | 0 | `release-build.log` |
 | Servo integration | `bash scripts/test-engine.sh` (17 selected `--ignored` tests) | 0 | `engine-tests.log` — 17/17 passed |

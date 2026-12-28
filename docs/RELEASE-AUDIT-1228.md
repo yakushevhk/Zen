@@ -61,7 +61,7 @@ The product remains an explicit unsafe/local preview:
 
 Because the owner instruction says not to integrate if a security advisory is unresolved, these advisories are a hard main-integration blocker even though their practical exploitability in the explicitly unsafe/local controlled scope is limited or non-applicable as described above. They are not represented as fixed.
 
-Unmaintained warnings are inherited transitive dependency risk (`bincode`, `chrono`, `paste`, `ttf-parser`, several `unic-*`, and zbus 5 support crates). They are warnings rather than vulnerabilities, but they reinforce that this is not production-ready. The dependency license inventory contains 1,169 rows matching 1,169 locked cargo metadata packages; no row has an empty/unknown license field.
+Unmaintained warnings are inherited transitive dependency risk (`bincode`, `chrono`, `paste`, `ttf-parser`, several `unic-*`, and zbus 5 support crates). They are warnings rather than vulnerabilities, but they reinforce that this is not production-ready. The dependency license inventory contains 1,168 package rows matching the 1,168 `[[package]]` entries in the locked `Cargo.lock`; no row has an empty/unknown license field. (This corrects the earlier 1,169 count wording.)
 
 ## UX/reference validation
 
@@ -110,7 +110,7 @@ Local exact checks for the audited binary/source before final audit docs:
 |---|---|
 | `cargo fmt --all --check` | PASS |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS |
-| `cargo test --workspace` | PASS, 104 ordinary tests |
+| `cargo test --workspace` | PASS, 104 ordinary tests (historical release audit; current audit-fix tree has 116 ordinary tests) |
 | selected Servo integration suite `scripts/test-engine.sh` | PASS, 17 ignored integration tests in isolated processes |
 | Python helper compile | PASS for lifecycle/multiwindow/context/final-ux/fixture scripts |
 | locked release build | PASS |
