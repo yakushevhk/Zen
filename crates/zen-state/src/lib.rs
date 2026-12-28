@@ -12,6 +12,17 @@ pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_HISTORY_ENTRIES: usize = 20_000;
 pub const MAX_WORKSPACE_MEMORY: usize = 64;
 pub const MAX_SCROLL_OFFSETS: usize = 256;
+pub const DEFAULT_SEARCH_ENGINE: &str = "https://duckduckgo.com/?q=%s";
+
+pub fn is_valid_search_engine_template(template: &str) -> bool {
+    if template.len() > 2048 || !template.contains("%s") {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(&template.replace("%s", "test")) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub Uuid);
@@ -307,7 +318,7 @@ impl Default for BrowserSettings {
             microphone: PermissionDecision::Ask,
             geolocation: PermissionDecision::Ask,
             notifications: PermissionDecision::Ask,
-            search_engine: "https://duckduckgo.com/?q=%s".into(),
+            search_engine: DEFAULT_SEARCH_ENGINE.into(),
             restore_session: true,
             ctrl_tab_recent: false,
             permission_overrides: HashMap::new(),
@@ -1155,6 +1166,13 @@ impl BrowserState {
         self.settings
             .permission_overrides
             .retain(|key, _| valid_permission_override_key(key));
+        // Older/corrupted settings could store a display label or a value from a
+        // broken select plumbing path (for example the literal "order"). Keep
+        // custom valid templates from imports, but repair invalid entries so a
+        // plain search can never navigate to a non-template string.
+        if !is_valid_search_engine_template(&self.settings.search_engine) {
+            self.settings.search_engine = DEFAULT_SEARCH_ENGINE.into();
+        }
 
         let entries = std::mem::take(&mut self.history);
         self.history_index.clear();
@@ -1407,6 +1425,29 @@ mod tests {
         assert_eq!(state.active_tab, Some(second));
         assert_eq!(state.reopen_closed_tab(), Some(first));
         assert_eq!(state.tabs[0].id, first);
+    }
+
+    #[test]
+    fn normalize_repairs_invalid_search_engine_template() {
+        let mut state = BrowserState::default();
+        state.settings.search_engine = "order".into();
+        state.normalize();
+        assert_eq!(state.settings.search_engine, DEFAULT_SEARCH_ENGINE);
+
+        state.settings.search_engine = "https://search.example/?q=%s".into();
+        state.normalize();
+        assert_eq!(state.settings.search_engine, "https://search.example/?q=%s");
+    }
+
+    #[test]
+    fn search_engine_template_validation_rejects_scripts_and_missing_placeholder() {
+        assert!(is_valid_search_engine_template(DEFAULT_SEARCH_ENGINE));
+        assert!(!is_valid_search_engine_template("order"));
+        assert!(!is_valid_search_engine_template("javascript:alert(1)"));
+        assert!(!is_valid_search_engine_template(
+            "https://example.test/search"
+        ));
+        assert!(!is_valid_search_engine_template("file:///tmp/%s"));
     }
 
     #[test]

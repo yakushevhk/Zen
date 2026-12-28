@@ -158,6 +158,53 @@ fn keyboard_input_target(glance: Option<TabId>, active: Option<TabId>) -> Option
     glance.or(active)
 }
 
+const GOOGLE_SEARCH_ENGINE: &str = "https://www.google.com/search?q=%s";
+const BING_SEARCH_ENGINE: &str = "https://www.bing.com/search?q=%s";
+
+fn search_engine_choice_id(template: &str) -> &'static str {
+    if template == GOOGLE_SEARCH_ENGINE {
+        "google"
+    } else if template == BING_SEARCH_ENGINE {
+        "bing"
+    } else {
+        "duckduckgo"
+    }
+}
+
+fn search_engine_template(id: &str) -> &'static str {
+    match id {
+        "google" => GOOGLE_SEARCH_ENGINE,
+        "bing" => BING_SEARCH_ENGINE,
+        _ => zen_state::DEFAULT_SEARCH_ENGINE,
+    }
+}
+
+fn recent_workspace_tab_order(recency: &[TabId], ordered: &[TabId]) -> Vec<TabId> {
+    let live: HashSet<TabId> = ordered.iter().copied().collect();
+    let mut result: Vec<TabId> = recency
+        .iter()
+        .copied()
+        .filter(|id| live.contains(id))
+        .collect();
+    for id in ordered {
+        if !result.contains(id) {
+            result.push(*id);
+        }
+    }
+    result
+}
+
+fn next_tab_candidate(tabs: &[TabId], active: Option<TabId>, direction: isize) -> Option<TabId> {
+    if tabs.is_empty() {
+        return None;
+    }
+    let current = active
+        .and_then(|active| tabs.iter().position(|id| *id == active))
+        .unwrap_or(0) as isize;
+    let next = (current + direction).rem_euclid(tabs.len() as isize) as usize;
+    tabs.get(next).copied()
+}
+
 fn find_bar_width(viewport_w: f32) -> f32 {
     (viewport_w - 48.0).clamp(180.0, 420.0)
 }
@@ -2908,22 +2955,20 @@ impl BrowserView {
     }
 
     fn step_tab(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let tabs: Vec<_> = self
+        let ordered: Vec<TabId> = self
             .state
             .ordered_workspace_tabs(self.state.active_workspace)
             .into_iter()
             .map(|tab| tab.id)
             .collect();
-        if tabs.is_empty() {
-            return;
+        let tabs = if self.state.settings.ctrl_tab_recent {
+            recent_workspace_tab_order(&self.tab_recency, &ordered)
+        } else {
+            ordered
+        };
+        if let Some(next) = next_tab_candidate(&tabs, self.state.active_tab, direction) {
+            self.select_tab(next, cx);
         }
-        let current = self
-            .state
-            .active_tab
-            .and_then(|active| tabs.iter().position(|id| *id == active))
-            .unwrap_or(0) as isize;
-        let next = (current + direction).rem_euclid(tabs.len() as isize) as usize;
-        self.select_tab(tabs[next], cx);
     }
 
     /// Reloading a crashed tab must rebuild the webview at the stored URL: the
@@ -11558,7 +11603,7 @@ impl BrowserView {
         selected: &'static str,
         choices: Vec<(&'static str, &'static str)>,
         cx: &mut Context<Self>,
-        apply: fn(&mut Self, &'static str, &mut Context<Self>),
+        apply: fn(&mut Self, &str, &mut Context<Self>),
     ) -> impl IntoElement {
         let entity = cx.entity().downgrade();
         div()
@@ -11577,26 +11622,9 @@ impl BrowserView {
                 .selected(selected)
                 .size(ControlSize::Md)
                 .on_change(move |value, _, app| {
-                    let value: &'static str = match value.as_ref() {
-                        "system" => "system",
-                        "light" => "light",
-                        "dark" => "dark",
-                        "hide" => "hide",
-                        "both" => "both",
-                        "toolbar" => "toolbar",
-                        "duckduckgo" => "duckduckgo",
-                        "google" => "google",
-                        "bing" => "bing",
-                        "left" => "left",
-                        "right" => "right",
-                        "on" => "on",
-                        "off" => "off",
-                        "recent" => "recent",
-                        _ => "order",
-                    };
                     if let Some(entity) = entity.upgrade() {
                         entity.update(app, |this, cx| {
-                            apply(this, value, cx);
+                            apply(this, value.as_ref(), cx);
                             this.mark_state_dirty();
                         });
                     }
@@ -11768,16 +11796,7 @@ impl BrowserView {
             CompactMode::HideBoth => "both",
             CompactMode::HideToolbar => "toolbar",
         };
-        let duckduckgo_search = "https://duckduckgo.com/?q=%s";
-        let google_search = "https://www.google.com/search?q=%s";
-        let bing_search = "https://www.bing.com/search?q=%s";
-        let search_selected = if settings.search_engine == google_search {
-            google_search
-        } else if settings.search_engine == bing_search {
-            bing_search
-        } else {
-            duckduckgo_search
-        };
+        let search_selected = search_engine_choice_id(&settings.search_engine);
         let viewport = window.viewport_size();
         let viewport_w = f32::from(viewport.width);
         let viewport_h = f32::from(viewport.height);
@@ -11959,13 +11978,13 @@ impl BrowserView {
                         "Search engine",
                         search_selected,
                         vec![
-                            (duckduckgo_search, "DuckDuckGo"),
-                            (google_search, "Google"),
-                            (bing_search, "Bing"),
+                            ("duckduckgo", "DuckDuckGo"),
+                            ("google", "Google"),
+                            ("bing", "Bing"),
                         ],
                         cx,
                         |this, value, cx| {
-                            this.state.settings.search_engine = value.into();
+                            this.state.settings.search_engine = search_engine_template(value).into();
                             cx.notify();
                         },
                     ))
@@ -12933,14 +12952,70 @@ mod tests {
         download_content_type_is_browser_renderable, download_content_type_is_saveable_text,
         download_file_name, drain_coalesced_mouse_inputs, find_bar_width, find_response_applies,
         glance_overlay_size, history_is_private, inherited_private, keyboard_input_target,
-        palette_layout, parse_download_chunk_response, push_bounded_mouse_input,
-        record_navigation_history, scroll_offset_for_url, shifted_split_ratios,
-        suspension_check_is_stale, unload_request_outcome, write_unique_download_atomic,
+        next_tab_candidate, palette_layout, parse_download_chunk_response,
+        push_bounded_mouse_input, recent_workspace_tab_order, record_navigation_history,
+        scroll_offset_for_url, search_engine_choice_id, search_engine_template,
+        shifted_split_ratios, suspension_check_is_stale, unload_request_outcome,
+        write_unique_download_atomic,
     };
     use std::collections::{HashMap, HashSet};
 
     use zen_engine::servo;
     use zen_state::BrowserState;
+
+    #[test]
+    fn search_engine_choices_round_trip_without_corrupting_unknown_values() {
+        assert_eq!(
+            search_engine_template(search_engine_choice_id(
+                "https://www.google.com/search?q=%s"
+            )),
+            "https://www.google.com/search?q=%s"
+        );
+        assert_eq!(
+            search_engine_choice_id("https://www.bing.com/search?q=%s"),
+            "bing"
+        );
+        assert_eq!(
+            search_engine_choice_id("https://duckduckgo.com/?q=%s"),
+            "duckduckgo"
+        );
+        assert_eq!(
+            search_engine_choice_id("order"),
+            "duckduckgo",
+            "the old corrupted value must display a safe default"
+        );
+        assert_eq!(
+            search_engine_template("order"),
+            zen_state::DEFAULT_SEARCH_ENGINE
+        );
+        assert_eq!(
+            search_engine_template("google"),
+            "https://www.google.com/search?q=%s"
+        );
+        assert_eq!(
+            search_engine_template("bing"),
+            "https://www.bing.com/search?q=%s"
+        );
+    }
+
+    #[test]
+    fn ctrl_tab_recent_order_filters_live_tabs_and_appends_missing() {
+        let a = zen_state::TabId::new();
+        let b = zen_state::TabId::new();
+        let c = zen_state::TabId::new();
+        let gone = zen_state::TabId::new();
+        assert_eq!(
+            recent_workspace_tab_order(&[c, gone, a], &[a, b, c]),
+            vec![c, a, b]
+        );
+        assert_eq!(next_tab_candidate(&[a, b, c], Some(a), 1), Some(b));
+        assert_eq!(next_tab_candidate(&[a, b, c], Some(c), 1), Some(a));
+        assert_eq!(next_tab_candidate(&[a, b, c], Some(a), -1), Some(c));
+        assert_eq!(next_tab_candidate(&[], Some(a), 1), None);
+        // Recent mode uses recency order rather than sidebar order.
+        let recent = recent_workspace_tab_order(&[c, b, a], &[a, b, c]);
+        assert_eq!(next_tab_candidate(&recent, Some(c), 1), Some(b));
+    }
 
     #[test]
     fn download_text_types_and_renderable_types_are_distinct() {
